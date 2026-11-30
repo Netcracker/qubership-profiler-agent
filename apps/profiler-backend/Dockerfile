@@ -6,7 +6,7 @@
 
 # The Stage 5 UI (apps/ui) builds in its own stage, so the image carries the
 # /ui assets without a node toolchain on the host (07-ui-design.md §6).
-FROM node:24-alpine@sha256:e67514e5d0f6c46656005e1b693b2ec9d52e80b641307de684d4a015ba7a4eaf AS ui-builder
+FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS ui-builder
 
 WORKDIR /ui
 
@@ -21,7 +21,7 @@ ARG UI_BASE_PATH=/ui/
 ENV UI_BASE_PATH=$UI_BASE_PATH
 RUN npm run build
 
-FROM golang:1.27.1-alpine3.24@sha256:8a5910f31396cd4d89662f56c68b3ae31d374308270a1c3bd96672ee5ed43414 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH
@@ -29,14 +29,14 @@ ARG TARGETARCH
 WORKDIR /workspace
 
 COPY go.mod go.sum ./
-RUN go mod download
-
 COPY libs/ libs/
 COPY apps/profiler-backend/ apps/profiler-backend/
 COPY apps/ui/embed.go apps/ui/
 COPY --from=ui-builder /ui/dist/ apps/ui/dist/
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -o /workspace/profiler-backend ./apps/profiler-backend
 
 # /data seeds the collector volume with the right owner: a named volume copies

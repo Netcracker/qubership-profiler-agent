@@ -64,14 +64,14 @@ jobs:
         shell: bash
         # language=bash
         run: |
-          # The grep is need here because GitHub Actions will not accept comments.
-          # We need to skip blank lines as GitHub Actions might fail to process them as well
-          cat .github/linters/super-linter.env .github/super-linter.env | grep -v '^#' | grep -vE '^\s*$' >> "$GITHUB_ENV" || true
+          # Skip comments, blank lines, and removed linters from the shared configuration.
+          cat .github/linters/super-linter.env .github/super-linter.env |
+            grep -vE '^(#|[[:space:]]*$|VALIDATE_(TERRAFORM_TERRASCAN|JUPYTER_NBQA_(BLACK|FLAKE8|ISORT|MYPY|PYLINT|RUFF))=)' >> "$GITHUB_ENV"
 
       - name: Install node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           cache: yarn
           cache-dependency-path: apps/agent/it-e2e/yarn.lock
 
@@ -81,9 +81,23 @@ jobs:
         # language=bash
         run: yarn --cwd apps/agent/it-e2e install --fronzen-lockfile
 
+      - name: Install Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: apps/agent/diagtools/go.mod
+          cache-dependency-path: apps/agent/diagtools/go.sum
+
+      - name: Lint Go modules
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          working-directory: apps/agent/diagtools
+          args: --allow-parallel-runners -c ../../../.github/linters/.golangci.yml ./...
+
       - name: Lint Code Base
-        uses: super-linter/super-linter@4ce20838b8ab83717e78138c5b3a1407148e0918 # v8.7.0
+        uses: super-linter/super-linter@2da136927bd4a73596db63044b504547c62cb854 # v9.0.0
         env:
+          VALIDATE_GO_MODULES: false
           VALIDATE_ALL_CODEBASE: ${{ inputs.full_scan || false }}
           # To report GitHub Actions status checks
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

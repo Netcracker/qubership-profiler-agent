@@ -98,7 +98,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         id: app_token
         with:
           client-id: ${{ vars.GH_BUMP_VERSION_APP_CLIENT_ID }}
@@ -106,20 +106,20 @@ jobs:
           permission-contents: write
 
       - name: Update version in gradle.properties to ${{ steps.release_version.outputs.version }}
-        uses: ./.github/actions/update_version
+        uses: $/.github/actions/update_version
         with:
           token: ${{ steps.app_token.outputs.token }}
           version: ${{ steps.release_version.outputs.version }}
 
       - name: Set up JDK 21
-        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           java-version: 21
           server-id: central
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/agent/diagtools/go.mod
           # Disable Go build cache in the release workflow to avoid a
@@ -177,7 +177,7 @@ jobs:
           SIGNING_PGP_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }} # zizmor: ignore[secrets-outside-env]
 
       - name: Publish GitHub release
-        uses: release-drafter/release-drafter@34d80673e067bdc0c24568d3af899c216adcfaa9 # v7.7.0
+        uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
         id: publish_release
         with:
           publish: true
@@ -199,7 +199,7 @@ jobs:
           echo "version=$next_version" >> "$GITHUB_OUTPUT"
 
       - name: Update version in gradle.properties to ${{ steps.next_version.outputs.version }}
-        uses: ./.github/actions/update_version
+        uses: $/.github/actions/update_version
         with:
           token: ${{ steps.app_token.outputs.token }}
           version: ${{ steps.next_version.outputs.version }}
@@ -259,10 +259,28 @@ jobs:
       matrix:
         component: ${{ fromJson(needs.load-docker-components.outputs.components) }}
     steps:
-      - name: Docker build and publish
-        uses: netcracker/qubership-workflow-hub/actions/docker-action@288a6a0d9a78e80dfdefccab1be6497a39deb746 # v2.8.0
+      - name: Checkout release sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 'v${{ needs.publish-release.outputs.version }}'
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        if: matrix.component.file == 'apps/dumps-collector/Dockerfile'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 21
+
+      - name: Build release agent installer
+        if: matrix.component.file == 'apps/dumps-collector/Dockerfile'
+        # Packaging does not run signing tasks or need in-memory signing keys.
+        run: ./gradlew --quiet -Prelease -PuseInMemoryPgpKeys=false :installer:prepareDumpsCollectorDocker
+
+      - name: Docker build and publish
+        uses: netcracker/qubership-workflow-hub/actions/docker-action@cf536587a99a23b3614aa4db4bdbf13cf36059b6 # v2.8.3
+        with:
+          checkout: "false"
           download-artifact: false
           dry-run: false
           component: ${{ toJson(matrix.component) }}
