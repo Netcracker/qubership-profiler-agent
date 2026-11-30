@@ -1292,7 +1292,7 @@ discard rule in the file that applies to the very first request and the very fir
 
 **Chart guards.** One helm-unittest per guard in §9.6, failing and passing; a mixed trace-mode render (TH67); a literal
 checksum test that a rules-only change keeps the checksum and a trace mode change alters it (V-F9); the upstream-name
-suites in three charts (§9.6); a size given as a plain integer renders quoted; kubeconform over a render with every
+suites in three charts (§9.6); a size given as a plain integer fails the render and a string size renders quoted; kubeconform over a render with every
 optional manifest enabled, the ServiceMonitor included (TH113).
 
 ### 14.4 Other tests

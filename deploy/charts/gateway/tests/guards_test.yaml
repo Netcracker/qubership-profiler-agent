@@ -101,3 +101,152 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].resources.limits.memory
           value: 1Gi
+
+  - it: fails on an unknown dumps mode
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: drop
+    asserts:
+      - failedTemplate:
+          errorPattern: 'dumps.mode is "drop"; use passthrough or discard'
+
+  - it: accepts the discard dumps mode
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails when the grace period does not cover the default drain_timeout
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      terminationGracePeriodSeconds: 44
+    asserts:
+      - failedTemplate:
+          errorPattern: "terminationGracePeriodSeconds is 44, below the profiler_dumps drain_timeout 30s plus 15 seconds .*; set it to at least 45"
+
+  - it: accepts a grace period of drain_timeout plus 15 seconds
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      terminationGracePeriodSeconds: 45
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: reads drain_timeout from config for the grace period
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.drain_timeout: 2m
+    asserts:
+      - failedTemplate:
+          errorPattern: "terminationGracePeriodSeconds is 60, below the profiler_dumps drain_timeout 2m .*; set it to at least 135"
+
+  - it: accepts a grace period that covers a drain_timeout in hours
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.drain_timeout: 1h
+      terminationGracePeriodSeconds: 3615
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a drain_timeout the chart cannot parse
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.drain_timeout: 1m30s
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps drain_timeout is "1m30s"; the chart accepts an integer followed by s, m, or h'
+
+  - it: fails on dumps passthrough without an upstream
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.upstream: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "dumps.mode is passthrough and dumps.upstream is empty"
+
+  - it: accepts dumps discard without an upstream
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.upstream: ""
+      dumps.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a static prefix under path_prefix
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.static_path_prefixes: [/api/v1/, /diagnostic/tools/]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'static_path_prefixes entry "/diagnostic/tools/" overlaps path_prefix "/diagnostic"'
+
+  - it: fails on a static prefix that contains path_prefix
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.path_prefix: /api/v1/diagnostic
+    asserts:
+      - failedTemplate:
+          errorPattern: 'static_path_prefixes entry "/api/v1/" overlaps path_prefix "/api/v1/diagnostic"'
+
+  - it: accepts static prefixes outside path_prefix
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.static_path_prefixes: [/api/v1/, /diagnostics/]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a profiler_dumps endpoint port other than 8080
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.endpoint: 0.0.0.0:9090
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps endpoint is "0.0.0.0:9090"; its port must be 8080'
+
+  - it: accepts a profiler_dumps endpoint on another address with port 8080
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.endpoint: ":8080"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a max body size given as a plain integer
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.maxBodySize: 1073741824
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps max_body_size is 1\.073741824e\+09, not a string'
+
+  - it: fails on a per-type size given as a plain integer
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.maxBodySizePerType.hprof: 21474836480
+    asserts:
+      - failedTemplate:
+          errorPattern: "profiler_dumps max_body_size_per_type.hprof is .*, not a string"
+
+  - it: accepts sizes given as strings
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.maxBodySize: "1073741824"
+      dumps.maxBodySizePerType.hprof: 20GiB
+    asserts:
+      - notFailedTemplate: {}

@@ -50,6 +50,29 @@ traces:
     enabled: true
     mode: passthrough
 
+# The profiler_dumps extension: diagtools dump uploads over HTTP on 8080,
+# exposed as the cdt-http port. Other extension keys go through config:.
+dumps:
+  enabled: false
+  # Base URL of the dumps collector. The default assumes the dumps-collector
+  # chart's default Service name in namespace `profiler`.
+  upstream: http://cloud-profiler-dumps-collector.profiler.svc:8080
+  # passthrough forwards uploads to upstream; discard drains them and
+  # answers 204.
+  mode: passthrough
+  # Sizes are strings, such as "10GiB"; a plain number fails the render.
+  # The dumps collector rejects a body over 10 GiB with 413.
+  maxBodySize: "10GiB"
+  # Per dump type (hprof, td, gc, other), replacing maxBodySize.
+  maxBodySizePerType: {}
+  maxConcurrentUploads: 16
+  idleTimeout: 60s
+
+# Rules shared by the profiler extensions, rendered into the <fullname>-rules
+# ConfigMap. The extensions reload them without a restart; see the gateway
+# README for the syntax.
+rules: []
+
 # The memory_limiter processor in every pipeline. The percentages are of the
 # container memory limit, so resources.limits.memory must be set.
 memoryLimiter:
@@ -71,6 +94,8 @@ metrics:
     interval: 30s
     additionalLabels: {}
 
+# Must be at least the profiler_dumps drain_timeout (30s by default) plus
+# 15 seconds when dumps are enabled; the render fails otherwise.
 terminationGracePeriodSeconds: 60
 
 resources:

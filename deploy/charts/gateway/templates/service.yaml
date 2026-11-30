@@ -9,7 +9,7 @@ spec:
   selector:
     {{- include "gateway.selectorLabels" . | nindent 4 }}
   ports:
-    {{- range (include "gateway.tracePorts" . | fromYaml).ports }}
+    {{- range (include "gateway.ports" . | fromYaml).ports }}
     - name: {{ .name }}
       port: {{ .port }}
       targetPort: {{ .name }}

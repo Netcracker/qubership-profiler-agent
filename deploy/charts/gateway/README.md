@@ -1,8 +1,10 @@
 # gateway
 
 A Helm chart that runs the diagnostic gateway: the `qubership-otec` OpenTelemetry Collector with one trace pipeline
-per protocol. Each protocol forwards spans to one OTLP gRPC upstream, discards them, or is turned off. The design and
-its rationale are in [the gateway plan](../../../docs/plans/2026-11-30-otel-gateway.md).
+per protocol. Each protocol forwards spans to one OTLP gRPC upstream, discards them, or is turned off. With
+`dumps.enabled`, the `profiler_dumps` extension also takes diagtools dump uploads on 8080. The design and its rationale
+are in [the gateway plan](../../../docs/plans/2026-11-30-otel-gateway.md), and the extension settings and rules are in
+[the gateway README](../../../apps/gateway/README.md).
 
 ## Install
 
@@ -21,8 +23,12 @@ helm install gateway deploy/charts/gateway \
   `traces.upstream.endpoint` over OTLP gRPC.
 - OTLP metrics and logs are not forwarded: the `otlp` receiver feeds trace pipelines only, so a metrics or logs export
   to 4317 or 4318 fails. Add a pipeline through `config:` if a client needs one.
-- The listeners have no TLS. The upstream connection uses `traces.upstream.tls`, which is the Collector's
-  `configtls` client block.
+- Dump uploads under `/diagnostic` and downloads under `/api/v1/` on 8080 (`cdt-http`) go to `dumps.upstream`. Every
+  other path on 8080 gets 404.
+- The listeners have no TLS. The trace upstream connection uses `traces.upstream.tls`, which is the Collector's
+  `configtls` client block. The dumps upstream has no TLS settings: an `https` `dumps.upstream` works only when its
+  certificate chains to a root in the image's trust store. A dumps collector that serves TLS with the
+  `cloud-profiler-tls` certificates fails that check, because the image does not trust their CA.
 - `/probes/ready` on 8888 serves both Kubernetes probes. The Service exposes that port as `agent-probes`.
 - The Collector's own metrics are on 8889 at `/metrics`.
 
@@ -56,6 +62,14 @@ With `replicas` above 1 behind this Service, the spans of one trace reach differ
 | `traces.upstream.tls` | `insecure: true` | TLS client settings of the upstream exporter |
 | `traces.{otlp,jaeger,zipkin}.enabled` | `true` | `false` removes the protocol's receiver, pipeline, and ports |
 | `traces.{otlp,jaeger,zipkin}.mode` | `passthrough` | `passthrough` or `discard` |
+| `dumps.enabled` | `false` | turn on `profiler_dumps`, the `cdt-http` port 8080, and the rules ConfigMap |
+| `dumps.upstream` | `http://cloud-profiler-dumps-collector.profiler.svc:8080` | `upstream`: base URL of the dumps collector |
+| `dumps.mode` | `passthrough` | `mode`: `passthrough` or `discard` |
+| `dumps.maxBodySize` | `"10GiB"` | `max_body_size`, a quoted size |
+| `dumps.maxBodySizePerType` | `{}` | `max_body_size_per_type`: quoted sizes keyed by `hprof`, `td`, `gc`, or `other` |
+| `dumps.maxConcurrentUploads` | `16` | `max_concurrent_uploads` |
+| `dumps.idleTimeout` | `60s` | `idle_timeout` |
+| `rules` | `[]` | rules shared by the profiler extensions, rendered into the `<fullname>-rules` ConfigMap |
 | `memoryLimiter.checkInterval` | `1s` | `memory_limiter` `check_interval` |
 | `memoryLimiter.limitPercentage` | `80` | `memory_limiter` `limit_percentage` of the container memory limit |
 | `memoryLimiter.spikeLimitPercentage` | `20` | `memory_limiter` `spike_limit_percentage` |
@@ -64,7 +78,7 @@ With `replicas` above 1 behind this Service, the spans of one trace reach differ
 | `metrics.serviceMonitor.enabled` | `false` | render a `ServiceMonitor` for the `metrics` port |
 | `metrics.serviceMonitor.interval` | `30s` | scrape interval |
 | `metrics.serviceMonitor.additionalLabels` | `{}` | labels added to the `ServiceMonitor` |
-| `terminationGracePeriodSeconds` | `60` | pod spec |
+| `terminationGracePeriodSeconds` | `60` | pod spec; see [Grace period](#grace-period) |
 | `resources` | requests `cpu: 100m`, `memory: 64Mi`; limits `cpu: 500m`, `memory: 500Mi` | container resources |
 | `podSecurityContext`, `securityContext` | non-root, `RuntimeDefault` seccomp, read-only root filesystem, no capabilities | pod and container security context |
 | `priorityClassName`, `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity` | `""`, `{}`, `{}`, `{}`, `[]`, `{}` | pod spec |
@@ -77,10 +91,48 @@ The render fails, naming the key, when:
 | Guard | Fails when |
 |---|---|
 | Image | neither `image.tag` nor `image.digest` is set |
-| Modes | a `traces.*.mode` is not `passthrough` or `discard` |
+| Modes | a `traces.*.mode` or `dumps.mode` is not `passthrough` or `discard` |
 | At least one pipeline | every trace protocol is disabled; use `mode: discard` to stop all traces |
 | Service name | `serviceName` contains `esc-static-service`, which `diag-bootstrap.sh` rewrites to `esc-collector-service`; `esc-collector-service` itself is allowed |
 | Memory limit | `resources.limits.memory` is unset, which `memory_limiter` needs |
+| Grace period | `dumps.enabled` and `terminationGracePeriodSeconds` is below the effective `drain_timeout` plus 15 seconds, or `drain_timeout` has a form the chart cannot read; see [Grace period](#grace-period) |
+| Upstreams | `dumps.enabled` with `mode: passthrough` and no `dumps.upstream` |
+| Static prefixes | a `profiler_dumps` `static_path_prefixes` entry overlaps `path_prefix` |
+| Ports | the port of the `profiler_dumps` `endpoint` is not 8080, which the container and Service ports use |
+| Sizes | `max_body_size` or a `max_body_size_per_type` value is not a string; write `"10GiB"` or `"1073741824"`, because a plain integer renders as `1.073741824e+09`, which the size parser rejects |
+
+The dumps guards read the merged Collector config, so a key set through `config:` under `extensions.profiler_dumps` is
+checked too. The extension validates every other key when the Collector starts.
+
+## Grace period
+
+When `dumps.enabled`, `terminationGracePeriodSeconds` must be at least the `profiler_dumps` `drain_timeout` plus 15
+seconds for the Collector's pipeline shutdown, so an upload in flight can finish before the kubelet kills the pod. The
+chart reads `drain_timeout` from the merged config, 30s by default, and accepts only an integer followed by `s`, `m`, or
+`h`, such as `90s`, `2m`, or `1h`. Any other form, such as `1m30s` or `500ms`, fails the render, because the template
+language cannot parse Go durations. The default grace period of 60 seconds covers the default `drain_timeout`.
+
+## Rules
+
+`rules:` renders into the `<fullname>-rules` ConfigMap as `rules.yaml`, which the pod mounts as a directory at
+`/etc/gateway/rules`. The extension reads it through `rules_file` and reloads it on change, so a rules change does not
+alter the `checksum/config` annotation or roll the pods. The ConfigMap exists only when an extension is enabled. The
+rule syntax is in [the gateway README](../../../apps/gateway/README.md#rules).
+
+```yaml
+dumps:
+  enabled: true
+rules:
+  - match:
+      namespace: "load-test-*"
+      dump_type: [hprof]
+    mode: discard
+```
+
+## Upstream Service names
+
+The default `dumps.upstream` assumes the dumps-collector chart's default Service name, `cloud-profiler-dumps-collector`,
+in namespace `profiler`. Set `dumps.upstream` when the dumps collector runs in another namespace or under another name.
 
 ## ServiceMonitor discovery
 

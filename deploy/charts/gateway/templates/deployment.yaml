@@ -18,7 +18,8 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
-        # Rolls the pods when the Collector config changes.
+        # Rolls the pods when the Collector config changes. The rules are left
+        # out: the extensions reload them without a restart.
         checksum/config: {{ include "gateway.config" . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -43,7 +44,7 @@ spec:
           args:
             - --config=/conf/otel.yaml
           ports:
-            {{- range (include "gateway.tracePorts" . | fromYaml).ports }}
+            {{- range (include "gateway.ports" . | fromYaml).ports }}
             - name: {{ .name }}
               containerPort: {{ .port }}
               protocol: TCP
@@ -78,10 +79,21 @@ spec:
             - name: config
               mountPath: /conf
               readOnly: true
+            {{- if include "gateway.rulesEnabled" . }}
+            # A directory mount, not subPath: the kubelet updates only the former.
+            - name: rules
+              mountPath: /etc/gateway/rules
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ include "gateway.fullname" . }}
+        {{- if include "gateway.rulesEnabled" . }}
+        - name: rules
+          configMap:
+            name: {{ include "gateway.fullname" . }}-rules
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

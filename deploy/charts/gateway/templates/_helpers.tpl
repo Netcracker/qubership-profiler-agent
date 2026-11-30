@@ -80,8 +80,8 @@ zipkin:
     - { name: zipkin, port: 9411 }
 {{- end -}}
 
-{{/* Ports of the enabled protocols, in a fixed order, as a YAML list. */}}
-{{- define "gateway.tracePorts" -}}
+{{/* Ports of the enabled protocols and extensions, in a fixed order, as a YAML list. */}}
+{{- define "gateway.ports" -}}
 {{- $protocols := include "gateway.protocols" . | fromYaml -}}
 {{- $ports := list -}}
 {{- range $name := list "otlp" "jaeger" "zipkin" -}}
@@ -89,7 +89,57 @@ zipkin:
 {{- $ports = concat $ports (index $protocols $name "ports") -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.dumps.enabled -}}
+{{- $ports = append $ports (dict "name" "cdt-http" "port" 8080) -}}
+{{- end -}}
 {{- toYaml (dict "ports" $ports) -}}
+{{- end -}}
+
+{{/* Non-empty when an extension that reads the rules file is enabled. */}}
+{{- define "gateway.rulesEnabled" -}}
+{{- if .Values.dumps.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "gateway.rulesFile" -}}/etc/gateway/rules/rules.yaml{{- end -}}
+
+{{/*
+Guards on the merged profiler_dumps config, so a key set through config:
+is checked too. Sprig cannot parse Go durations such as 1m30s, so the grace
+period guard accepts only an integer followed by s, m, or h.
+*/}}
+{{- define "gateway.dumpsGuards" -}}
+{{- $c := .config -}}
+{{- $drain := toString (dig "drain_timeout" "30s" $c) -}}
+{{- if not (regexMatch "^[0-9]+[smh]$" $drain) -}}
+{{- fail (printf "profiler_dumps drain_timeout is %q; the chart accepts an integer followed by s, m, or h, such as 30s, 2m, or 1h" $drain) -}}
+{{- end -}}
+{{- $seconds := mul (int64 (regexFind "^[0-9]+" $drain)) (get (dict "s" 1 "m" 60 "h" 3600) (regexFind "[smh]$" $drain)) -}}
+{{- $need := add $seconds 15 -}}
+{{- if lt (int64 .grace) $need -}}
+{{- fail (printf "terminationGracePeriodSeconds is %v, below the profiler_dumps drain_timeout %s plus 15 seconds for the Collector shutdown; set it to at least %d" .grace $drain $need) -}}
+{{- end -}}
+{{- if and (eq (toString $c.mode) "passthrough") (not $c.upstream) -}}
+{{- fail "dumps.mode is passthrough and dumps.upstream is empty; set dumps.upstream to an http or https URL, such as http://cloud-profiler-dumps-collector.profiler.svc:8080, or use mode: discard" -}}
+{{- end -}}
+{{- $prefix := printf "%s/" (toString (dig "path_prefix" "/diagnostic" $c)) -}}
+{{- range $sp := dig "static_path_prefixes" (list "/api/v1/") $c -}}
+{{- if or (hasPrefix (toString $sp) $prefix) (hasPrefix $prefix (toString $sp)) -}}
+{{- fail (printf "profiler_dumps static_path_prefixes entry %q overlaps path_prefix %q; use a prefix outside path_prefix, such as /api/v1/" (toString $sp) (trimSuffix "/" $prefix)) -}}
+{{- end -}}
+{{- end -}}
+{{- $endpoint := toString (dig "endpoint" "" $c) -}}
+{{- if ne (regexReplaceAll "^.*:" $endpoint "") "8080" -}}
+{{- fail (printf "profiler_dumps endpoint is %q; its port must be 8080, the cdt-http container and Service port, such as 0.0.0.0:8080" $endpoint) -}}
+{{- end -}}
+{{- $sizes := dict "max_body_size" (get $c "max_body_size") -}}
+{{- range $type, $size := dig "max_body_size_per_type" dict $c -}}
+{{- $_ := set $sizes (printf "max_body_size_per_type.%s" $type) $size -}}
+{{- end -}}
+{{- range $key, $size := $sizes -}}
+{{- if not (kindIs "string" $size) -}}
+{{- fail (printf "profiler_dumps %s is %v, not a string; quote the size, such as \"10GiB\" or \"1073741824\", in dumps.maxBodySize, dumps.maxBodySizePerType, or config:" $key $size) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -124,12 +174,33 @@ otlp_grpc/upstream exporters are declared only when a pipeline uses them.
 {{- if not $pipelines -}}
 {{- fail "every trace protocol is disabled, and the Collector needs at least one pipeline; enable one of traces.otlp, traces.jaeger, traces.zipkin, and use mode: discard to stop all traces" -}}
 {{- end -}}
+{{- $extensions := dict
+  "health_check" (dict
+    "endpoint" (printf "0.0.0.0:%d" (int .Values.ports.probes))
+    "path" "/probes/ready") -}}
+{{- $serviceExtensions := list "health_check" -}}
+{{- $dumps := .Values.dumps -}}
+{{- if $dumps.enabled -}}
+{{- if not (has (toString $dumps.mode) (list "passthrough" "discard")) -}}
+{{- fail (printf "dumps.mode is %q; use passthrough or discard" (toString $dumps.mode)) -}}
+{{- end -}}
+{{- $d := dict
+  "endpoint" "0.0.0.0:8080"
+  "mode" $dumps.mode
+  "max_body_size" $dumps.maxBodySize
+  "max_body_size_per_type" (deepCopy (default dict $dumps.maxBodySizePerType))
+  "max_concurrent_uploads" $dumps.maxConcurrentUploads
+  "idle_timeout" $dumps.idleTimeout
+  "rules_file" (include "gateway.rulesFile" .) -}}
+{{- with $dumps.upstream -}}
+{{- $_ := set $d "upstream" . -}}
+{{- end -}}
+{{- $_ := set $extensions "profiler_dumps" $d -}}
+{{- $serviceExtensions = append $serviceExtensions "profiler_dumps" -}}
+{{- end -}}
 {{- $ml := .Values.memoryLimiter -}}
 {{- $config := dict
-  "extensions" (dict
-    "health_check" (dict
-      "endpoint" (printf "0.0.0.0:%d" (int .Values.ports.probes))
-      "path" "/probes/ready"))
+  "extensions" $extensions
   "receivers" $receivers
   "processors" (dict
     "memory_limiter" (dict
@@ -147,8 +218,12 @@ otlp_grpc/upstream exporters are declared only when a pipeline uses them.
               "prometheus" (dict
                 "host" "0.0.0.0"
                 "port" (int .Values.ports.metrics))))))))
-    "extensions" (list "health_check")
+    "extensions" $serviceExtensions
     "pipelines" $pipelines)
 -}}
-{{- toYaml (mergeOverwrite $config (deepCopy .Values.config)) -}}
+{{- $merged := mergeOverwrite $config (deepCopy .Values.config) -}}
+{{- if $dumps.enabled -}}
+{{- $_ := include "gateway.dumpsGuards" (dict "config" $merged.extensions.profiler_dumps "grace" .Values.terminationGracePeriodSeconds) -}}
+{{- end -}}
+{{- toYaml $merged -}}
 {{- end -}}

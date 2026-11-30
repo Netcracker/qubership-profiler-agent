@@ -1,0 +1,123 @@
+suite: profiler_dumps
+templates:
+  - templates/configmap.yaml
+  - templates/rules-configmap.yaml
+  - templates/deployment.yaml
+  - templates/service.yaml
+release:
+  name: test
+set:
+  image.tag: ci
+  dumps.enabled: true
+tests:
+  - it: renders no extension, port, or rules ConfigMap by default
+    set:
+      dumps.enabled: false
+    asserts:
+      - template: templates/configmap.yaml
+        notMatchRegex:
+          path: data["otel.yaml"]
+          pattern: "profiler_dumps"
+      - template: templates/rules-configmap.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/service.yaml
+        notContains:
+          path: spec.ports
+          content: { name: cdt-http, port: 8080, targetPort: cdt-http, protocol: TCP }
+      - template: templates/deployment.yaml
+        lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1
+
+  - it: maps the dumps values to profiler_dumps keys
+    template: templates/configmap.yaml
+    set:
+      dumps.maxBodySize: "1073741824"
+      dumps.maxBodySizePerType.hprof: 20GiB
+    asserts:
+      - matchRegex:
+          path: data["otel.yaml"]
+          pattern: "profiler_dumps:\\n\\s+endpoint: 0.0.0.0:8080\\n\\s+idle_timeout: 60s\\n\\s+max_body_size: \"1073741824\"\\n\\s+max_body_size_per_type:\\n\\s+hprof: 20GiB\\n\\s+max_concurrent_uploads: 16\\n\\s+mode: passthrough\\n\\s+rules_file: /etc/gateway/rules/rules.yaml\\n"
+      - matchRegex:
+          path: data["otel.yaml"]
+          pattern: "service:\\n\\s+extensions:\\n\\s+- health_check\\n\\s+- profiler_dumps\\n"
+
+  # The dumps-collector chart's tests/service_name_test.yaml asserts the
+  # Service name this default depends on.
+  - it: forwards dumps to the dumps collector Service by default
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel.yaml"]
+          pattern: "\\n\\s+upstream: http://cloud-profiler-dumps-collector.profiler.svc:8080\\n"
+
+  - it: omits the upstream key when dumps.upstream is empty
+    template: templates/configmap.yaml
+    set:
+      dumps.mode: discard
+      dumps.upstream: ""
+    asserts:
+      - notMatchRegex:
+          path: data["otel.yaml"]
+          pattern: "upstream: http"
+
+  - it: exposes cdt-http on 8080 in the container and the Service
+    asserts:
+      - template: templates/service.yaml
+        contains:
+          path: spec.ports
+          content: { name: cdt-http, port: 8080, targetPort: cdt-http, protocol: TCP }
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].ports
+          content: { name: cdt-http, containerPort: 8080, protocol: TCP }
+
+  - it: renders the rules into the rules ConfigMap
+    template: templates/rules-configmap.yaml
+    set:
+      rules:
+        - match: { namespace: "load-test-*", dump_type: [hprof] }
+          mode: discard
+    asserts:
+      - equal:
+          path: metadata.name
+          value: test-gateway-rules
+      - equal:
+          path: data["rules.yaml"]
+          value: |
+            rules:
+            - match:
+                dump_type:
+                - hprof
+                namespace: load-test-*
+              mode: discard
+
+  - it: mounts the rules ConfigMap as a directory
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: rules, mountPath: /etc/gateway/rules, readOnly: true }
+      - contains:
+          path: spec.template.spec.volumes
+          content: { name: rules, configMap: { name: test-gateway-rules } }
+
+  # The literal value pins the dumps render; a rules change must keep it.
+  - it: annotates the pods with the dumps config checksum
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/config"]
+          value: b953f2e985d1e86ece248d67c97c17829aef4dd8489f1ec22529835792ad9d47
+
+  - it: keeps the config checksum when only the rules change
+    template: templates/deployment.yaml
+    set:
+      rules:
+        - match: { namespace: billing }
+          mode: discard
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/config"]
+          value: b953f2e985d1e86ece248d67c97c17829aef4dd8489f1ec22529835792ad9d47
