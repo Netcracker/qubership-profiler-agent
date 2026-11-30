@@ -13,8 +13,9 @@ import java.lang.reflect.Proxy
  * Runs `HttpServletLogUtils.dumpRequest` under the agent on a request that carries only headers, and
  * reads back the trace, the parent span, and the end-to-end ID it stores for the call.
  *
- * The end-to-end ID comes from the first of `X-EndToEndId`, `X-B3-TraceId`,
- * `x-client-transaction-id`, `b3`, and `traceparent` that the request carries.
+ * The end-to-end ID comes from the first of `X-EndToEndId`, the `nc.esc.tid` and `PT` cookies,
+ * `X-B3-TraceId`, `x-client-transaction-id`, `b3`, and `traceparent` that the request carries. The
+ * trace and the parent come from one header: `traceparent`, then `b3`, then the B3 multi headers.
  */
 class ServletTraceHeadersTest {
     private val traceparentTraceId = "0af7651916cd43dd8448eb211c80319c"
@@ -30,11 +31,12 @@ class ServletTraceHeadersTest {
      * A Jakarta `HttpServletRequest` with [headers] and nothing else. The interface is loaded at
      * run time, because the profiler reaches every request method through reflection as well.
      */
-    private fun request(headers: Map<String, String>): Any {
+    private fun request(headers: Map<String, String>, cookies: Map<String, String>): Any {
         val type = Class.forName("jakarta.servlet.http.HttpServletRequest")
         return Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
             when (method.name) {
                 "getHeader" -> headers.entries.firstOrNull { it.key.equals(args[0] as String, ignoreCase = true) }?.value
+                "getCookies" -> if (cookies.isEmpty()) null else cookies(cookies)
                 "getRequestURL" -> StringBuffer("http://localhost/orders")
                 "getMethod" -> "GET"
                 "getRemoteAddr" -> "127.0.0.1"
@@ -47,11 +49,35 @@ class ServletTraceHeadersTest {
         }
     }
 
-    private fun dumpRequest(vararg headers: Pair<String, String>): CallInfo {
+    /** Jakarta `Cookie` objects, in the order of [cookies]. */
+    private fun cookies(cookies: Map<String, String>): Any {
+        val type = Class.forName("jakarta.servlet.http.Cookie")
+        val constructor = type.getConstructor(String::class.java, String::class.java)
+        val array = java.lang.reflect.Array.newInstance(type, cookies.size)
+        cookies.entries.forEachIndexed { index, (name, value) ->
+            java.lang.reflect.Array.set(array, index, constructor.newInstance(name, value))
+        }
+        return array
+    }
+
+    private fun dumpRequest(vararg headers: Pair<String, String>): CallInfo =
+        dumpRequest(headers.toMap(), emptyMap())
+
+    /**
+     * Logs a request in a profiled call and returns the call's `CallInfo`. [before] runs in the call
+     * first, as the code that handles the request before the profiler logs it would.
+     */
+    private fun dumpRequest(
+        headers: Map<String, String>,
+        cookies: Map<String, String>,
+        before: (CallInfo) -> Unit = {},
+    ): CallInfo {
         Profiler.enter("ServletTraceHeadersTest.dumpRequest")
         try {
-            HttpServletLogUtils.dumpRequest(ServletRequestAdapter(request(mapOf(*headers))))
-            return Profiler.getState().callInfo
+            val callInfo = Profiler.getState().callInfo
+            before(callInfo)
+            HttpServletLogUtils.dumpRequest(ServletRequestAdapter(request(headers, cookies)))
+            return callInfo
         } finally {
             Profiler.exit()
         }
@@ -112,12 +138,53 @@ class ServletTraceHeadersTest {
 
     @Test
     fun `b3 ranks above traceparent for the end-to-end ID, and traceparent sets the parent`() {
-        // A propagator that sends both sends the same context in each. When they differ, the
-        // header read last, traceparent, sets the trace and the parent.
+        // A propagator that sends both sends the same context in each. When they differ,
+        // traceparent sets the trace and the parent.
         val call = dumpRequest("b3" to b3, "traceparent" to traceparent)
         assertEquals(b3TraceId, call.endToEndId, "endToEndId")
         assertEquals(traceparentTraceId, call.traceId, "traceId")
         assertEquals(traceparentParentId, call.parentSpanId, "parentSpanId")
+    }
+
+    @Test
+    fun `the b3 header wins over b3 multi headers for the trace and the parent`() {
+        val call = dumpRequest("b3" to b3, "X-B3-TraceId" to multiTraceId, "X-B3-SpanId" to multiSpanId)
+        assertEquals(b3TraceId, call.traceId, "traceId")
+        assertEquals(b3SpanId, call.parentSpanId, "parentSpanId")
+        // X-B3-TraceId keeps the rank it had for the end-to-end ID before b3 was read
+        assertEquals(multiTraceId, call.endToEndId, "endToEndId")
+    }
+
+    @Test
+    fun `the nc_esc_tid cookie ranks above every propagation header`() {
+        val call = dumpRequest(
+            mapOf("X-B3-TraceId" to multiTraceId, "X-B3-SpanId" to multiSpanId, "b3" to b3, "traceparent" to traceparent),
+            mapOf("nc.esc.tid" to "cookie-e2e"),
+        )
+        assertEquals("cookie-e2e", call.endToEndId, "endToEndId")
+        assertEquals(traceparentTraceId, call.traceId, "traceId")
+    }
+
+    @Test
+    fun `the PT cookie ranks above every propagation header`() {
+        val call = dumpRequest(
+            mapOf("X-B3-TraceId" to multiTraceId, "X-B3-SpanId" to multiSpanId, "b3" to b3),
+            mapOf("PT" to "pt.source=orders&pt.start=1700000000000&sn.uid=u1"),
+        )
+        assertEquals("orders#1700000000000#u1", call.endToEndId, "endToEndId")
+    }
+
+    @Test
+    fun `X-EndToEndId ranks above the cookies`() {
+        val call = dumpRequest(mapOf("X-EndToEndId" to "e2e-1"), mapOf("nc.esc.tid" to "cookie-e2e"))
+        assertEquals("e2e-1", call.endToEndId, "endToEndId")
+    }
+
+    @Test
+    fun `a b3 header leaves an end-to-end ID the call has already`() {
+        val call = dumpRequest(mapOf("b3" to b3), emptyMap()) { it.setEndToEndId("set-earlier") }
+        assertEquals("set-earlier", call.endToEndId, "endToEndId")
+        assertEquals(b3TraceId, call.traceId, "traceId")
     }
 
     @Test

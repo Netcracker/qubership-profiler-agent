@@ -1,6 +1,7 @@
 package com.netcracker.profiler.instrument.enhancement;
 
 import com.netcracker.profiler.agent.Configuration_01;
+import com.netcracker.profiler.agent.TraceIds;
 import com.netcracker.profiler.util.NaturalComparator;
 
 import org.slf4j.Logger;
@@ -32,6 +33,8 @@ public class EnhancerPlugin_undertow_http extends EnhancerPlugin {
         configuration.getParameterInfo("x-request-id").index(true);
         configuration.getParameterInfo("x-version").index(true);
         configuration.getParameterInfo("x-version-name").index(true);
+        // HttpServletLogUtils records them from the propagation headers
+        TraceIds.declareParameters(configuration);
     }
 
     @Override

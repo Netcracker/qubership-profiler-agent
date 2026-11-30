@@ -1,6 +1,7 @@
 package com.netcracker.profiler.instrument.enhancement;
 
 import com.netcracker.profiler.agent.Configuration_01;
+import com.netcracker.profiler.agent.TraceIds;
 
 import org.w3c.dom.Element;
 
@@ -20,5 +21,7 @@ public class EnhancerPlugin_http extends EnhancerPlugin {
         configuration.getParameterInfo("X-B3-ParentSpanId").index(true);
         configuration.getParameterInfo("X-B3-SpanId").index(true);
         configuration.getParameterInfo("x-request-id").index(true);
+        // HttpServletLogUtils records them from the propagation headers
+        TraceIds.declareParameters(configuration);
     }
 }

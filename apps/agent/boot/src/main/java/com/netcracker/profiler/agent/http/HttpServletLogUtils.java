@@ -167,7 +167,9 @@ public class HttpServletLogUtils {
                 endToEndId = clientTransactionId;
             }
             String b3 = req.getHeader("b3");
-            if (endToEndId == null) {
+            // Unlike the headers above, b3 does not replace an end-to-end ID the call has already,
+            // such as the trace of a span created before the request was logged
+            if (endToEndId == null && callInfo.getEndToEndId() == null) {
                 endToEndId = TraceIds.b3TraceId(b3);
             }
             if (endToEndId != null && endToEndId.length() > 0) {
@@ -175,9 +177,7 @@ public class HttpServletLogUtils {
             }
             // After the end-to-end ID is settled, so that a trace ID recorded here becomes the
             // end-to-end ID only when no header above supplied one
-            TraceIds.recordB3(traceId, spanId);
-            TraceIds.recordB3(b3);
-            TraceIds.recordTraceparent(req.getHeader("traceparent"));
+            TraceIds.recordPropagationHeaders(req.getHeader("traceparent"), b3, traceId, spanId);
         }
         {
             final String remoteAddr = request.getRemoteAddr();

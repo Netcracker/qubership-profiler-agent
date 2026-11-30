@@ -9,13 +9,20 @@
     <!--
       The context storage of the Java agent lives in the opentelemetry plugin: its class name is
       relocated, so it cannot be mistaken for the application's own. The SDK span keeps its name,
-      and this plugin takes it by the jar it comes from.
+      and this plugin takes it, and its builder, by the jar they come from.
     -->
     <ruleset if-enhancer="opentelemetry_javaagent">
         <rule>
             <class>io.opentelemetry.sdk.trace.SdkSpan</class>
             <method>&lt;init&gt;</method>
             <execute-after>recordAgentSpan$profiler</execute-after>
+            <do-not-profile/>
+        </rule>
+        <!-- The parent of a span the sampler drops, as in opentelemetry.xml -->
+        <rule>
+            <class>io.opentelemetry.sdk.trace.SdkSpanBuilder</class>
+            <method>setParent(io.opentelemetry.javaagent.shaded.io.opentelemetry.context.Context)</method>
+            <execute-after>recordAgentRemoteParent$profiler(p1)</execute-after>
             <do-not-profile/>
         </rule>
     </ruleset>

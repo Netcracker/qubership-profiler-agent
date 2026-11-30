@@ -10,7 +10,9 @@ import io.opentelemetry.javaagent.shaded.io.opentelemetry.api.trace.SpanContext;
  * class loader, under a relocated package.
  *
  * <p>The agent's own instrumentations make their spans current through it, and the agent routes the
- * application's OpenTelemetry API to it as well, so this one hook covers both.</p>
+ * application's OpenTelemetry API to it as well, so this one hook covers both. With the agent's API
+ * bridge disabled, the application's storage holds a context of its own, so {@code TraceIds}
+ * tracks the two storages apart.</p>
  */
 public class ThreadLocalContextStorage {
     /**
@@ -24,9 +26,9 @@ public class ThreadLocalContextStorage {
         }
         SpanContext context = validSpanContext$profiler(toAttach);
         if (context == null) {
-            TraceIds.recordCurrentSpan(null, null, false);
+            TraceIds.recordCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false);
         } else {
-            TraceIds.recordCurrentSpan(context.getTraceId(), context.getSpanId(), context.isRemote());
+            TraceIds.recordCurrentSpan(TraceIds.AGENT_STORAGE, context.getTraceId(), context.getSpanId(), context.isRemote());
         }
     }
 
@@ -37,9 +39,9 @@ public class ThreadLocalContextStorage {
     public void restoreCurrentSpan$profiler() {
         SpanContext context = validSpanContext$profiler(Context.current());
         if (context == null) {
-            TraceIds.restoreCurrentSpan(null, null, false);
+            TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false);
         } else {
-            TraceIds.restoreCurrentSpan(context.getTraceId(), context.getSpanId(), context.isRemote());
+            TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, context.getTraceId(), context.getSpanId(), context.isRemote());
         }
     }
 
@@ -63,9 +65,9 @@ public class ThreadLocalContextStorage {
             Span span = Span.fromContextOrNull(Context.current());
             SpanContext context = span == null ? null : span.getSpanContext();
             if (context == null || !context.isValid()) {
-                TraceIds.restoreCurrentSpan(null, null, false);
+                TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false);
             } else {
-                TraceIds.restoreCurrentSpan(context.getTraceId(), context.getSpanId(), context.isRemote());
+                TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, context.getTraceId(), context.getSpanId(), context.isRemote());
             }
         }
     }

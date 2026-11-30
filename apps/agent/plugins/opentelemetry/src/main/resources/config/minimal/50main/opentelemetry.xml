@@ -24,6 +24,16 @@
             <execute-after>recordSpan$profiler</execute-after>
             <do-not-profile/>
         </rule>
+        <!--
+          A span records a parent from another process only when the sampler keeps the span. The
+          builder sees the parent either way.
+        -->
+        <rule>
+            <class>io.opentelemetry.sdk.trace.SdkSpanBuilder</class>
+            <method>setParent(io.opentelemetry.context.Context)</method>
+            <execute-after>recordRemoteParent$profiler(p1)</execute-after>
+            <do-not-profile/>
+        </rule>
         <!-- Every way to make a context current ends in the default storage, wrapped or not -->
         <rule>
             <class>io.opentelemetry.context.ThreadLocalContextStorage</class>
@@ -33,11 +43,12 @@
         </rule>
         <!--
           Closing a scope restores the previous context without calling attach. The scope is a lambda
-          in attach up to 1.21 and the nested ScopeImpl from 1.22.0 on.
+          in attach up to 1.21 and the nested ScopeImpl from 1.22.0 on. A method name is a regular
+          expression, so the "$" of the lambda name is escaped.
         -->
         <rule>
             <class>io.opentelemetry.context.ThreadLocalContextStorage</class>
-            <method>lambda$attach$0</method>
+            <method>lambda\$attach\$0</method>
             <execute-after>restoreCurrentSpan$profiler()</execute-after>
             <do-not-profile/>
         </rule>
@@ -62,7 +73,7 @@
         -->
         <rule>
             <class>io.opentelemetry.javaagent.shaded.io.opentelemetry.context.ThreadLocalContextStorage</class>
-            <method>lambda$attach$0</method>
+            <method>lambda\$attach\$0</method>
             <execute-after>restoreCurrentSpan$profiler()</execute-after>
             <do-not-profile/>
         </rule>

@@ -1,7 +1,10 @@
 package com.netcracker.profiler.tracing
 
 import com.netcracker.profiler.agent.CallInfo
+import com.netcracker.profiler.agent.DumperConstants
 import com.netcracker.profiler.agent.Profiler
+import com.netcracker.profiler.agent.ProfilerData
+import com.netcracker.profiler.agent.TimerCache
 import com.netcracker.profiler.agent.TraceIds
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
@@ -20,7 +23,8 @@ import org.junit.jupiter.api.Test
  * propagation headers.
  *
  * The dump carries the IDs only as events, so the tests that matter for the dump read the events
- * through [CallEvents]. The `CallInfo` fields are set before each event is written.
+ * through [CallEvents]. The `CallInfo` fields are set before each event is written. The event names
+ * are spelled out rather than taken from `TraceIds`, so a renamed constant fails here.
  */
 class TraceIdsUnderAgentTest {
     private val tracer = SdkTracerProvider.builder().build().get("test")
@@ -61,10 +65,10 @@ class TraceIdsUnderAgentTest {
             }
         }
         val context = span!!.spanContext
-        assertEquals(listOf(context.traceId), events.values(TraceIds.TRACE_ID), "trace.id events")
-        assertEquals(listOf(context.spanId), events.values(TraceIds.SPAN_ID), "span.id events")
+        assertEquals(listOf(context.traceId), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf(context.spanId), events.values("span.id"), "span.id events")
         assertEquals(listOf(context.traceId), events.values("end.to.end.id"), "end.to.end.id events")
-        assertEquals(emptyList<Any?>(), events.values(TraceIds.PARENT_SPAN_ID), "parent.span.id events")
+        assertEquals(emptyList<Any?>(), events.values("parent.span.id"), "parent.span.id events")
     }
 
     @Test
@@ -78,8 +82,8 @@ class TraceIdsUnderAgentTest {
             }
         }
         val context = span!!.spanContext
-        assertEquals(listOf(context.traceId), events.values(TraceIds.TRACE_ID), "trace.id events")
-        assertEquals(listOf(context.spanId), events.values(TraceIds.SPAN_ID), "span.id events")
+        assertEquals(listOf(context.traceId), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf(context.spanId), events.values("span.id"), "span.id events")
     }
 
     @Test
@@ -117,9 +121,9 @@ class TraceIdsUnderAgentTest {
                 }
             }
         }
-        assertEquals(listOf(remote.traceId), events.values(TraceIds.TRACE_ID), "trace.id events")
-        assertEquals(listOf(remote.spanId), events.values(TraceIds.PARENT_SPAN_ID), "parent.span.id events")
-        assertEquals(emptyList<Any?>(), events.values(TraceIds.SPAN_ID), "span.id events")
+        assertEquals(listOf(remote.traceId), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf(remote.spanId), events.values("parent.span.id"), "parent.span.id events")
+        assertEquals(emptyList<Any?>(), events.values("span.id"), "span.id events")
     }
 
     @Test
@@ -149,10 +153,10 @@ class TraceIdsUnderAgentTest {
         assertNull(call?.spanId, "spanId")
         assertEquals(remote.traceId, call?.endToEndId, "endToEndId")
         // Recorded at call finish, where LocalState drops events written through Profiler.event
-        assertEquals(listOf(remote.traceId), events.values(TraceIds.TRACE_ID), "trace.id events")
-        assertEquals(listOf(remote.spanId), events.values(TraceIds.PARENT_SPAN_ID), "parent.span.id events")
+        assertEquals(listOf(remote.traceId), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf(remote.spanId), events.values("parent.span.id"), "parent.span.id events")
         assertEquals(listOf(remote.traceId), events.values("end.to.end.id"), "end.to.end.id events")
-        assertEquals(emptyList<Any?>(), events.values(TraceIds.SPAN_ID), "span.id events")
+        assertEquals(emptyList<Any?>(), events.values("span.id"), "span.id events")
     }
 
     @Test
@@ -165,8 +169,8 @@ class TraceIdsUnderAgentTest {
             }
             assertEquals(span.spanContext.traceId, call?.traceId, "traceId")
             assertEquals(span.spanContext.spanId, call?.spanId, "spanId")
-            assertEquals(listOf(span.spanContext.traceId), events.values(TraceIds.TRACE_ID), "trace.id events")
-            assertEquals(listOf(span.spanContext.spanId), events.values(TraceIds.SPAN_ID), "span.id events")
+            assertEquals(listOf(span.spanContext.traceId), events.values("trace.id"), "trace.id events")
+            assertEquals(listOf(span.spanContext.spanId), events.values("span.id"), "span.id events")
             assertEquals(listOf(span.spanContext.traceId), events.values("end.to.end.id"), "end.to.end.id events")
         } finally {
             span.end()
@@ -249,28 +253,162 @@ class TraceIdsUnderAgentTest {
     @Test
     fun `a span created in the call follows the span the call started under`() {
         val outer = tracer.spanBuilder("outer").startSpan()
+        var child: Span? = null
         try {
-            outer.makeCurrent().use {
-                profiled {
-                    val child = tracer.spanBuilder("child").startSpan()
-                    try {
-                        assertEquals(child.spanContext.spanId, callInfo().spanId, "spanId")
+            val events = outer.makeCurrent().use {
+                CallEvents.capture {
+                    profiled {
+                        child = tracer.spanBuilder("child").startSpan()
                         assertEquals(outer.spanContext.traceId, callInfo().traceId, "traceId")
                         assertNull(callInfo().parentSpanId, "parentSpanId of a span whose parent runs in this process")
-                    } finally {
-                        child.end()
                     }
                 }
             }
+            assertEquals(listOf(outer.spanContext.spanId, child!!.spanContext.spanId), events.values("span.id"), "span.id events")
+            assertEquals(listOf(outer.spanContext.traceId), events.values("trace.id"), "trace.id events")
         } finally {
+            child?.end()
             outer.end()
+        }
+    }
+
+    @Test
+    fun `attaching the context that is current already keeps the span created in the call`() {
+        val outer = tracer.spanBuilder("outer").startSpan()
+        var child: Span? = null
+        try {
+            val events = outer.makeCurrent().use {
+                CallEvents.capture {
+                    profiled {
+                        child = tracer.spanBuilder("child").startSpan()
+                        // The storage returns a no-op scope and the current context stays the same
+                        Context.current().makeCurrent().close()
+                        assertEquals(child!!.spanContext.spanId, callInfo().spanId, "spanId")
+                    }
+                }
+            }
+            assertEquals(listOf(outer.spanContext.spanId, child!!.spanContext.spanId), events.values("span.id"), "span.id events")
+        } finally {
+            child?.end()
+            outer.end()
+        }
+    }
+
+    @Test
+    fun `the parent of a span the sampler drops is recorded`() {
+        // Not sampled, so the default parent-based sampler drops the child
+        val remote = SpanContext.createFromRemoteParent(
+            "6e0c63257de34c926f9efcd03919fb88", "8f3a1b2c4d5e6f70", TraceFlags.getDefault(), TraceState.getDefault()
+        )
+        var child: Span? = null
+        val events = CallEvents.capture {
+            profiled {
+                child = tracer.spanBuilder("server").setParent(Context.root().with(Span.wrap(remote))).startSpan()
+                child!!.makeCurrent().close()
+            }
+        }
+        assertEquals(false, child!!.isRecording, "the child is recording")
+        assertEquals(listOf(remote.spanId), events.values("parent.span.id"), "parent.span.id events")
+        assertEquals(listOf(remote.traceId), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf(child!!.spanContext.spanId), events.values("span.id"), "span.id events")
+    }
+
+    @Test
+    fun `closing a scope of one storage leaves the span current in the other`() {
+        // With the Java agent's API bridge disabled, the agent and the application each keep a
+        // context of their own. The agent's storage is reported here the way its hook reports it.
+        val span = tracer.spanBuilder("application").startSpan()
+        try {
+            span.makeCurrent().use {
+                TraceIds.recordCurrentSpan(TraceIds.AGENT_STORAGE, "11111111111111111111111111111111", "2222222222222222", false)
+                TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false)
+                val call = finishedCall()
+                assertEquals(span.spanContext.spanId, call.spanId, "spanId")
+                assertEquals(span.spanContext.traceId, call.traceId, "traceId")
+            }
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
+    fun `a configuration reload forgets the span current before it`() {
+        val span = tracer.spanBuilder("before the reload").startSpan()
+        try {
+            span.makeCurrent().use {
+                TraceIds.forgetCurrentSpans()
+                val call = finishedCall()
+                assertNull(call.traceId, "traceId")
+                assertNull(call.spanId, "spanId")
+            }
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
+    fun `a context attached on a thread that is not profiled creates no profiler state`() {
+        val span = tracer.spanBuilder("handed over").startSpan()
+        try {
+            var hasState: Boolean? = null
+            // Checked while the context is current: the profiler drops a thread's state when it exits
+            val worker = Thread(
+                Context.root().with(span).wrap(Runnable {
+                    hasState = ProfilerData.activeThreads.containsKey(Thread.currentThread())
+                })
+            )
+            worker.start()
+            worker.join()
+            assertEquals(false, hasState, "the worker has profiler state")
+        } finally {
+            span.end()
+        }
+    }
+
+    /**
+     * Runs a call that writes no event and lasts either far less or far more than
+     * `minimal_logged_duration`. The start time goes into the call's stack entry, so the outcome
+     * does not depend on how long the call really takes.
+     */
+    private fun callStartingIn(millis: Int) {
+        val state = Profiler.getState()
+        val methodId = ProfilerData.resolveTag("void TraceIdsUnderAgentTest.lazyCall()") or DumperConstants.DATA_ENTER_RECORD
+        state.enter((methodId.toLong() and 0xFFFFFFFFL) or ((TimerCache.timer + millis).toLong() shl 32))
+        state.exit()
+    }
+
+    @Test
+    fun `a call too short to log is dropped even under a current span`() {
+        val span = tracer.spanBuilder("current").startSpan()
+        try {
+            val events = span.makeCurrent().use {
+                CallEvents.capture { callStartingIn(60_000) }
+            }
+            assertEquals(emptyList<Any?>(), events.values("trace.id"), "trace.id events")
+            assertEquals(emptyList<Any?>(), events.values("span.id"), "span.id events")
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
+    fun `a call long enough to log records the span current when it started`() {
+        val span = tracer.spanBuilder("current").startSpan()
+        try {
+            val events = span.makeCurrent().use {
+                CallEvents.capture { callStartingIn(-60_000) }
+            }
+            assertEquals(listOf(span.spanContext.traceId), events.values("trace.id"), "trace.id events")
+            assertEquals(listOf(span.spanContext.spanId), events.values("span.id"), "span.id events")
+        } finally {
+            span.end()
         }
     }
 
     @Test
     fun `a traceparent header is recorded as the trace and the parent`() {
         profiled {
-            TraceIds.recordTraceparent("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+            TraceIds.recordPropagationHeaders("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", null, null, null)
             assertEquals("0af7651916cd43dd8448eb211c80319c", callInfo().traceId, "traceId")
             assertEquals("b7ad6b7169203331", callInfo().parentSpanId, "parentSpanId")
         }
@@ -279,7 +417,7 @@ class TraceIdsUnderAgentTest {
     @Test
     fun `a b3 single header is recorded as the trace and the parent`() {
         profiled {
-            TraceIds.recordB3("80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1")
+            TraceIds.recordPropagationHeaders(null, "80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1", null, null)
             assertEquals("80f198ee56343ba864fe8b2a57d3eff7", callInfo().traceId, "traceId")
             assertEquals("e457b5a2e4d86bd1", callInfo().parentSpanId, "parentSpanId")
         }
@@ -288,7 +426,48 @@ class TraceIdsUnderAgentTest {
     @Test
     fun `b3 multi headers are recorded as the trace and the parent`() {
         profiled {
-            TraceIds.recordB3("463ac35c9f6413ad48485a3953bb6124", "a2fb4a1d1a96d312")
+            TraceIds.recordPropagationHeaders(null, null, "463ac35c9f6413ad48485a3953bb6124", "a2fb4a1d1a96d312")
+            assertEquals("463ac35c9f6413ad48485a3953bb6124", callInfo().traceId, "traceId")
+            assertEquals("a2fb4a1d1a96d312", callInfo().parentSpanId, "parentSpanId")
+        }
+    }
+
+    @Test
+    fun `traceparent wins over both b3 forms`() {
+        val events = CallEvents.capture {
+            profiled {
+                TraceIds.recordPropagationHeaders(
+                    "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+                    "80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1",
+                    "463ac35c9f6413ad48485a3953bb6124",
+                    "a2fb4a1d1a96d312",
+                )
+            }
+        }
+        assertEquals(listOf("0af7651916cd43dd8448eb211c80319c"), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf("b7ad6b7169203331"), events.values("parent.span.id"), "parent.span.id events")
+    }
+
+    @Test
+    fun `the b3 single header wins over the multi headers`() {
+        val events = CallEvents.capture {
+            profiled {
+                TraceIds.recordPropagationHeaders(
+                    null,
+                    "80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1",
+                    "463ac35c9f6413ad48485a3953bb6124",
+                    "a2fb4a1d1a96d312",
+                )
+            }
+        }
+        assertEquals(listOf("80f198ee56343ba864fe8b2a57d3eff7"), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf("e457b5a2e4d86bd1"), events.values("parent.span.id"), "parent.span.id events")
+    }
+
+    @Test
+    fun `a malformed header gives way to the next one`() {
+        profiled {
+            TraceIds.recordPropagationHeaders("00-not-a-traceparent", "0", "463ac35c9f6413ad48485a3953bb6124", "a2fb4a1d1a96d312")
             assertEquals("463ac35c9f6413ad48485a3953bb6124", callInfo().traceId, "traceId")
             assertEquals("a2fb4a1d1a96d312", callInfo().parentSpanId, "parentSpanId")
         }
@@ -297,7 +476,7 @@ class TraceIdsUnderAgentTest {
     @Test
     fun `a malformed b3 trace ID is not recorded`() {
         profiled {
-            TraceIds.recordB3("not-a-trace-id", "a2fb4a1d1a96d312")
+            TraceIds.recordPropagationHeaders(null, null, "not-a-trace-id", "a2fb4a1d1a96d312")
             assertNull(callInfo().traceId, "traceId")
             assertNull(callInfo().parentSpanId, "parentSpanId")
         }
@@ -306,7 +485,7 @@ class TraceIdsUnderAgentTest {
     @Test
     fun `a malformed b3 span ID is not recorded`() {
         profiled {
-            TraceIds.recordB3("463ac35c9f6413ad48485a3953bb6124", "not-a-span-id")
+            TraceIds.recordPropagationHeaders(null, null, "463ac35c9f6413ad48485a3953bb6124", "not-a-span-id")
             assertNull(callInfo().traceId, "traceId")
             assertNull(callInfo().parentSpanId, "parentSpanId")
         }

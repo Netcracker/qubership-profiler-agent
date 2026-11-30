@@ -140,6 +140,20 @@ object PluginInstrumentation {
     }
 
     /**
+     * The methods the configuration selects in [library], each as the internal class name, a dot,
+     * and the method name with its descriptor, such as `com/example/Foo.bar(I)V`.
+     *
+     * The checks above pass as long as a class has one selected method. A plugin whose rules name a
+     * method that only some releases have uses this list to check that each release gets the rule
+     * meant for it.
+     */
+    @JvmStatic
+    fun selectedMethods(library: LibraryUnderTest): List<String> =
+        withInstrumented(library) { _, instrumented ->
+            instrumented.flatMap { subject -> subject.selectedMethods.keys.map { "${subject.internalName}.$it" } }
+        }
+
+    /**
      * Fails when a method the configuration selects calls another method it selects on the same
      * class, which runs two instrumented frames for one operation.
      *

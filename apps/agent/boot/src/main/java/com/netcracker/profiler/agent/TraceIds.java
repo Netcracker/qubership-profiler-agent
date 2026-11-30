@@ -1,5 +1,7 @@
 package com.netcracker.profiler.agent;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
  * Records the distributed-tracing identifiers of the call the current thread is profiling.
  *
@@ -10,14 +12,23 @@ package com.netcracker.profiler.agent;
  *
  * <p>Nothing is recorded outside a profiled call, because there is no call to attach the events
  * to. The span that is current on the thread is the exception: a tracer makes it current before
- * the call starts whenever it hands a context to another thread, so it is remembered in
- * {@link LocalState}, and each call on the thread records the span it started under.</p>
+ * the call starts whenever it hands a context to another thread, so it is remembered for the
+ * thread, and each call on the thread records the span it started under.</p>
+ *
+ * <p>The remembered span is kept apart from {@link LocalState}, and no method here creates one. A
+ * thread that only passes contexts along, such as a virtual thread that runs a single task, gets no
+ * profiler buffer.</p>
  */
 public final class TraceIds {
     public static final String TRACE_ID = "trace.id";
     public static final String SPAN_ID = "span.id";
     public static final String PARENT_SPAN_ID = "parent.span.id";
     private static final String END_TO_END_ID = "end.to.end.id";
+
+    /** The default context storage of the OpenTelemetry API that the application brings. */
+    public static final int APPLICATION_STORAGE = 0;
+    /** The relocated context storage of the OpenTelemetry Java agent. */
+    public static final int AGENT_STORAGE = 1;
 
     private static final int TRACEPARENT_LENGTH = 55;
     private static final int TRACE_ID_START = 3;
@@ -26,18 +37,44 @@ public final class TraceIds {
     private static final int PARENT_ID_END = 52;
     private static final int B3_SPAN_ID_LENGTH = 16;
 
+    /** The spans current on this thread, or null while no span has been current on it. */
+    private static final ThreadLocal<CurrentSpans> CURRENT_SPANS = new ThreadLocal<CurrentSpans>();
+
+    /**
+     * Changes on every configuration reload. Spans remembered under an earlier value are ignored,
+     * see {@link #forgetCurrentSpans}.
+     */
+    private static final AtomicInteger GENERATION = new AtomicInteger();
+
     private TraceIds() {
+    }
+
+    /**
+     * Declares the identifiers this class records as indexed call parameters, so that a call can be
+     * found by any of them.
+     *
+     * <p>Every plugin that records them calls this method: the servlet plugins read propagation
+     * headers without any tracer plugin installed.</p>
+     */
+    public static void declareParameters(Configuration_01 configuration) {
+        configuration.getParameterInfo(TRACE_ID).index(true).list(true);
+        configuration.getParameterInfo(SPAN_ID).index(true).list(false).order(800);
+        configuration.getParameterInfo(PARENT_SPAN_ID).index(true).list(false).order(810);
     }
 
     /**
      * Records a span that runs in this process.
      *
+     * <p>When this is the first identifier the call records, the span the call started under is
+     * recorded first, see {@link #recordSpanAtCallStart}. The call can therefore get identifiers even
+     * when both arguments are null.</p>
+     *
      * @param traceId the trace the span belongs to, or null to leave the trace as it is
      * @param spanId the span, or null to leave the span as it is
      */
     public static void recordSpan(String traceId, String spanId) {
-        LocalState state = Profiler.getState();
-        if (state.sp == 0) {
+        LocalState state = callState();
+        if (state == null) {
             return;
         }
         recordSpanAtCallStart(state);
@@ -47,12 +84,16 @@ public final class TraceIds {
     /**
      * Records the span of the caller that propagated its context to this process.
      *
+     * <p>When this is the first identifier the call records, the span the call started under is
+     * recorded first, see {@link #recordSpanAtCallStart}. The call can therefore get identifiers even
+     * when both arguments are null.</p>
+     *
      * @param traceId the trace the caller's span belongs to, or null to leave the trace as it is
      * @param parentSpanId the caller's span, or null to leave the parent as it is
      */
     public static void recordRemoteParent(String traceId, String parentSpanId) {
-        LocalState state = Profiler.getState();
-        if (state.sp == 0) {
+        LocalState state = callState();
+        if (state == null) {
             return;
         }
         recordSpanAtCallStart(state);
@@ -60,58 +101,115 @@ public final class TraceIds {
     }
 
     /**
-     * Records the span that has just become current on this thread, and remembers it for the calls
-     * that start while it stays current.
+     * Records the span that has just become current in a context storage, and remembers it for the
+     * calls that start on this thread while it stays current.
      *
-     * <p>A tracer that reports through this method must report every scope it closes through
+     * <p>A storage that reports through this method must report every scope it closes through
      * {@link #restoreCurrentSpan}. Otherwise the span outlives its scope here, and a later call on
      * the thread records a trace it does not belong to.</p>
      *
+     * <p>Attaching the span that is current already changes nothing, so it records nothing either:
+     * the call keeps a span created in it after that span became current.</p>
+     *
+     * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}. The two are tracked
+     *     apart, because the Java agent keeps its own storage beside the application's when its API
+     *     bridge is disabled.
      * @param traceId the trace the span belongs to, or null when no span is current anymore
      * @param spanId the span, or null when no span is current anymore
      * @param remote true when the span arrived from another process, so it is the parent of the
      *     work on this thread, not a span that runs here
      */
-    public static void recordCurrentSpan(String traceId, String spanId, boolean remote) {
-        LocalState state = Profiler.getState();
-        replaceCurrentSpan(state, traceId, spanId, remote);
-        if (state.sp != 0) {
-            recordCurrentSpan(state);
+    public static void recordCurrentSpan(int storage, String traceId, String spanId, boolean remote) {
+        CurrentSpans spans = currentSpans(traceId != null);
+        if (spans == null || spans.holds(storage, traceId, spanId, remote)) {
+            return;
+        }
+        LocalState state = callState();
+        if (state != null) {
+            // The call started under the span that is about to be forgotten
+            recordSpanAtCallStart(state);
+        }
+        spans.set(storage, traceId, spanId, remote);
+        if (state != null) {
+            recordCurrentSpan(state, spans, storage);
         }
     }
 
     /**
-     * Remembers the span that is current on this thread again after a scope was closed. The span
-     * is not recorded for the call in progress: the call keeps the last span that became current
-     * in it.
+     * Remembers the span that is current in a context storage again after a scope was closed.
      *
+     * <p>The call in progress records nothing here. Its {@code span.id} stays the last span it
+     * recorded, which is the last span made current in it or a span created in it after that.</p>
+     *
+     * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}
      * @param traceId the trace the span belongs to, or null when no span is current anymore
      * @param spanId the span, or null when no span is current anymore
      * @param remote true when the span arrived from another process
      */
-    public static void restoreCurrentSpan(String traceId, String spanId, boolean remote) {
-        replaceCurrentSpan(Profiler.getState(), traceId, spanId, remote);
-    }
-
-    private static void replaceCurrentSpan(LocalState state, String traceId, String spanId, boolean remote) {
-        if (state.sp != 0) {
-            // The call started under the span that is about to be forgotten
+    public static void restoreCurrentSpan(int storage, String traceId, String spanId, boolean remote) {
+        CurrentSpans spans = currentSpans(traceId != null);
+        if (spans == null) {
+            return;
+        }
+        LocalState state = callState();
+        if (state != null) {
             recordSpanAtCallStart(state);
         }
-        state.currentTraceId = traceId;
-        state.currentSpanId = spanId;
-        state.currentSpanRemote = remote;
+        spans.set(storage, traceId, spanId, remote);
     }
 
     /**
-     * Records the span that was current when the call started, unless the call has recorded it
+     * Forgets the span remembered on every thread.
+     *
+     * <p>The configuration reloader calls this after a reload, because a reload can remove the hook
+     * that reports a closed scope. A span remembered before the reload would then stay with its
+     * thread, and every later call there would record it. A span that is still current is reported
+     * again the next time a context is attached on the thread.</p>
+     */
+    public static void forgetCurrentSpans() {
+        GENERATION.incrementAndGet();
+    }
+
+    /**
+     * Returns the state of the profiled call on this thread, or null when no call is in progress.
+     *
+     * <p>Unlike {@link Profiler#getState}, this creates no state, and so no buffer, for a thread
+     * that is not profiled.</p>
+     */
+    private static LocalState callState() {
+        LocalState state = ProfilerData.activeThreads.get(Thread.currentThread());
+        return state == null || state.sp == 0 ? null : state;
+    }
+
+    /**
+     * Returns the spans remembered on this thread, creating them when {@code create} is true. Spans
+     * remembered before the last configuration reload are dropped.
+     */
+    private static CurrentSpans currentSpans(boolean create) {
+        CurrentSpans spans = CURRENT_SPANS.get();
+        int generation = GENERATION.get();
+        if (spans != null && spans.generation == generation) {
+            return spans;
+        }
+        if (!create) {
+            if (spans != null) {
+                CURRENT_SPANS.remove();
+            }
+            return null;
+        }
+        spans = new CurrentSpans(generation);
+        CURRENT_SPANS.set(spans);
+        return spans;
+    }
+
+    /**
+     * Records the spans that were current when the call started, unless the call has recorded them
      * already.
      *
-     * <p>{@code TraceIds} gets no notice when a call starts, so the span is recorded on the first of
-     * these: another identifier is recorded, the current span changes, or the call reaches
-     * {@code LocalState.callFinished}. The remembered span changes only through
-     * {@link #replaceCurrentSpan}, which calls this method first, so the span is still the one the
-     * call started under.</p>
+     * <p>{@code TraceIds} gets no notice when a call starts, so the spans are recorded on the first
+     * of these: another identifier is recorded, a current span changes, or the call reaches
+     * {@code LocalState.callFinished}. A remembered span changes only after this method has run, so
+     * the spans are still the ones the call started under.</p>
      *
      * <p>A call shorter than {@code minimal_logged_duration} that writes no event is dropped without
      * reaching {@code callFinished}, so it records no span. Recording the span at the start would
@@ -123,17 +221,22 @@ public final class TraceIds {
             return;
         }
         callInfo.spanAtCallStartRecorded = true;
-        recordCurrentSpan(state);
+        CurrentSpans spans = currentSpans(false);
+        if (spans != null) {
+            recordCurrentSpan(state, spans, APPLICATION_STORAGE);
+            recordCurrentSpan(state, spans, AGENT_STORAGE);
+        }
     }
 
-    private static void recordCurrentSpan(LocalState state) {
-        if (state.currentTraceId == null) {
+    private static void recordCurrentSpan(LocalState state, CurrentSpans spans, int storage) {
+        String traceId = spans.traceIds[storage];
+        if (traceId == null) {
             return;
         }
-        if (state.currentSpanRemote) {
-            recordRemoteParent(state, state.currentTraceId, state.currentSpanId);
+        if (spans.remote[storage]) {
+            recordRemoteParent(state, traceId, spans.spanIds[storage]);
         } else {
-            recordSpan(state, state.currentTraceId, state.currentSpanId);
+            recordSpan(state, traceId, spans.spanIds[storage]);
         }
     }
 
@@ -156,54 +259,52 @@ public final class TraceIds {
     }
 
     /**
-     * Records the trace and the caller's span from a W3C Trace Context {@code traceparent} header.
-     * A missing or malformed header records nothing.
+     * Records the trace and the caller's span from the propagation headers of an incoming request.
      *
-     * @param traceparent the header value, or null when the request carries none
+     * <p>A request carries one context, so one header supplies both IDs, in this order of
+     * precedence: {@code traceparent}, the single B3 header {@code b3}, and then the B3 multi
+     * headers. A header that is missing or malformed is skipped. B3 propagation itself prefers
+     * {@code b3} to the multi headers.</p>
+     *
+     * @param traceparent the W3C Trace Context {@code traceparent} header, or null
+     * @param b3 the {@code b3} header, or null
+     * @param b3TraceId the {@code X-B3-TraceId} header, or null
+     * @param b3SpanId the {@code X-B3-SpanId} header, or null
      */
-    public static void recordTraceparent(String traceparent) {
+    public static void recordPropagationHeaders(String traceparent, String b3, String b3TraceId, String b3SpanId) {
         String[] ids = traceparentIds(traceparent);
+        if (ids == null) {
+            ids = b3Ids(b3);
+        }
+        if (ids == null) {
+            ids = b3MultiIds(b3TraceId, b3SpanId);
+        }
         if (ids != null) {
             recordRemoteParent(ids[0], ids[1]);
         }
     }
 
     /**
-     * Records the trace and the caller's span from the B3 multi-header format that Zipkin defines:
-     * {@code X-B3-TraceId} and {@code X-B3-SpanId}. Nothing is recorded unless both are valid.
+     * Returns the trace ID and the span ID of the B3 multi headers that Zipkin defines,
+     * {@code X-B3-TraceId} and {@code X-B3-SpanId}, or null unless both are valid.
      *
-     * <p>The trace ID is recorded as received, so a 64-bit ID stays 16 characters. A tracer that
+     * <p>The trace ID is returned as received, so a 64-bit ID stays 16 characters. A tracer that
      * pads it to 128 bits later records the padded form as a new value.</p>
-     *
-     * @param traceId the {@code X-B3-TraceId} value, or null when the request carries none
-     * @param spanId the {@code X-B3-SpanId} value, or null when the request carries none
      */
-    public static void recordB3(String traceId, String spanId) {
+    static String[] b3MultiIds(String traceId, String spanId) {
         if (traceId == null || spanId == null) {
-            return;
+            return null;
         }
         traceId = traceId.trim();
         spanId = spanId.trim();
         if (isB3TraceId(traceId, 0, traceId.length()) && isB3SpanId(spanId, 0, spanId.length())) {
-            recordRemoteParent(traceId, spanId);
+            return new String[]{traceId, spanId};
         }
+        return null;
     }
 
     /**
-     * Records the trace and the caller's span from a B3 single header, {@code b3}. A missing or
-     * malformed header records nothing, and so does one that carries only a sampling decision.
-     *
-     * @param b3 the header value, or null when the request carries none
-     */
-    public static void recordB3(String b3) {
-        String[] ids = b3Ids(b3);
-        if (ids != null) {
-            recordRemoteParent(ids[0], ids[1]);
-        }
-    }
-
-    /**
-     * Returns the trace ID of a B3 single header, or null when the header is missing, is malformed,
+     * Returns the trace ID of a B3 single header, or null when the header is missing or malformed,
      * or carries only a sampling decision.
      */
     public static String b3TraceId(String b3) {
@@ -212,11 +313,15 @@ public final class TraceIds {
     }
 
     /**
-     * Returns the trace ID and the span ID of a B3 single header, in that order, or null when the
-     * header is missing, is malformed, or carries only a sampling decision.
+     * Returns the {@code TraceId} and {@code SpanId} fields of a B3 single header, in that order, or
+     * null when the header is missing or malformed, or carries only a sampling decision.
+     *
+     * <p>{@code SpanId} is the span of the caller, so it becomes the {@code parent.span.id} of the
+     * call. The optional {@code ParentSpanId} field is the caller's own parent: it is validated, but
+     * not returned.</p>
      */
     static String[] b3Ids(String b3) {
-        String value = validB3(b3);
+        String value = b3WithIds(b3);
         if (value == null) {
             return null;
         }
@@ -230,9 +335,9 @@ public final class TraceIds {
      *
      * <p>The trace ID is 16 or 32 lowercase hex characters and each span ID is 16. The sampling
      * state is {@code 0}, {@code 1}, or {@code d}. A header that is only a sampling state is valid
-     * B3, but it names no trace, so it is rejected here.</p>
+     * B3, but it carries no IDs, so it yields null as well.</p>
      */
-    private static String validB3(String b3) {
+    private static String b3WithIds(String b3) {
         if (b3 == null) {
             return null;
         }
@@ -366,6 +471,36 @@ public final class TraceIds {
             state.buffer.event(value, tagId);
         } else {
             state.event(value, tagId);
+        }
+    }
+
+    /**
+     * The span current in each context storage of a thread, indexed by {@link #APPLICATION_STORAGE}
+     * and {@link #AGENT_STORAGE}. A slot with a null trace ID has no span.
+     */
+    private static final class CurrentSpans {
+        /** The value of {@link TraceIds#GENERATION} the spans were remembered under. */
+        final int generation;
+        final String[] traceIds = new String[2];
+        final String[] spanIds = new String[2];
+        final boolean[] remote = new boolean[2];
+
+        CurrentSpans(int generation) {
+            this.generation = generation;
+        }
+
+        boolean holds(int storage, String traceId, String spanId, boolean remote) {
+            return eq(traceIds[storage], traceId) && eq(spanIds[storage], spanId) && this.remote[storage] == remote;
+        }
+
+        void set(int storage, String traceId, String spanId, boolean remote) {
+            traceIds[storage] = traceId;
+            spanIds[storage] = spanId;
+            this.remote[storage] = remote;
+        }
+
+        private static boolean eq(String a, String b) {
+            return a == null ? b == null : a.equals(b);
         }
     }
 }

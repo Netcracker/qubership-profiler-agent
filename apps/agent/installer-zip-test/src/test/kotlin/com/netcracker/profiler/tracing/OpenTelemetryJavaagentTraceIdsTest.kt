@@ -2,7 +2,6 @@ package com.netcracker.profiler.tracing
 
 import com.netcracker.profiler.agent.CallInfo
 import com.netcracker.profiler.agent.Profiler
-import com.netcracker.profiler.agent.TraceIds
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
@@ -110,6 +109,26 @@ class OpenTelemetryJavaagentTraceIdsTest {
     }
 
     @Test
+    fun `the parent of a span the sampler drops is recorded`() {
+        // Not sampled, so the agent's default parent-based sampler drops the child
+        val remote = SpanContext.createFromRemoteParent(
+            "6e0c63257de34c926f9efcd03919fb88",
+            "8f3a1b2c4d5e6f70",
+            TraceFlags.getDefault(),
+            TraceState.getDefault()
+        )
+        // CallInfo, not the events: the agent's bridge writes more events than the test buffer
+        // holds. TraceIdsUnderAgentTest checks the events of the same case with the SDK.
+        profiled {
+            val child = tracer.spanBuilder("server").setParent(Context.root().with(Span.wrap(remote))).startSpan()
+            child.makeCurrent().close()
+            assertEquals(false, child.isRecording, "the child is recording")
+            assertEquals(remote.spanId, callInfo().parentSpanId, "parentSpanId")
+            assertEquals(remote.traceId, callInfo().traceId, "traceId")
+        }
+    }
+
+    @Test
     fun `a context made current before the call starts is recorded as the parent`() {
         val remote = SpanContext.createFromRemoteParent(
             "5b8aa5a2d2c872e8321cf37308d69df2",
@@ -124,8 +143,8 @@ class OpenTelemetryJavaagentTraceIdsTest {
         assertEquals(remote.traceId, call?.traceId, "traceId")
         assertEquals(remote.spanId, call?.parentSpanId, "parentSpanId")
         assertNull(call?.spanId, "spanId")
-        assertEquals(listOf(remote.traceId), events.values(TraceIds.TRACE_ID), "trace.id events")
-        assertEquals(listOf(remote.spanId), events.values(TraceIds.PARENT_SPAN_ID), "parent.span.id events")
+        assertEquals(listOf(remote.traceId), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf(remote.spanId), events.values("parent.span.id"), "parent.span.id events")
         assertEquals(listOf(remote.traceId), events.values("end.to.end.id"), "end.to.end.id events")
     }
 

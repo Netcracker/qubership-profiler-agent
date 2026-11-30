@@ -27,9 +27,9 @@ public class ThreadLocalContextStorage {
         }
         SpanContext context = validSpanContext$profiler(toAttach);
         if (context == null) {
-            TraceIds.recordCurrentSpan(null, null, false);
+            TraceIds.recordCurrentSpan(TraceIds.APPLICATION_STORAGE, null, null, false);
         } else {
-            TraceIds.recordCurrentSpan(context.getTraceId(), context.getSpanId(), context.isRemote());
+            TraceIds.recordCurrentSpan(TraceIds.APPLICATION_STORAGE, context.getTraceId(), context.getSpanId(), context.isRemote());
         }
     }
 
@@ -43,9 +43,9 @@ public class ThreadLocalContextStorage {
     public void restoreCurrentSpan$profiler() {
         SpanContext context = validSpanContext$profiler(Context.current());
         if (context == null) {
-            TraceIds.restoreCurrentSpan(null, null, false);
+            TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, null, null, false);
         } else {
-            TraceIds.restoreCurrentSpan(context.getTraceId(), context.getSpanId(), context.isRemote());
+            TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, context.getTraceId(), context.getSpanId(), context.isRemote());
         }
     }
 
@@ -69,9 +69,9 @@ public class ThreadLocalContextStorage {
             Span span = Span.fromContextOrNull(Context.current());
             SpanContext context = span == null ? null : span.getSpanContext();
             if (context == null || !context.isValid()) {
-                TraceIds.restoreCurrentSpan(null, null, false);
+                TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, null, null, false);
             } else {
-                TraceIds.restoreCurrentSpan(context.getTraceId(), context.getSpanId(), context.isRemote());
+                TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, context.getTraceId(), context.getSpanId(), context.isRemote());
             }
         }
     }

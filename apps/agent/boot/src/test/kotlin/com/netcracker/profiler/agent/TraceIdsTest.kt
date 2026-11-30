@@ -57,7 +57,7 @@ class TraceIdsTest {
             "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0x",
         ]
     )
-    fun `a malformed header yields nothing`(header: String) {
+    fun `a malformed header yields no IDs`(header: String) {
         assertNull(TraceIds.traceparentIds(header))
     }
 
@@ -90,9 +90,6 @@ class TraceIdsTest {
     @ValueSource(
         strings = [
             "",
-            // A sampling decision alone names no trace
-            "0",
-            "d",
             "4bf92f3577b34da6a3ce929d0e0e4736",
             "4bf92f3577b34da6a3ce929d0e0e4736-",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b",
@@ -111,7 +108,29 @@ class TraceIdsTest {
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-05e3ac9a4f6e3b90",
         ]
     )
-    fun `a malformed b3 header yields nothing`(header: String) {
+    fun `a malformed b3 header yields no IDs`(header: String) {
         assertNull(TraceIds.b3Ids(header))
+    }
+
+    /** Valid B3: the header carries a sampling decision and nothing else. */
+    @ParameterizedTest
+    @ValueSource(strings = ["0", "1", "d"])
+    fun `a sampling-only b3 header yields no IDs`(header: String) {
+        assertNull(TraceIds.b3Ids(header))
+    }
+
+    @Test
+    fun `b3 multi headers yield their trace ID and span ID`() {
+        assertArrayEquals(
+            arrayOf("463ac35c9f6413ad48485a3953bb6124", "a2fb4a1d1a96d312"),
+            TraceIds.b3MultiIds(" 463ac35c9f6413ad48485a3953bb6124", "a2fb4a1d1a96d312 "),
+        )
+    }
+
+    @Test
+    fun `b3 multi headers yield no IDs unless both are valid`() {
+        assertNull(TraceIds.b3MultiIds("463ac35c9f6413ad48485a3953bb6124", null))
+        assertNull(TraceIds.b3MultiIds(null, "a2fb4a1d1a96d312"))
+        assertNull(TraceIds.b3MultiIds("463ac35c9f6413ad48485a3953bb6124", "a2fb4a1d1a96d31"))
     }
 }

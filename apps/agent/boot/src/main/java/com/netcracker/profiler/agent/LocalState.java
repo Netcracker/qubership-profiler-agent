@@ -14,20 +14,6 @@ public class LocalState {
     private long largeEventsVolume;
     public int sp;
     public CallInfo callInfo = new CallInfo(this);
-    /*
-     * The three fields below hold the span that is current on this thread, as a tracer last
-     * reported it to TraceIds. They outlive a call, because a tracer makes a span current before
-     * the call it belongs to starts.
-     */
-    /** The trace of the current span, or null when no span is current. */
-    String currentTraceId;
-    /** The current span, or null when no span is current. */
-    String currentSpanId;
-    /**
-     * True when the current span arrived from another process. Such a span is recorded as
-     * {@code parent.span.id}, not as {@code span.id}.
-     */
-    boolean currentSpanRemote;
     public final String shortThreadName = getShortThreadName(thread.getName());
 
     /**
