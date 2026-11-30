@@ -13,11 +13,11 @@ dependencies {
     api(platform("org.ow2.asm:asm-bom:9.11.1"))
     api(platform("com.google.inject:guice-bom:7.0.0"))
     constraints {
-        api("at.yawk.lz4:lz4-java:1.14.0")
+        api("at.yawk.lz4:lz4-java:1.14.1")
         api("backport-util-concurrent:backport-util-concurrent:3.1")
         api("ch.qos.logback:logback-classic:1.5.35")
         api("ch.qos.logback:logback-core:1.5.35")
-        api("com.github.ajalt.clikt:clikt:5.2.0")
+        api("com.github.ajalt.clikt:clikt:5.2.1")
         api("com.google.guava:guava:33.7.2-jre")
         api("com.google.guava:guava:33.7.2-jre")
         api("com.jcraft:jsch:0.1.55")
