@@ -37,7 +37,7 @@ transformer, and the hooks on those classes never run. The servlet plugins still
 |------------------|-----------------------------------------------------------------------------|
 | `trace.id`       | The trace the call belongs to.                                              |
 | `span.id`        | A span of this process, created in the call or current when it starts.      |
-| `parent.span.id` | The span of the caller in another process, taken from a propagated context. |
+| `parent.span.id` | A span whose OpenTelemetry span context is remote, usually the caller's.     |
 | `end.to.end.id`  | The trace ID, when no request header has set the end-to-end ID already.     |
 
 Each call records the span that was current on the thread when it started, so a task run through `Context.wrap`, or
@@ -52,8 +52,13 @@ when it is valid, then `b3`, then the B3 multi headers.
 The plugins hook the default context storage of the OpenTelemetry API, and the relocated copy in the Java agent. An
 application that replaces the storage with a `ContextStorage` of its own, one that does not delegate to the default
 storage, bypasses the hooks. A context it makes current is not recorded, and a span whose scope it closes can stay
-remembered for the thread. A wrapper added with `ContextStorage.addWrapper` delegates to the default storage, so it is
-covered. See [issue #1069][issue-1069].
+remembered for the thread. A wrapper added with `ContextStorage.addWrapper` is covered when its attach and close reach
+the default storage, directly or through other wrappers. A wrapper around a custom storage is not. See
+[issue #1069][issue-1069].
+
+With the Java agent's API bridge disabled, the application and the agent keep a context each, and the two can belong to
+different traces. A call then records the span of the application's storage, and the agent's only when the
+application's storage holds none.
 
 ## Upgrade and rollback
 
@@ -61,6 +66,9 @@ These plugins replace the `SdkSpan` rule of the `ocelot` plugin, and the injecte
 
 - An `ocelot.override.xml` copied from an earlier release must lose its `io.opentelemetry.sdk.trace.SdkSpan` rule.
   The rule calls `logIdAfterStart$profiler`, which no longer exists.
+- `trace.id` is declared by `opentelemetry.xml` and `opentelemetry_javaagent.xml`, which load after `ocelot.xml`. A
+  setting for it in `ocelot.override.xml`, such as `index="false"`, no longer takes effect: move it to
+  `opentelemetry.override.xml` and `opentelemetry_javaagent.override.xml`.
 - A distribution that selects plugins one by one must add `opentelemetry` and `opentelemetry_javaagent`. Without them,
   the SDK trace IDs that `ocelot` used to record are lost.
 
