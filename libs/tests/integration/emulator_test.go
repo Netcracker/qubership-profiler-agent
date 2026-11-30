@@ -120,18 +120,19 @@ func TestEmulator(t *testing.T) {
 	})
 
 	// №5: a data command before the handshake used to deref a nil sc.pod and
-	// crash the whole collector. The server must reject it (ACK_ERROR_MAGIC +
-	// close) and stay up for every other agent.
+	// crash the whole collector. A first command other than the handshake
+	// closes the connection with no reply, and the server stays up for every
+	// other agent.
 	t.Run("pre-handshake data does not crash the server", func(t *testing.T) {
 		t.Run("RCV_DATA before handshake is refused", func(t *testing.T) {
 			ac, err := prepareAgent(t, ctx)
 			require.NoError(t, err)
-			// No InitializeConnection: send RCV_DATA straight away. The ack for
-			// RCV_DATA drains via WaitForAcks, which reads ACK_ERROR_MAGIC.
+			// No InitializeConnection: send RCV_DATA straight away. The ack
+			// drain then fails on the closed connection.
 			sendErr := ac.CommandRcvStringData(model.StreamDictionary, common.RandomUuid(), "word")
 			ackErr := ac.WaitForAcks()
 			assert.True(t, sendErr != nil || ackErr != nil,
-				"the server signals ACK_ERROR_MAGIC and closes (send err %v, ack err %v)", sendErr, ackErr)
+				"the server closes the connection (send err %v, ack err %v)", sendErr, ackErr)
 			_ = ac.Close()
 		})
 
@@ -139,7 +140,7 @@ func TestEmulator(t *testing.T) {
 			ac, err := prepareAgent(t, ctx)
 			require.NoError(t, err)
 			_, err = ac.CommandInitStream(model.StreamDictionary, 0, false)
-			assert.Error(t, err, "the server signals ACK_ERROR_MAGIC and closes")
+			assert.Error(t, err, "the server closes the connection with no reply")
 			_ = ac.Close()
 		})
 

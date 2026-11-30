@@ -23,7 +23,7 @@ func SetLevelString(baseCtx context.Context, level string) (context.Context, err
 	return SetLevel(baseCtx, logLevel), err
 }
 
-func SetLevel(baseCtx context.Context, level level) context.Context {
+func SetLevel(baseCtx context.Context, level Level) context.Context {
 	return context.WithValue(baseCtx, LevelKey, level)
 }
 

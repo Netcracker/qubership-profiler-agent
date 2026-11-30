@@ -7,23 +7,24 @@ import (
 )
 
 type (
-	level string
+	// Level is the severity of a log record.
+	Level string
 )
 
 const (
-	ERROR   = level("ERROR")
-	WARNING = level("WARNING")
-	INFO    = level("INFO")
-	DEBUG   = level("DEBUG")
-	TRACE   = level("TRACE")
-	EXTRA   = level("extra")
+	ERROR   = Level("ERROR")
+	WARNING = Level("WARNING")
+	INFO    = Level("INFO")
+	DEBUG   = Level("DEBUG")
+	TRACE   = Level("TRACE")
+	EXTRA   = Level("extra")
 )
 
 var (
 	defaultLevel = INFO
 )
 
-func mapStringToLevel(logLevel string) (level, error) {
+func mapStringToLevel(logLevel string) (Level, error) {
 	switch strings.ToLower(logLevel) {
 	case "trace":
 		return TRACE, nil
@@ -46,7 +47,7 @@ func mapStringToLevel(logLevel string) (level, error) {
 	}
 }
 
-func GetLevel(ctx context.Context) level {
+func GetLevel(ctx context.Context) Level {
 	if ctx == nil {
 		return INFO
 	}

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/io"
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	model "github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol"
 	"github.com/pkg/errors"
 )
@@ -30,6 +31,18 @@ const (
 	FlushCheckInterval = 500 * time.Millisecond
 )
 
+// DefaultAgentTimeout holds the agent-socket deadlines of the collector. The
+// read timeout exceeds the agent's keep-alive cadence, so an idle but healthy
+// connection is not dropped. The server applies ReadTimeout to every read and
+// WriteTimeout to every write; ConnectTimeout and SessionTimeout are used by
+// the emulator's dial.
+var DefaultAgentTimeout = io.TcpTimeout{
+	ConnectTimeout: 10 * time.Second,
+	SessionTimeout: 60 * time.Second,
+	ReadTimeout:    40 * time.Second,
+	WriteTimeout:   2 * time.Second,
+}
+
 // errAgentClosed is returned when the agent sends COMMAND_CLOSE, so the
 // handler loop stops without logging it as a failure.
 var errAgentClosed = errors.New("agent requested close")
@@ -43,5 +56,8 @@ type (
 		// DefaultRequiredRotationSize.
 		RotationPeriod       uint64
 		RequiredRotationSize uint64
+		// Logger receives the server's log records. A nil Logger selects
+		// log.Stdout, which filters by the level stored in the context.
+		Logger log.Logger
 	}
 )

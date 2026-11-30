@@ -1,6 +1,6 @@
 # 06 — Wire protocol, server side
 
-> Status: **draft**, awaiting review. Verified against agent code (`apps/agent/dumper/`, `apps/agent/proto-definition/`) and the Go server (`libs/wire/server/`). The server implementation now conforms (§8), guarded by an integration test (§9). No agent change is required.
+> Status: **draft**, awaiting review. Verified against agent code (`apps/agent/dumper/`, `apps/agent/proto-definition/`) and the Go server (`libs/wire/server/`). The server implementation now conforms (§8), guarded by an integration test (§9), and also serves connections accepted elsewhere through `ServeConn` and logs through a host-supplied logger (§6.1). No agent change is required.
 
 Contract `01-write-contract.md` §1 covers what the agent **sends** over the TCP channel — the seven named streams and the framing of each. This document covers the other half of the same socket: what the collector **reads from each command and writes back**, on which events it flushes, and how it acknowledges data. It is the source of truth for the TCP listener in Stage 1.1.
 
@@ -10,7 +10,7 @@ A live server already exists (`libs/wire/server/server_connection.go`). It was a
 
 ## 1. Model
 
-- **One TCP connection, one agent, one `(namespace, service, podName)` triple** (`01-write-contract.md` §1 V6). The collector accepts the connection and stamps `restartTime` at accept time (§1 V4).
+- **One TCP connection, one agent, one `(namespace, service, podName)` triple** (`01-write-contract.md` §1 V6). The collector accepts the connection and stamps `restartTime` when it starts serving it (§1 V4): at TCP accept, or at hand-off for a connection that another component accepted and passed to `ServeConn` (§6.1).
 - **Request/response over a single duplex socket.** The agent drives: it sends a command, and for the commands that expect a reply it reads the reply before sending the next data command. The collector never initiates a command in the MVP; it only answers.
 - **Framing primitives** are shared with the read path and already exist on the Go side (`libs/wire/io/tcp_writer.go`): `WriteFixedByte`, `WriteFixedInt`, `WriteFixedLong`, `WriteUuid`, `WriteFixedString`, `WriteFixedBuf`. Field encodings match the agent's `FieldIO` (`apps/agent/proto-definition/.../transport/`). "Fixed" long/int are big-endian; strings and byte fields are length-prefixed.
 - **Command bytes** are defined once in `libs/wire/protocol/commands.go` and must stay numerically identical to `apps/agent/proto-definition/.../transport/ProtocolConst.java`.
@@ -30,9 +30,9 @@ Every command the agent can send, what the collector reads, what it writes back,
 | `GET_PROTOCOL_VERSION` | `0x08` | — | → `long` `PROTOCOL_VERSION` (legacy; §3) | force |
 | `INIT_STREAM` | `0x01` | `string` namespace, `string` service, `string` pod, then falls through to `INIT_STREAM_V2` | as `INIT_STREAM_V2` | force |
 
-**MVP scope.** Current agents open with `GET_PROTOCOL_VERSION_V2` and then use `INIT_STREAM_V2` / `RCV_DATA` / `REQUEST_ACK_FLUSH` / `CLOSE` (`DefaultCollectorClient.java:134`, `attemptCreateRollingChunk`, `attemptWrite`, `requestAckFlush`, `close`). The deprecated `0x01` and `0x08` are not emitted by any agent the MVP targets; the collector may reject them with `ACK_ERROR_MAGIC` + close rather than implement them, but the byte values are reserved and must not be reused.
+**MVP scope.** Current agents open with `GET_PROTOCOL_VERSION_V2` and then use `INIT_STREAM_V2` / `RCV_DATA` / `REQUEST_ACK_FLUSH` / `CLOSE` (`DefaultCollectorClient.java:134`, `attemptCreateRollingChunk`, `attemptWrite`, `requestAckFlush`, `close`). The deprecated `0x01` and `0x08` are not emitted by any agent the MVP targets; the collector rejects them rather than implement them (§6), but the byte values are reserved and must not be reused.
 
-The collector must reject any other command byte: log it, write `ACK_ERROR_MAGIC`, and close (§6). A silent skip corrupts stream framing, because the next byte is a field of the unknown command, not a new command.
+After the handshake, the collector must reject any other command byte: log it, write `ACK_ERROR_MAGIC`, and close (§6). A silent skip corrupts stream framing, because the next byte is a field of the unknown command, not a new command.
 
 There is **no `0x00` command.** `ProtocolConst.java` defines no `COMMAND_SKIP`, and no agent emits a `0x00` byte, so the collector treats a leading `0x00` as an unknown command — `ACK_ERROR_MAGIC` + close — rather than swallowing it. Swallowing it would desynchronise the framing exactly as any other silent skip does.
 
@@ -94,9 +94,33 @@ The collector signals an unrecoverable condition with `ACK_ERROR_MAGIC` = `-1` a
 | `RCV_DATA` handler throws (write error, disk, decode) | `ACK_ERROR_MAGIC`, close | `ProfilerAgentReader.java:151-155` |
 | `INIT_STREAM_V2` for an unknown `streamName` | null-UUID reply, close | `ProfilerAgentReader.java:104-110` |
 | `INIT_STREAM_V2` handler throws | null-UUID reply, close | `ProfilerAgentReader.java:127-132` |
-| Unknown command byte | `ACK_ERROR_MAGIC`, close | new — the reference Java throws (`ProfilerAgentReader.java:211-212`); the collector should signal before closing so the agent reconnects rather than stalling |
+| First command is not `GET_PROTOCOL_VERSION_V2`, including the legacy `0x08` | close, no reply | new — no handshake has set up the session, so there is nothing to reply to; one decoder (`protocol.ReadHandshake`) reads the first command for the collector and the gateway |
+| Second `GET_PROTOCOL_VERSION_V2` on one connection | close, no reply; no second pod is registered | new — a pod registered twice corrupts per-pod state; the agent sends exactly one handshake, first |
+| Unknown command byte after the handshake | `ACK_ERROR_MAGIC`, close | new — the reference Java throws (`ProfilerAgentReader.java:211-212`); the collector should signal before closing so the agent reconnects rather than stalling |
 | EOF (`read()` returns `-1`) | close | `ProfilerAgentReader.java:89-90` |
 | `CLOSE` (`0x04`) | close, no reply | `ProfilerAgentReader.java:165-167` |
+
+### 6.1 Serving lifecycle
+
+`Service.Start` and `Service.ServeConn` serve a connection through one path: under the service lock the connection is
+closed at once if `Stop` has run, and otherwise registered before its handler starts. `Stop` therefore either closes a
+connection or never sees it served.
+
+| Caller action | Server behavior |
+|---|---|
+| `Start` | Binds, accepts, and serves each connection. |
+| `ServeConn(ctx, c)` | Serves one connection accepted elsewhere. Needs `PrepareServer` only, not `Start`. `c` must deliver the agent's stream from its first byte. Returns when the connection ends; `ServeConn` owns `c` and closes it before it returns. |
+| Caller closes `c` | The handler's read fails, the handler exits, `PodDisconnected` runs, and the close of an already-closed socket logs at debug, not error. |
+| `Stop()` | Marks the service stopped, closes the TCP listener if `Start` ran, closes every registered connection, and waits for every handler, `PodDisconnected` included. |
+| `ServeConn` after `Stop` | Closes `c` and returns at once. |
+| Concurrent `Close` calls | Every caller returns after the socket is closed. |
+| The `ctx` passed to `ServeConn` | Carries logging fields and reaches listener callbacks and the logger. Canceling it does not interrupt socket I/O; to end a session, close `c` or call `Stop`. |
+| `ConnectedPod.RestartTimeMs` | Taken when serving starts: at accept for `Start`, at hand-off for `ServeConn`. |
+
+`ConnectionOpts.Logger` receives every server record. The server asks `Enabled(ctx, level)` before it formats a record
+and passes the message to `Log(ctx, level, msg)`; after the handshake `ctx` carries the agent's namespace, service, and
+pod (`log.ConnectionFrom`). A nil `Logger` selects `log.Stdout`, which filters by the level stored in the context, as
+the collector always did. `io.TcpReader` returns a read error instead of logging it, so no record bypasses the logger.
 
 Reconnect is always a fresh pod-restart on the collector side: a new TCP accept, a new `restartTime`, a full dictionary re-sent by the agent with `resetRequired = 1` (`01-write-contract.md` §3.7). The collector therefore never needs to preserve per-connection state across a drop.
 

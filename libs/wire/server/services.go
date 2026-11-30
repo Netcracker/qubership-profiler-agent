@@ -6,6 +6,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 )
 
 type (
@@ -22,6 +24,9 @@ type (
 )
 
 func PrepareServer(ctx context.Context, opts ConnectionOpts, listener Listener) (sc *Service) {
+	if opts.Logger == nil {
+		opts.Logger = log.Stdout
+	}
 	return &Service{
 		Opts:     opts,
 		listener: listener,
@@ -57,24 +62,43 @@ func (ss *Service) Start(ctx context.Context) (err error) {
 			fmt.Println(e)
 			return e
 		}
-		sc := ss.prepareConnectionHandler(ctx, c)
-		ss.mu.Lock()
-		if ss.active == nil {
-			ss.active = map[*ConnectionHandler]struct{}{}
-		}
-		ss.active[sc] = struct{}{}
-		ss.mu.Unlock()
-		ss.conns.Add(1)
-		go func() {
-			defer ss.conns.Done()
-			defer func() {
-				ss.mu.Lock()
-				delete(ss.active, sc)
-				ss.mu.Unlock()
-			}()
-			sc.Handle()
-		}()
+		go ss.serve(ctx, c)
 	}
+}
+
+// ServeConn serves one agent connection accepted elsewhere and returns when
+// the connection ends. It needs PrepareServer only, not Start. c must deliver
+// the agent's stream from its first byte. ServeConn owns c and closes it
+// before it returns; after Stop it closes c at once. Canceling ctx does not
+// interrupt socket I/O: close c or call Stop to end the session.
+func (ss *Service) ServeConn(ctx context.Context, c net.Conn) {
+	ss.serve(ctx, c)
+}
+
+// serve registers the connection under the lock, so Stop either sees it in
+// active or makes serve close it, and then runs the handler.
+func (ss *Service) serve(ctx context.Context, c net.Conn) {
+	ss.mu.Lock()
+	if ss.stopped {
+		ss.mu.Unlock()
+		_ = c.Close()
+		return
+	}
+	sc := ss.prepareConnectionHandler(ctx, c)
+	if ss.active == nil {
+		ss.active = map[*ConnectionHandler]struct{}{}
+	}
+	ss.active[sc] = struct{}{}
+	ss.conns.Add(1)
+	ss.mu.Unlock()
+
+	defer func() {
+		ss.mu.Lock()
+		delete(ss.active, sc)
+		ss.mu.Unlock()
+		ss.conns.Done()
+	}()
+	sc.Handle()
 }
 
 // Stop closes the TCP listener so Start returns, closes every active agent
@@ -112,6 +136,8 @@ func (ss *Service) Addr() net.Addr {
 	return ss.tcp.Addr()
 }
 
+// prepareConnectionHandler stamps the pod-restart time when serving starts:
+// at TCP accept for Start, at hand-off for ServeConn.
 func (ss *Service) prepareConnectionHandler(ctx context.Context, c net.Conn) (sc *ConnectionHandler) {
 	return &ConnectionHandler{
 		ctx:        ctx,

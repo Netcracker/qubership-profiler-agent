@@ -20,7 +20,7 @@ var (
 	isTest      = false
 )
 
-func header(ctx context.Context, skip int, level level, format string) string {
+func header(ctx context.Context, skip int, level Level, format string) string {
 	_, filename, line, _ := runtime.Caller(skip)
 	//timeFormat := time.Now().Format(time.TimeOnly)
 	timeFormat := time.Now().Format(TimeFormat)

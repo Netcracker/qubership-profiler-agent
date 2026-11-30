@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/common"
@@ -19,8 +18,10 @@ type (
 	ConnectedPod struct {
 		Uuid                        common.Uuid
 		Namespace, Service, PodName string
-		// RestartTimeMs is the pod-restart boundary, stamped by the collector at
-		// TCP accept; the agent does not transmit it (01-write-contract.md §1 V4).
+		// RestartTimeMs is the pod-restart boundary, stamped by the collector
+		// when it starts serving the connection: at TCP accept, or at hand-off
+		// through ServeConn. The agent does not transmit it
+		// (01-write-contract.md §1 V4).
 		RestartTimeMs int64
 	}
 
@@ -32,9 +33,10 @@ type (
 
 		conn       net.Conn
 		acceptedAt time.Time
-		// closed makes Close idempotent: the handler's deferred Close and a
-		// shutdown-driven Service.Stop race for the same socket.
-		closed atomic.Bool
+		// closeOnce runs Close once: the handler's deferred Close and a
+		// shutdown-driven Service.Stop race for the same socket, and every
+		// caller returns only after the socket is closed.
+		closeOnce sync.Once
 
 		socketReader *io.TcpReader
 		socketWriter *io.TcpWriter
@@ -61,7 +63,7 @@ func (sc *ConnectionHandler) Handle() {
 	// dies while every other agent keeps streaming (№5 backstop).
 	defer func() {
 		if r := recover(); r != nil {
-			log.Error(sc.ctx, fmt.Errorf("panic: %v", r),
+			sc.logErr(sc.ctx, fmt.Errorf("panic: %v", r),
 				"connection handler recovered from a panic; closing this connection")
 		}
 	}()
@@ -74,9 +76,20 @@ func (sc *ConnectionHandler) Handle() {
 			sc.listener.PodDisconnected(sc.ctx, sc.pod)
 		}
 	}()
-	log.Debug(sc.ctx, " Got connection from %v ", sc.conn.RemoteAddr())
+	sc.logf(sc.ctx, log.DEBUG, " Got connection from %v ", sc.conn.RemoteAddr())
 	sc.socketReader = io.PrepareTcpReader(sc)
 	sc.socketWriter = io.PrepareTcpWriter(sc)
+
+	// The first command must be the handshake. Any other first command closes
+	// the connection with no reply (06 §6).
+	if err := sc.handshake(sc.ctx); err != nil {
+		if io.IsExpectedDisconnect(err) {
+			sc.logf(sc.ctx, log.DEBUG, "connection closed before the handshake: %v", err)
+		} else {
+			sc.logErr(sc.ctx, err, "handshake failed")
+		}
+		return
+	}
 
 	// The read loop below blocks on the next command, so RCV_DATA acks written
 	// buffered would sit in the write buffer until the next flushing command. The
@@ -90,9 +103,9 @@ func (sc *ConnectionHandler) Handle() {
 		err := sc.HandleCommand(sc.ctx)
 		if err != nil {
 			if err == errAgentClosed || io.IsExpectedDisconnect(err) {
-				log.Debug(sc.ctx, "connection handler stopped: %v", err)
+				sc.logf(sc.ctx, log.DEBUG, "connection handler stopped: %v", err)
 			} else {
-				log.Error(sc.ctx, err, "connection handler stopped")
+				sc.logErr(sc.ctx, err, "connection handler stopped")
 			}
 			break
 		}
@@ -121,10 +134,12 @@ func (sc *ConnectionHandler) HandleCommand(ctx context.Context) (err error) {
 	case model.COMMAND_REQUEST_ACK_FLUSH:
 		err = sc.CommandAckFlush(ctx)
 	case model.COMMAND_CLOSE:
-		log.Debug(ctx, " * command close [%v] ", op)
+		sc.logf(ctx, log.DEBUG, " * command close [%v] ", op)
 		err = errAgentClosed
 	case model.COMMAND_GET_PROTOCOL_VERSION_V2:
-		err = sc.CommandGetProtocolVersion(ctx)
+		// A second handshake closes the connection with no reply and registers
+		// no second pod (06 §6).
+		err = errors.New("second GET_PROTOCOL_VERSION_V2 on one connection")
 
 	case model.COMMAND_INIT_STREAM_V2:
 		err = sc.CommandInitStream(ctx)
@@ -144,9 +159,9 @@ func (sc *ConnectionHandler) HandleCommand(ctx context.Context) (err error) {
 	if err != nil && err != errAgentClosed {
 		pos := sc.socketReader.Pos()
 		if io.IsExpectedDisconnect(err) {
-			log.Debug(ctx, "command %02X: connection closed around pos: %d (%02X): %v", op, pos, pos, err)
+			sc.logf(ctx, log.DEBUG, "command %02X: connection closed around pos: %d (%02X): %v", op, pos, pos, err)
 		} else {
-			log.Error(ctx, err, " command %02X failed around pos: %d (%02X) ", op, pos, pos)
+			sc.logErr(ctx, err, " command %02X failed around pos: %d (%02X) ", op, pos, pos)
 		}
 	}
 	return err
@@ -163,30 +178,25 @@ func (sc *ConnectionHandler) CommandReportResult(ctx context.Context) (err error
 	if err != nil {
 		return
 	}
-	log.Debug(ctx, "command id [%v], success? %v ", executedCommandId, success)
+	sc.logf(ctx, log.DEBUG, "command id [%v], success? %v ", executedCommandId, success)
 	return
 }
 
-func (sc *ConnectionHandler) CommandGetProtocolVersion(ctx context.Context) (err error) {
-	log.Debug(sc.ctx, "Receiving GET_PROTOCOL_VERSION_V2")
-	var clProtocol uint64
-	clProtocol, err = sc.socketReader.ReadFixedLong(ctx)
+// handshake reads the GET_PROTOCOL_VERSION_V2 command that opens the
+// connection, replies PROTOCOL_VERSION_V2, and registers the pod.
+func (sc *ConnectionHandler) handshake(ctx context.Context) (err error) {
+	startTime := time.Now()
+	defer func() {
+		if sc.listener != nil {
+			sc.listener.ReceivedCommand(ctx, model.COMMAND_GET_PROTOCOL_VERSION_V2, time.Since(startTime), err)
+		}
+	}()
+	h, err := model.ReadHandshake(ctx, sc.socketReader)
 	if err != nil {
-		return
+		return err
 	}
-	var podName, service, namespace string
-	podName, err = sc.socketReader.ReadFixedString(ctx)
-	if err != nil {
-		return
-	}
-	service, err = sc.socketReader.ReadFixedString(ctx)
-	if err != nil {
-		return
-	}
-	namespace, err = sc.socketReader.ReadFixedString(ctx)
-	if err != nil {
-		return
-	}
+	sc.commands++
+	sc.ctx = log.WithConnection(sc.ctx, log.Connection{Namespace: h.Namespace, Service: h.Service, Pod: h.Pod})
 
 	// resp — hold writeMu so the periodic flusher never races the bufio writer.
 	sc.writeMu.Lock()
@@ -203,29 +213,23 @@ func (sc *ConnectionHandler) CommandGetProtocolVersion(ctx context.Context) (err
 	if err != nil {
 		return errors.Wrap(err, "generate pod uuid")
 	}
-	sc.pod = &ConnectedPod{Uuid: podUuid, Namespace: namespace, Service: service, PodName: podName,
+	sc.pod = &ConnectedPod{Uuid: podUuid, Namespace: h.Namespace, Service: h.Service, PodName: h.Pod,
 		RestartTimeMs: sc.acceptedAt.UnixMilli()}
-	if err = sc.listener.RegisterPod(sc.pod); err != nil {
-		// No ack protocol exists at handshake time; closing the socket makes
-		// the agent reconnect (06 §6).
-		sc.pod = nil
-		return errors.Wrap(err, "register pod")
+	if sc.listener != nil {
+		if err = sc.listener.RegisterPod(sc.pod); err != nil {
+			// No ack protocol exists at handshake time; closing the socket makes
+			// the agent reconnect (06 §6).
+			sc.pod = nil
+			return errors.Wrap(err, "register pod")
+		}
 	}
-	log.Debug(ctx, "Received GET_PROTOCOL_VERSION_V2 [cli:%v / svr:%v] for %v/%v [%v] ",
-		clProtocol, ProtocolVersion, namespace, service, podName)
-
-	return
+	sc.logf(sc.ctx, log.DEBUG, "Received GET_PROTOCOL_VERSION_V2 [cli:%v / svr:%v] for %v/%v [%v] ",
+		h.ClientVersion, ProtocolVersion, h.Namespace, h.Service, h.Pod)
+	return nil
 }
 
 func (sc *ConnectionHandler) CommandInitStream(ctx context.Context) (err error) {
-	log.Debug(sc.ctx, "Receiving COMMAND_INIT_STREAM_V2")
-	// The handshake sets sc.pod; without it the listener has no pod-restart to
-	// register a stream against, and AppendData below would deref a nil pod and
-	// crash the whole collector. Refuse the out-of-order command (№5).
-	if sc.pod == nil {
-		_ = sc.writeAck(ctx, model.ACK_ERROR_MAGIC, true)
-		return errors.New("INIT_STREAM_V2 before the GET_PROTOCOL_VERSION handshake")
-	}
+	sc.logf(sc.ctx, log.DEBUG, "Receiving COMMAND_INIT_STREAM_V2")
 	// req
 	var streamType string
 	streamType, err = sc.socketReader.ReadFixedString(ctx)
@@ -276,9 +280,9 @@ func (sc *ConnectionHandler) CommandInitStream(ctx context.Context) (err error) 
 			return errors.Wrapf(err, "register stream %q", streamType)
 		}
 	}
-	log.Debug(sc.ctx, "INIT_STREAM_V2 for %v: req  => seqId=%v, reset? %v ",
+	sc.logf(sc.ctx, log.DEBUG, "INIT_STREAM_V2 for %v: req  => seqId=%v, reset? %v ",
 		streamType, requestedRollingSequenceId, resetRequired)
-	log.Debug(sc.ctx, "INIT_STREAM_V2 for %v: resp => handleId=%v, rotation (period: %v, size: %v), seqId=%v ",
+	sc.logf(sc.ctx, log.DEBUG, "INIT_STREAM_V2 for %v: resp => handleId=%v, rotation (period: %v, size: %v), seqId=%v ",
 		streamType, handleId, rotationPeriod, requiredRotationSize, rollingSequenceId)
 
 	// resp — hold writeMu so the periodic flusher never races the bufio writer.
@@ -301,14 +305,7 @@ func (sc *ConnectionHandler) CommandInitStream(ctx context.Context) (err error) 
 }
 
 func (sc *ConnectionHandler) CommandRcvData(ctx context.Context) (err error) {
-	log.Trace(sc.ctx, "Receiving COMMAND_RCV_DATA")
-	// A pre-handshake RCV_DATA has no registered pod-restart; routing it would
-	// deref a nil sc.pod inside the listener and crash the collector. Signal the
-	// agent to reconnect from a clean handshake instead (№5).
-	if sc.pod == nil {
-		_ = sc.writeAck(ctx, model.ACK_ERROR_MAGIC, true)
-		return errors.New("RCV_DATA before the GET_PROTOCOL_VERSION handshake")
-	}
+	sc.logf(sc.ctx, log.TRACE, "Receiving COMMAND_RCV_DATA")
 	var handleId common.Uuid
 	handleId, err = sc.socketReader.ReadUuid(ctx)
 	if err != nil {
@@ -392,7 +389,7 @@ func (sc *ConnectionHandler) periodicFlush(stop <-chan struct{}) {
 			return
 		case <-ticker.C:
 			if err := sc.flushPendingAcks(); err != nil {
-				log.Debug(sc.ctx, "periodic ack flush stopped: %v", err)
+				sc.logf(sc.ctx, log.DEBUG, "periodic ack flush stopped: %v", err)
 				return
 			}
 		}
@@ -416,7 +413,7 @@ func (sc *ConnectionHandler) Read(buf []byte) (n int, err error) {
 	_ = sc.conn.SetReadDeadline(startTime.Add(sc.opts.Timeout.ReadTimeout))
 	n, err = sc.conn.Read(buf)
 	if err != nil {
-		log.Debug(sc.ctx, "READ-ERR: %+v", err.Error())
+		sc.logf(sc.ctx, log.DEBUG, "READ-ERR: %+v", err.Error())
 	}
 	if sc.listener != nil {
 		sc.listener.Read(sc.ctx, n, time.Since(startTime), err)
@@ -430,7 +427,7 @@ func (sc *ConnectionHandler) Write(data []byte) (n int, err error) {
 	_ = sc.conn.SetWriteDeadline(startTime.Add(sc.opts.Timeout.WriteTimeout))
 	n, err = sc.conn.Write(data)
 	if err != nil {
-		log.Debug(sc.ctx, "WRITE-ERR: %+v", err.Error())
+		sc.logf(sc.ctx, log.DEBUG, "WRITE-ERR: %+v", err.Error())
 	}
 	if sc.listener != nil {
 		sc.listener.Write(sc.ctx, n, time.Since(startTime), err)
@@ -438,18 +435,44 @@ func (sc *ConnectionHandler) Write(data []byte) (n int, err error) {
 	return
 }
 
+// Close closes the socket once. Every caller returns after the socket is
+// closed. A socket that its owner already closed returns nil and logs at
+// debug, because the gateway closes a connection under the handler on reload
+// and shutdown.
 func (sc *ConnectionHandler) Close() (err error) {
-	if sc.closed.Swap(true) {
-		return nil // already closed by the other side of the Stop/Handle race
-	}
-	if sc.conn != nil {
-		err = sc.conn.Close()
-		if err != nil {
-			log.Error(sc.ctx, err, "Error during closing the connection from %v ", sc.conn.RemoteAddr())
+	sc.closeOnce.Do(func() {
+		if sc.conn != nil {
+			err = sc.conn.Close()
+			if errors.Is(err, net.ErrClosed) {
+				sc.logf(sc.ctx, log.DEBUG, "connection from %v was already closed", sc.conn.RemoteAddr())
+				err = nil
+			} else if err != nil {
+				sc.logErr(sc.ctx, err, "Error during closing the connection from %v ", sc.conn.RemoteAddr())
+			}
 		}
-	}
-	if sc.cancel != nil {
-		sc.cancel()
-	}
+		if sc.cancel != nil {
+			sc.cancel()
+		}
+	})
 	return err
+}
+
+// logf formats a record only when the logger accepts its level.
+func (sc *ConnectionHandler) logf(ctx context.Context, level log.Level, format string, a ...any) {
+	logger := sc.opts.Logger
+	if logger == nil {
+		logger = log.Stdout
+	}
+	if logger.Enabled(ctx, level) {
+		logger.Log(ctx, level, fmt.Sprintf(format, a...))
+	}
+}
+
+// logErr logs at error level with err appended to the message.
+func (sc *ConnectionHandler) logErr(ctx context.Context, err error, format string, a ...any) {
+	if err != nil {
+		format += ": %+v"
+		a = append(a, err)
+	}
+	sc.logf(ctx, log.ERROR, format, a...)
 }

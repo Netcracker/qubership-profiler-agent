@@ -137,13 +137,8 @@ func (tr *TcpReader) read(ctx context.Context, o interface{}) {
 			log.Debug(ctx, "<- #%5d, got %d bytes: %s", tr.pos, binary.Size(o), common.AsHex(asBytes(o), 30))
 		}
 	}
-	if tr.err != nil {
-		if IsExpectedDisconnect(tr.err) {
-			log.Debug(ctx, "connection closed at pos # %d: %v", tr.pos, tr.err)
-		} else {
-			log.Error(ctx, tr.err, "could not read at pos # %d", tr.pos)
-		}
-	}
+	// A read error is returned, not logged: the caller logs it with its own
+	// context and through its own logger.
 	tr.pos += uint64(binary.Size(o))
 }
 
