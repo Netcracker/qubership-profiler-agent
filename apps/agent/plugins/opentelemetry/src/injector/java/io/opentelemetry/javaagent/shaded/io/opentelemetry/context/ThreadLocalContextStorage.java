@@ -56,8 +56,8 @@ public class ThreadLocalContextStorage {
     @SuppressWarnings("UnusedNestedClass")
     static class ScopeImpl {
         /**
-         * Reports the span of the context that closing this scope has just restored. It repeats
-         * the hook of the enclosing class, which is injected only where the lambda exists.
+         * Reports the span of the context that closing this scope has just restored. The hook is
+         * injected into {@code ScopeImpl} itself, so it cannot call the hooks of the enclosing class.
          */
         public void restoreCurrentSpan$profiler() {
             Span span = Span.fromContextOrNull(Context.current());
