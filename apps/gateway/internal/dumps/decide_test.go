@@ -219,7 +219,7 @@ func TestDecideCoversTheCrossProduct(t *testing.T) {
 
 func checkInvariants(t *testing.T, sc scenario, r record, v verdict) {
 	t.Helper()
-	if !slices.Contains(outcomes, v.outcome) {
+	if !slices.Contains(Outcomes, v.outcome) {
 		t.Fatalf("%+v: outcome %q is outside the closed set", sc, v.outcome)
 	}
 	if v.abort != (v.status == 0) {

@@ -125,7 +125,7 @@ func New(cfg Config) (*Server, error) {
 		"Uploads that hold one of the max_concurrent_uploads slots now."))
 	s.byOutcome = map[[2]string]metric.MeasurementOption{}
 	for _, t := range rules.DumpTypes {
-		for _, o := range outcomes {
+		for _, o := range Outcomes {
 			s.byOutcome[[2]string{t, o}] = metric.WithAttributeSet(attribute.NewSet(
 				attribute.String("dump_type", t), attribute.String("outcome", o)))
 		}

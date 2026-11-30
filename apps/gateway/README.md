@@ -80,3 +80,146 @@ A size setting takes plain bytes or an IEC suffix in exact case: `4096`, `4096B`
 `K`, `M`, `G`, `T`, `KB`, `MB`, `GB`, and `TB` are rejected in any case, because profiler-backend reads `MB` as a power
 of 1024 and diagtools reads `M` as a power of 1000. A miscased IEC suffix such as `64mib` and a number in exponent form
 are rejected too.
+
+## `profiler_dumps`
+
+`profiler_dumps` takes diagtools uploads under `path_prefix` and forwards each one to `upstream` or discards it. `GET`
+and `HEAD` under `static_path_prefixes` go to the same upstream, so tools and the dev-mode agent still download from
+port 8080. Every other path gets 404.
+
+### `profiler_dumps` settings
+
+| Key | Default | Unit | Phase or peer timeout | Validation |
+|---|---|---|---|---|
+| `endpoint` | `0.0.0.0:8080` | host:port | | non-empty |
+| `upstream` | none | URL | | `http` or `https` with a host; no userinfo, query, or fragment; required when `mode` is `passthrough` |
+| `mode` | `passthrough` | | | `passthrough` or `discard` |
+| `path_prefix` | `/diagnostic` | path | | starts with `/`, canonical, no trailing slash |
+| `allowed_methods` | `[PUT, POST, DELETE]` | | | non-empty subset of `PUT`, `POST`, `DELETE` |
+| `static_path_prefixes` | `[/api/v1/]` | paths | | each starts and ends with `/`, canonical, does not overlap `path_prefix`; an empty list disables the route |
+| `connect_timeout` | `5s` | duration | `dial`: DNS, TCP, and TLS | > 0 |
+| `read_header_timeout` | `10s` | duration | request headers; rejected requests | > 0 |
+| `idle_timeout` | `60s` | duration | `request_body`, `response_body`, `drain`, `respond`, static response headers, and keep-alive idle between requests; nginx's `client_body_timeout` and `proxy_send_timeout` default to the same 60 s | > 0 |
+| `response_header_timeout` | `10m` | duration | `response_headers`; must exceed `DIAGNOSTIC_UPLOAD_TIMEOUT` (5 minutes by default) and the store's time after the last byte | > 0 |
+| `slot_wait_timeout` | `30s` | duration | `slot_wait` | ≥ 0; 0 means no wait |
+| `drain_timeout` | `30s` | duration | shutdown | > 0 |
+| `max_body_size` | `10GiB` | bytes | the cap for every dump type without its own cap; the dumps collector rejects a body over 10 GiB with 413 (`client_max_body_size 10G`), which diagtools retries forever, so the default discards such an upload with 204 instead | > 0 |
+| `max_body_size_per_type` | `{}` | bytes per type | replaces `max_body_size` for its dump type and may exceed it; the dumps collector still rejects a body over 10 GiB with 413, which diagtools retries forever | keys `hprof`, `td`, `gc`, `other`; values > 0 |
+| `max_concurrent_uploads` | `16` | count | | > 0 |
+| `rules` | `[]` | | | valid rules whose keys the dumps surface evaluates |
+| `rules_file` | none | path | | absolute |
+
+Validation reports every invalid key in one message. Sizes follow [Sizes](#sizes).
+
+`idle_timeout` also bounds keep-alive idle: the gateway closes a client connection that sits idle between two requests
+for longer, 60 s by default.
+
+`response_header_timeout` must exceed diagtools' `DIAGNOSTIC_UPLOAD_TIMEOUT` and the store's time after the last byte,
+whichever is longer. With the default 5-minute client timeout, the client gives up first. After the last byte, the
+store may still copy the file to its volume, or, in HTTP storage mode, send the whole body to its own store under
+nginx's `proxy_read_timeout 120`.
+
+Write an upstream host as a trailing-dot FQDN, such as `http://dumps-collector.profiler.svc.cluster.local.:8080`. Go
+resolves the name on every dial, and a short name goes through each search domain first, which spends
+`connect_timeout` on lookups that fail.
+
+The gateway logs the upstream only in its redacted form, and validation rejects an upstream with userinfo. Upstream
+failures show in `profiler_gateway_upstream_errors_total` and in warn logs. They never change the extension's component
+status, so a store outage leaves the Collector healthy. A serve failure after the listener binds is logged at error and
+reported as a permanent error status, and the rest of the Collector keeps running.
+
+### `profiler_dumps` request flow
+
+The gateway reads every upload it admits to its end before it answers. In order:
+
+1. A path that is not canonical gets 400. nginx would normalize such a path to a namespace or pod the rules never saw.
+2. `GET` and `HEAD` under `static_path_prefixes` go to the static route.
+3. A path outside `path_prefix` gets 404, and a method outside `allowed_methods` gets 405.
+4. The rules select the mode. A `discard` drains the body and answers 204 without taking a slot.
+5. A passthrough `DELETE` goes to the upstream at once, with no slot and no cap.
+6. A declared `Content-Length` over the cap for the dump type drains and answers 204.
+7. The upload waits up to `slot_wait_timeout` for one of `max_concurrent_uploads` slots, reading nothing. If none frees,
+   an `hprof` upload gets 503 before any body byte is read, so diagtools keeps the file and retries; any other type is
+   drained and gets 204.
+8. The upload streams to the upstream.
+
+Each leg of an exchange has one phase at a time, and the phase selects its budget:
+
+| Leg | Phase | Budget key | Default | Runs while | Progress | On expiry |
+|---|---|---|---|---|---|---|
+| client | request headers | `read_header_timeout` | 10s | headers arrive | none (absolute) | the connection is closed |
+| client | keep-alive idle between requests | `idle_timeout` | 60s | no request in progress | none | the connection is closed |
+| client | rejected request (400, 404, 405, 503) | `read_header_timeout`, then `Connection: close` | 10s | the server discards the unread body | none (absolute) | the connection is closed |
+| none | `slot_wait` | `slot_wait_timeout` | 30s | waiting for a slot | none (absolute) | 503 for `hprof`, else drain and 204 |
+| upstream | `dial` (DNS, TCP, TLS) | `connect_timeout` | 5s | the transport dials | none (absolute) | upstream fault |
+| client | `request_body` | `idle_timeout` | 60s | the gateway reads the client | a client read | client fault |
+| upstream | `request_body` | `idle_timeout` | 60s | the gateway waits for the upstream to take body bytes | an upstream write | upstream fault |
+| upstream | `response_headers` | `response_header_timeout` | 10m | from the end of the body to the response headers | none (absolute) | upstream fault |
+| upstream | `response_body` | `idle_timeout` | 60s | the gateway reads up to 64 KiB of the response body | an upstream read | upstream fault, status kept |
+| client | `drain` | `idle_timeout` | 60s | the gateway discards the rest of the body | a client read | client fault |
+| client | `respond` | `idle_timeout` | 60s | the answer is written | a client write | client fault |
+
+An upstream expiry aborts the upstream request only: the gateway drains the rest of the body and then answers. A client
+expiry closes the client connection with no answer and aborts the upstream request, so a partial body never reaches the
+store as a complete one. No timeout covers a whole upload; `DIAGNOSTIC_UPLOAD_TIMEOUT` on the client is the ceiling.
+
+### `profiler_dumps` upload outcomes
+
+The first matching row decides the answer, the `outcome` label of `profiler_gateway_upload_bytes_total`, and the log
+level:
+
+| # | Condition | Answer | Outcome | `upstream_errors_total` | Log |
+|---|---|---|---|---|---|
+| 1 | Body incomplete, or a client fault | abort, no status | `client_aborted` | +1 only if the upstream also failed | info |
+| 2 | Discarded by mode or rule, or by a passthrough rule without an upstream | 204 | `discarded` | no | debug |
+| 3 | No slot within `slot_wait_timeout` | 503 for `hprof`, else 204 | `over_concurrency` | no | warn, names `max_concurrent_uploads` and `slot_wait_timeout` |
+| 4 | Over the size cap, declared or streamed | 204 | `over_cap` | +1 if the upstream also failed | warn, names the setting and the dump type |
+| 5 | Upstream fault before any status, or a final 1xx status | 502 | `upstream_error` | +1 | warn, names the phase |
+| 6 | Upstream 2xx before the upstream read the end of the body | 502 | `upstream_error` | +1 | warn |
+| 7 | Upstream status S | S, with up to 64 KiB of the upstream response body | `forwarded` if diagtools accepts S for the method, else `upstream_rejected` | +1 if the response body stalled or failed | debug for `forwarded`, warn otherwise |
+
+diagtools accepts 200, 201, and 204 for `PUT` and `POST`, and 200, 204, 404, and 405 for `DELETE`. A 3xx passes
+through and counts as `upstream_rejected`. An upload gets a 2xx only when the upstream answered after it read the whole
+body, or when the gateway chose to drop the upload and read it to its end. Every other end gets no answer at all,
+because diagtools deletes its file on any 2xx.
+
+### `profiler_dumps` static download outcomes
+
+The static route takes no slot, runs no rules, applies no cap, and streams the response. Without an upstream it answers
+404. It allows `connect_timeout` for the dial, and `idle_timeout` for the response headers, for each upstream read of
+the body, and for each write to the client.
+
+| Condition | Answer | `upstream_errors_total{surface="dumps"}` | Log |
+|---|---|---|---|
+| Upstream status S | S, body streamed | no | debug |
+| Upstream fault before the headers | 502 | +1 | warn |
+| Upstream fault after the headers were sent | abort: the client sees a cut response, never a complete one | +1 | warn |
+| Client fault | abort | no | debug |
+
+## Metrics
+
+Each extension creates its instruments on the Collector's meter provider, with its import path as the scope name.
+Counters carry `_total` in their names and set no unit.
+
+### Shared metrics
+
+| Name | Instrument | Help text | Labels and values |
+|---|---|---|---|
+| `profiler_gateway_bytes_forwarded_total` | counter | Bytes handed to the upstream: request bodies on dumps, agent-to-collector bytes on tcp. | `surface` = `dumps`, `tcp` |
+| `profiler_gateway_bytes_discarded_total` | counter | Bytes received and not handed to the upstream: discarded by mode or rule, over the size cap, over the concurrency cap, or drained after an upstream fault or an early answer. | `surface` = `dumps`, `tcp` |
+| `profiler_gateway_upstream_errors_total` | counter | Upstream failures: dial, TLS, timeouts, transport errors, an early 2xx on dumps, and an upstream that ends an agent session on tcp. | `surface` = `dumps`, `tcp` |
+| `profiler_gateway_rules_reload_total` | counter | Rules file loads, by result. | `surface` = `dumps`, `tcp`; `result` = `success`, `failure` |
+| `profiler_gateway_passthrough_without_upstream_total` | counter | Requests or sessions a passthrough rule selected and the gateway discarded because the surface has no upstream. | `surface` = `dumps`, `tcp` |
+
+### `profiler_dumps` metrics
+
+| Name | Instrument | Help text | Labels and values |
+|---|---|---|---|
+| `profiler_gateway_uploads_in_flight` | up-down counter | Uploads that hold one of the max_concurrent_uploads slots now. | none |
+| `profiler_gateway_upload_bytes_total` | counter | Bytes of dump uploads received from clients, by dump type and outcome. | `dump_type` = `hprof`, `td`, `gc`, `other`; `outcome` = `forwarded`, `upstream_rejected`, `upstream_error`, `discarded`, `over_cap`, `over_concurrency`, `client_aborted` |
+
+- `bytes_discarded_total{surface="dumps"}` also grows on over-cap and over-concurrency discards and on drains after an
+  upstream fault, so an alert meant to catch a forgotten `discard` also fires under load. `upload_bytes_total` by
+  `outcome` tells them apart.
+- `bytes_forwarded_total{surface="dumps"}` counts bytes handed to the upstream connection, not bytes the store
+  confirmed.

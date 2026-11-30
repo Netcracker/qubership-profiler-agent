@@ -25,14 +25,21 @@ GOBIN=$work/bin go install "go.opentelemetry.io/collector/cmd/builder@v$ocb_vers
 modules() { (cd "$mod" && go list -mod=mod -m -f '{{.Path}} {{.Version}}' all) | sort; }
 go_lines() { grep -E '^(go|toolchain) ' "$mod/go.mod" || true; }
 
-# add_gateway puts the gateway into the generated module. The gateway has no
-# extension package yet, so it requires the two modules directly. Once the
-# extensions exist, this step adds their entries to builder-config.yaml with
-# replaces to the working tree and reruns ocb instead.
+# The gateway's extension packages, as builder-config.yaml imports them.
+extensions="profilerdumps"
+
+# add_gateway adds an entry per extension to the distribution's
+# builder-config.yaml, replaces the gateway and libs/wire with the working
+# tree, and regenerates the module.
 add_gateway() {
-  (cd "$mod" && go mod edit \
-    -require="$gateway@v0.0.0" -replace="$gateway=$repo/apps/gateway" \
-    -require="$wire@v0.0.0" -replace="$wire=$repo/libs/wire")
+  local config=$otec/builder-config.yaml
+  for ext in $extensions; do
+    sed -i -e "/^extensions:/a\\  - gomod: $gateway v0.0.0" \
+      -e "/^extensions:/a\\    import: $gateway/extension/$ext" "$config"
+  done
+  sed -i -e "/^replaces:/a\\  - $gateway => $repo/apps/gateway" \
+    -e "/^replaces:/a\\  - $wire => $repo/libs/wire" "$config"
+  (cd "$otec" && "$work/bin/builder" --config=builder-config.yaml --skip-compilation >/dev/null)
 }
 
 modules >"$work/before"

@@ -20,7 +20,8 @@ const (
 	outcomeClientAborted    = "client_aborted"
 )
 
-var outcomes = []string{
+// Outcomes lists the values of the outcome label of the upload bytes metric.
+var Outcomes = []string{
 	outcomeForwarded, outcomeUpstreamRejected, outcomeUpstreamError, outcomeDiscarded,
 	outcomeOverCap, outcomeOverConcurrency, outcomeClientAborted,
 }
