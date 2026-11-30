@@ -41,6 +41,7 @@ component_management:
         # the Backend UI component below, so every TypeScript file would land in
         # both. A new Go app under apps/ has to be added here.
         - "apps/dumps-collector/**"
+        - "apps/gateway/**"
         - "apps/profiler-backend/**"
         - "libs/**"
         - "tools/**"
@@ -65,11 +66,12 @@ component_management:
 fixes:
   # `go test -coverprofile` records import paths, not repository paths, so each
   # Go module needs its own rule. The root module maps onto the repository root.
-  # libs/wire and diagtools share the `qubership-profiler-agent` prefix, so each
-  # rule names its module in full: a rule for the bare prefix would map libs/wire
-  # to `apps/agent/libs/wire/`, which does not exist.
+  # libs/wire, apps/gateway, and diagtools share the `qubership-profiler-agent`
+  # prefix, so each rule names its module in full: a rule for the bare prefix
+  # would map libs/wire to `apps/agent/libs/wire/`, which does not exist.
   - "github.com/Netcracker/qubership-profiler-backend/::"
   - "github.com/Netcracker/qubership-profiler-agent/libs/wire/::libs/wire/"
+  - "github.com/Netcracker/qubership-profiler-agent/apps/gateway/::apps/gateway/"
   - "github.com/Netcracker/qubership-profiler-agent/diagtools/::apps/agent/diagtools/"
   # vitest runs from apps/ui, so lcov SF: entries read `src/app.tsx`.
   - "src/::apps/ui/src/"

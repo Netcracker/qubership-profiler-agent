@@ -511,7 +511,7 @@ help-profiler-backend:
 
 # Every Go module in the repository except apps/agent/diagtools, which Gradle
 # builds. CI and go-modules-check read this list; a new go.mod is added here.
-GO_MODULES := . libs/wire
+GO_MODULES := . libs/wire apps/gateway
 # Build tags of the root module's tests under libs/tests. Vetting with them
 # keeps those tests compiling.
 GO_VET_TAGS := smoke,smoke_realagent,smoke_realagent_v313,adversarial,integration

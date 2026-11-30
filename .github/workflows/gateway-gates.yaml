@@ -28,6 +28,7 @@ jobs:
       contents: read
     outputs:
       chart: ${{ steps.diff.outputs.chart }}
+      gomod: ${{ steps.diff.outputs.gomod }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,6 +53,7 @@ jobs:
           # A new branch or an unknown base runs every gate.
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "chart=true" >> "$GITHUB_OUTPUT"
+            echo "gomod=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=$(git diff --name-only "$base" HEAD)
@@ -59,6 +61,11 @@ jobs:
             echo "chart=true" >> "$GITHUB_OUTPUT"
           else
             echo "chart=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(apps/gateway/|libs/wire/|\.github/workflows/gateway-gates\.yaml$)' <<< "$changed"; then
+            echo "gomod=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "gomod=false" >> "$GITHUB_OUTPUT"
           fi
 
   chart:
@@ -145,9 +152,35 @@ jobs:
             /tmp/otelcol-traces/otelcol-traces validate --config="$f"
           done
 
+  version-check:
+    name: Gateway modules stay within the distribution's
+    needs: changes
+    if: needs.changes.outputs.gomod == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/gateway/go.mod
+          cache-dependency-path: |
+            apps/gateway/go.sum
+            libs/wire/go.sum
+
+      - name: gateway-version-check
+        # language=bash
+        run: make -C apps/gateway gateway-version-check
+
   gateway-gates:
     name: gateway-gates
-    needs: [changes, chart, otelcol-traces]
+    needs: [changes, chart, otelcol-traces, version-check]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

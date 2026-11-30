@@ -31,5 +31,7 @@ algorithm in the first Stage 0 draft:
 multiplexed channel is one GZIP stream, so the collector must gunzip before it can demux `RCV_DATA`. The existing Go
 parser has no gunzip layer — it assumes an uncompressed dump.
 
-**`libs/wire` is a nested Go module.** A root `go test ./...` stops at its boundary. `make test-go` runs every module in
-`GO_MODULES` (root `Makefile`); `cd libs/wire && go test ./...` runs that one.
+**`libs/wire` and `apps/gateway` are nested Go modules.** A root `go test ./...` stops at their boundaries. `make
+test-go` runs every module in `GO_MODULES` (root `Makefile`); `cd libs/wire && go test ./...` or `cd apps/gateway && go
+test ./...` runs one. `apps/gateway` stays at or below the module versions of the `qubership-otec` distribution:
+`make -C apps/gateway gateway-version-check` checks it.

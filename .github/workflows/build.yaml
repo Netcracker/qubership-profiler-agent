@@ -41,11 +41,12 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # go.mod pins the newest toolchain of the Go modules, so it
-          # builds diagtools and libs/wire as well.
+          # builds diagtools, libs/wire, and apps/gateway as well.
           go-version-file: go.mod
           cache-dependency-path: |
             go.sum
             libs/wire/go.sum
+            apps/gateway/go.sum
             apps/agent/diagtools/go.sum
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -77,6 +78,13 @@ jobs:
         working-directory: libs/wire
         # language=bash
         run: go test -race ./... -covermode=atomic -coverprofile=coverage.out
+      # apps/gateway holds the OpenTelemetry Collector extensions. It is its own
+      # module because the Collector distribution imports it from another
+      # repository, and the root module never requires it.
+      - name: apps/gateway tests with coverage
+        working-directory: apps/gateway
+        # language=bash
+        run: go test -race ./... -covermode=atomic -coverprofile=coverage.out
       # diagtools is another Go module, with its own go.mod and no go.work,
       # so the root run never reaches it either. Zig is not needed here:
       # it is the cross-compiling C toolchain from apps/agent/diagtools/Makefile, and these
@@ -101,7 +109,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }} # zizmor: ignore[secrets-outside-env]
-          files: coverage.out,libs/wire/coverage.out,apps/agent/diagtools/coverage.out
+          files: coverage.out,libs/wire/coverage.out,apps/gateway/coverage.out,apps/agent/diagtools/coverage.out
           flags: go
           disable_search: true
           fail_ci_if_error: true
