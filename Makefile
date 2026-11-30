@@ -378,6 +378,7 @@ helm-lint:
 	helm template gateway deploy/charts/gateway --set image.tag=lint \
 		--set metrics.serviceMonitor.enabled=true \
 		--set dumps.enabled=true \
+		--set tcp.enabled=true \
 		--output-dir .helm-render/gateway-all
 	@if command -v kubeconform >/dev/null 2>&1; then \
 		kubeconform -strict -summary \

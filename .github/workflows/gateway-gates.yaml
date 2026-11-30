@@ -57,7 +57,7 @@ jobs:
             exit 0
           fi
           changed=$(git diff --name-only "$base" HEAD)
-          if grep -qE '^(deploy/charts/gateway/|Makefile$|\.github/workflows/gateway-gates\.yaml$)' <<< "$changed"; then
+          if grep -qE '^(deploy/charts/(gateway|profiler-backend)/|Makefile$|\.github/workflows/gateway-gates\.yaml$)' <<< "$changed"; then
             echo "chart=true" >> "$GITHUB_OUTPUT"
           else
             echo "chart=false" >> "$GITHUB_OUTPUT"
@@ -91,9 +91,11 @@ jobs:
         # language=bash
         run: helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.1.1 --verify=false
 
+      # profiler-backend holds the Service name suite for the gateway's
+      # tcp.upstream default; Backend Build runs the dumps-collector one.
       - name: helm unittest
         # language=bash
-        run: helm unittest deploy/charts/gateway
+        run: helm unittest deploy/charts/gateway deploy/charts/profiler-backend
 
       # kubeconform runs through the docker fallback of the Make target.
       - name: helm lint + kubeconform

@@ -92,12 +92,33 @@ zipkin:
 {{- if .Values.dumps.enabled -}}
 {{- $ports = append $ports (dict "name" "cdt-http" "port" 8080) -}}
 {{- end -}}
+{{- if .Values.tcp.enabled -}}
+{{- $ports = append $ports (dict "name" "cdt-tcp" "port" 1715) -}}
+{{- end -}}
 {{- toYaml (dict "ports" $ports) -}}
 {{- end -}}
 
 {{/* Non-empty when an extension that reads the rules file is enabled. */}}
 {{- define "gateway.rulesEnabled" -}}
-{{- if .Values.dumps.enabled -}}true{{- end -}}
+{{- if or .Values.dumps.enabled .Values.tcp.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* Guards on the merged profiler_tcp config. */}}
+{{- define "gateway.tcpGuards" -}}
+{{- $c := .config -}}
+{{- if and (eq (toString $c.mode) "passthrough") (not $c.upstream) -}}
+{{- fail "tcp.mode is passthrough and tcp.upstream is empty; set tcp.upstream to host:port, such as profiler-profiler-backend-collector-agent.profiler.svc:1715, or use mode: discard" -}}
+{{- end -}}
+{{- $endpoint := toString (dig "endpoint" "" $c) -}}
+{{- if ne (regexReplaceAll "^.*:" $endpoint "") "1715" -}}
+{{- fail (printf "profiler_tcp endpoint is %q; its port must be 1715, the cdt-tcp container and Service port, such as 0.0.0.0:1715" $endpoint) -}}
+{{- end -}}
+{{- $sizes := dict "copy_buffer_size" (get $c "copy_buffer_size") "discard.required_rotation_size" (dig "discard" "required_rotation_size" nil $c) -}}
+{{- range $key, $size := $sizes -}}
+{{- if and (not (kindIs "invalid" $size)) (not (kindIs "string" $size)) -}}
+{{- fail (printf "profiler_tcp %s is %v, not a string; quote the size in config:, such as \"32KiB\" or \"32768\"" $key $size) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "gateway.rulesFile" -}}/etc/gateway/rules/rules.yaml{{- end -}}
@@ -198,6 +219,22 @@ otlp_grpc/upstream exporters are declared only when a pipeline uses them.
 {{- $_ := set $extensions "profiler_dumps" $d -}}
 {{- $serviceExtensions = append $serviceExtensions "profiler_dumps" -}}
 {{- end -}}
+{{- $tcp := .Values.tcp -}}
+{{- if $tcp.enabled -}}
+{{- if not (has (toString $tcp.mode) (list "passthrough" "discard")) -}}
+{{- fail (printf "tcp.mode is %q; use passthrough or discard" (toString $tcp.mode)) -}}
+{{- end -}}
+{{- $t := dict
+  "endpoint" "0.0.0.0:1715"
+  "mode" $tcp.mode
+  "max_connections" $tcp.maxConnections
+  "rules_file" (include "gateway.rulesFile" .) -}}
+{{- with $tcp.upstream -}}
+{{- $_ := set $t "upstream" . -}}
+{{- end -}}
+{{- $_ := set $extensions "profiler_tcp" $t -}}
+{{- $serviceExtensions = append $serviceExtensions "profiler_tcp" -}}
+{{- end -}}
 {{- $ml := .Values.memoryLimiter -}}
 {{- $config := dict
   "extensions" $extensions
@@ -224,6 +261,9 @@ otlp_grpc/upstream exporters are declared only when a pipeline uses them.
 {{- $merged := mergeOverwrite $config (deepCopy .Values.config) -}}
 {{- if $dumps.enabled -}}
 {{- $_ := include "gateway.dumpsGuards" (dict "config" $merged.extensions.profiler_dumps "grace" .Values.terminationGracePeriodSeconds) -}}
+{{- end -}}
+{{- if $tcp.enabled -}}
+{{- $_ := include "gateway.tcpGuards" (dict "config" $merged.extensions.profiler_tcp) -}}
 {{- end -}}
 {{- toYaml $merged -}}
 {{- end -}}

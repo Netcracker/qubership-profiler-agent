@@ -2,8 +2,9 @@
 
 A Helm chart that runs the diagnostic gateway: the `qubership-otec` OpenTelemetry Collector with one trace pipeline
 per protocol. Each protocol forwards spans to one OTLP gRPC upstream, discards them, or is turned off. With
-`dumps.enabled`, the `profiler_dumps` extension also takes diagtools dump uploads on 8080. The design and its rationale
-are in [the gateway plan](../../../docs/plans/2026-11-30-otel-gateway.md), and the extension settings and rules are in
+`dumps.enabled`, the `profiler_dumps` extension also takes diagtools dump uploads on 8080, and with `tcp.enabled`, the
+`profiler_tcp` extension takes profiler agent sessions on 1715. The design and its rationale are in
+[the gateway plan](../../../docs/plans/2026-11-30-otel-gateway.md), and the extension settings and rules are in
 [the gateway README](../../../apps/gateway/README.md).
 
 ## Install
@@ -25,6 +26,7 @@ helm install gateway deploy/charts/gateway \
   to 4317 or 4318 fails. Add a pipeline through `config:` if a client needs one.
 - Dump uploads under `/diagnostic` and downloads under `/api/v1/` on 8080 (`cdt-http`) go to `dumps.upstream`. Every
   other path on 8080 gets 404.
+- Profiler agent sessions on 1715 (`cdt-tcp`) go to `tcp.upstream`, byte for byte.
 - The listeners have no TLS. The trace upstream connection uses `traces.upstream.tls`, which is the Collector's
   `configtls` client block. The dumps upstream has no TLS settings: an `https` `dumps.upstream` works only when its
   certificate chains to a root in the image's trust store. A dumps collector that serves TLS with the
@@ -69,6 +71,10 @@ With `replicas` above 1 behind this Service, the spans of one trace reach differ
 | `dumps.maxBodySizePerType` | `{}` | `max_body_size_per_type`: quoted sizes keyed by `hprof`, `td`, `gc`, or `other` |
 | `dumps.maxConcurrentUploads` | `16` | `max_concurrent_uploads` |
 | `dumps.idleTimeout` | `60s` | `idle_timeout` |
+| `tcp.enabled` | `false` | turn on `profiler_tcp`, the `cdt-tcp` port 1715, and the rules ConfigMap |
+| `tcp.upstream` | `profiler-profiler-backend-collector-agent.profiler.svc:1715` | `upstream`: host:port of the profiler-backend collector |
+| `tcp.mode` | `passthrough` | `mode`: `passthrough` or `discard` |
+| `tcp.maxConnections` | `256` | `max_connections` |
 | `rules` | `[]` | rules shared by the profiler extensions, rendered into the `<fullname>-rules` ConfigMap |
 | `memoryLimiter.checkInterval` | `1s` | `memory_limiter` `check_interval` |
 | `memoryLimiter.limitPercentage` | `80` | `memory_limiter` `limit_percentage` of the container memory limit |
@@ -91,18 +97,18 @@ The render fails, naming the key, when:
 | Guard | Fails when |
 |---|---|
 | Image | neither `image.tag` nor `image.digest` is set |
-| Modes | a `traces.*.mode` or `dumps.mode` is not `passthrough` or `discard` |
+| Modes | a `traces.*.mode`, `dumps.mode`, or `tcp.mode` is not `passthrough` or `discard` |
 | At least one pipeline | every trace protocol is disabled; use `mode: discard` to stop all traces |
 | Service name | `serviceName` contains `esc-static-service`, which `diag-bootstrap.sh` rewrites to `esc-collector-service`; `esc-collector-service` itself is allowed |
 | Memory limit | `resources.limits.memory` is unset, which `memory_limiter` needs |
 | Grace period | `dumps.enabled` and `terminationGracePeriodSeconds` is below the effective `drain_timeout` plus 15 seconds, or `drain_timeout` has a form the chart cannot read; see [Grace period](#grace-period) |
-| Upstreams | `dumps.enabled` with `mode: passthrough` and no `dumps.upstream` |
+| Upstreams | `dumps.enabled` with `mode: passthrough` and no `dumps.upstream`, or the same for `tcp` |
 | Static prefixes | a `profiler_dumps` `static_path_prefixes` entry overlaps `path_prefix` |
-| Ports | the port of the `profiler_dumps` `endpoint` is not 8080, which the container and Service ports use |
-| Sizes | `max_body_size` or a `max_body_size_per_type` value is not a string; write `"10GiB"` or `"1073741824"`, because a plain integer renders as `1.073741824e+09`, which the size parser rejects |
+| Ports | the port of the `profiler_dumps` `endpoint` is not 8080, or the port of the `profiler_tcp` `endpoint` is not 1715, which the container and Service ports use |
+| Sizes | `max_body_size`, a `max_body_size_per_type` value, or the `profiler_tcp` `copy_buffer_size` or `discard.required_rotation_size` is not a string; write `"10GiB"` or `"1073741824"`, because a plain integer renders as `1.073741824e+09`, which the size parser rejects |
 
-The dumps guards read the merged Collector config, so a key set through `config:` under `extensions.profiler_dumps` is
-checked too. The extension validates every other key when the Collector starts.
+The extension guards read the merged Collector config, so a key set through `config:` under `extensions.profiler_dumps`
+or `extensions.profiler_tcp` is checked too. Each extension validates every other key when the Collector starts.
 
 ## Grace period
 
@@ -115,14 +121,19 @@ language cannot parse Go durations. The default grace period of 60 seconds cover
 ## Rules
 
 `rules:` renders into the `<fullname>-rules` ConfigMap as `rules.yaml`, which the pod mounts as a directory at
-`/etc/gateway/rules`. The extension reads it through `rules_file` and reloads it on change, so a rules change does not
-alter the `checksum/config` annotation or roll the pods. The ConfigMap exists only when an extension is enabled. The
-rule syntax is in [the gateway README](../../../apps/gateway/README.md#rules).
+`/etc/gateway/rules`. Both extensions read the same file through `rules_file` and reload it on change, so a rules change
+does not alter the `checksum/config` annotation or roll the pods. The ConfigMap exists only when an extension is
+enabled. The rule syntax is in [the gateway README](../../../apps/gateway/README.md#rules).
 
 ```yaml
 dumps:
   enabled: true
+tcp:
+  enabled: true
 rules:
+  - match:
+      service: "chatty-*"
+    mode: discard
   - match:
       namespace: "load-test-*"
       dump_type: [hprof]
@@ -132,7 +143,9 @@ rules:
 ## Upstream Service names
 
 The default `dumps.upstream` assumes the dumps-collector chart's default Service name, `cloud-profiler-dumps-collector`,
-in namespace `profiler`. Set `dumps.upstream` when the dumps collector runs in another namespace or under another name.
+in namespace `profiler`. The default `tcp.upstream` assumes the profiler-backend chart installed as release `profiler`
+in namespace `profiler`, whose agent Service is `profiler-profiler-backend-collector-agent`. Set the upstream when its
+chart runs in another namespace or under another name.
 
 ## ServiceMonitor discovery
 

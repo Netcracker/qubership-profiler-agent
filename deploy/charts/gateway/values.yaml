@@ -68,6 +68,19 @@ dumps:
   maxConcurrentUploads: 16
   idleTimeout: 60s
 
+# The profiler_tcp extension: profiler agent sessions over TCP on 1715,
+# exposed as the cdt-tcp port. Other extension keys go through config:.
+tcp:
+  enabled: false
+  # host:port of the profiler-backend collector. The default assumes the
+  # profiler-backend chart installed as release `profiler` in namespace
+  # `profiler`.
+  upstream: profiler-profiler-backend-collector-agent.profiler.svc:1715
+  # passthrough relays sessions to upstream; discard serves them with a
+  # collector that stores nothing.
+  mode: passthrough
+  maxConnections: 256
+
 # Rules shared by the profiler extensions, rendered into the <fullname>-rules
 # ConfigMap. The extensions reload them without a restart; see the gateway
 # README for the syntax.

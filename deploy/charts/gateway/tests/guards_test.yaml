@@ -250,3 +250,73 @@ tests:
       dumps.maxBodySizePerType.hprof: 20GiB
     asserts:
       - notFailedTemplate: {}
+
+  - it: fails on an unknown tcp mode
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.mode: reject
+    asserts:
+      - failedTemplate:
+          errorPattern: 'tcp.mode is "reject"; use passthrough or discard'
+
+  - it: accepts the discard tcp mode
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on tcp passthrough without an upstream
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.upstream: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "tcp.mode is passthrough and tcp.upstream is empty"
+
+  - it: accepts tcp discard without an upstream
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.upstream: ""
+      tcp.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a profiler_tcp endpoint port other than 1715
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.endpoint: 0.0.0.0:1716
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_tcp endpoint is "0.0.0.0:1716"; its port must be 1715'
+
+  - it: accepts a profiler_tcp endpoint on another address with port 1715
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.endpoint: ":1715"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a profiler_tcp size given as a plain integer
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.discard.required_rotation_size: 4194304
+    asserts:
+      - failedTemplate:
+          errorPattern: "profiler_tcp discard.required_rotation_size is .*, not a string"
+
+  - it: accepts profiler_tcp sizes given as strings
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.copy_buffer_size: 64KiB
+      config.extensions.profiler_tcp.discard.required_rotation_size: "4194304"
+    asserts:
+      - notFailedTemplate: {}
