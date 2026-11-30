@@ -37,7 +37,7 @@ transformer, and the hooks on those classes never run. The servlet plugins still
 |------------------|-----------------------------------------------------------------------------|
 | `trace.id`       | The trace the call belongs to.                                              |
 | `span.id`        | A span of this process, created in the call or current when it starts.      |
-| `parent.span.id` | A span whose OpenTelemetry span context is remote, usually the caller's.     |
+| `parent.span.id` | A span whose OpenTelemetry span context is remote, usually the caller's.    |
 | `end.to.end.id`  | The trace ID, when no request header has set the end-to-end ID already.     |
 
 Each call records the span that was current on the thread when it started, so a task run through `Context.wrap`, or
