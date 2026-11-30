@@ -28,7 +28,8 @@ java -javaagent:/opt/profiler/lib/qubership-profiler-agent.jar \
 ```
 
 In the opposite order, the OpenTelemetry agent can load its context classes before the profiler registers its
-transformer, and no IDs are recorded.
+transformer, and the hooks on those classes never run. The servlet plugins still record `trace.id` and
+`parent.span.id` from the propagation headers of an incoming request.
 
 ## Recorded parameters
 
@@ -43,7 +44,29 @@ Each call records the span that was current on the thread when it started, so a 
 any call inside a `makeCurrent()` block, carries the trace even if it creates no span.
 
 The profiler also reads the `traceparent`, `b3`, `X-B3-TraceId`, and `X-B3-SpanId` headers of an incoming servlet
-request, with or without these plugins.
+request, with or without these plugins. A request carries one context, so `traceparent` sets the trace and the parent
+when it is valid, then `b3`, then the B3 multi headers.
+
+## Limitations
+
+The plugins hook the default context storage of the OpenTelemetry API, and the relocated copy in the Java agent. An
+application that replaces the storage with a `ContextStorage` of its own, one that does not delegate to the default
+storage, bypasses the hooks. A context it makes current is not recorded, and a span whose scope it closes can stay
+remembered for the thread. A wrapper added with `ContextStorage.addWrapper` delegates to the default storage, so it is
+covered. See [issue #1069][issue-1069].
+
+## Upgrade and rollback
+
+These plugins replace the `SdkSpan` rule of the `ocelot` plugin, and the injected method that rule called is gone:
+
+- An `ocelot.override.xml` copied from an earlier release must lose its `io.opentelemetry.sdk.trace.SdkSpan` rule.
+  The rule calls `logIdAfterStart$profiler`, which no longer exists.
+- A distribution that selects plugins one by one must add `opentelemetry` and `opentelemetry_javaagent`. Without them,
+  the SDK trace IDs that `ocelot` used to record are lost.
+
+To roll back, install the earlier release into an empty directory. Unpacking it over this one leaves
+`lib/qubership-profiler-plugins-opentelemetry*.jar` and `config/minimal/50main/opentelemetry*.xml` in place, and these
+plugins need a newer runtime than the earlier release ships.
 
 ## Configuration
 
@@ -53,3 +76,4 @@ request, with or without these plugins.
 [opentelemetry-xml]: ./src/main/resources/config/minimal/50main/opentelemetry.xml
 [opentelemetry-javaagent-xml]:
   ../opentelemetry_javaagent/src/main/resources/config/minimal/50main/opentelemetry_javaagent.xml
+[issue-1069]: https://github.com/Netcracker/qubership-profiler-agent/issues/1069
