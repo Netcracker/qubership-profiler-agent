@@ -55,6 +55,14 @@ const (
 	reasonDiscardEnded   = "discard_ended"
 )
 
+// Reasons and States list the values of the reason and state labels.
+var (
+	Reasons = []string{reasonRefused, reasonBadHandshake, reasonExpired, reasonDialFailed, reasonUpstreamClosed,
+		reasonUpstreamError, reasonAgentSilent, reasonAgentError, reasonAgentClosed, reasonReload, reasonShutdown,
+		reasonDiscardEnded}
+	States = stateNames[:]
+)
+
 // ending is how a session ends.
 type ending struct {
 	reason string

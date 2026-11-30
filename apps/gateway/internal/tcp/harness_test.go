@@ -36,6 +36,9 @@ type harness struct {
 	addr   string
 	ups    <-chan *net.TCPConn
 	reader *sdkmetric.ManualReader
+	mp     *sdkmetric.MeterProvider
+	logger *zap.Logger
+	policy *rules.Policy
 	logs   *observer.ObservedLogs
 	ends   chan string
 	ended  string
@@ -63,11 +66,13 @@ func newHarness(t testing.TB, cfg func(*Config)) *harness {
 	reader := sdkmetric.NewManualReader()
 	logger, logs := testkit.NewLogger(zapcore.DebugLevel)
 	policy := rules.NewPolicy(rules.Passthrough, nil, true, func() {})
-	srv, err := New(c, policy, failDiscarder{t}, sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), logger)
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	srv, err := New(c, policy, failDiscarder{t}, mp, logger)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	h := &harness{t: t, srv: srv, ups: ups, reader: reader, logs: logs, ends: make(chan string, 64)}
+	h := &harness{t: t, srv: srv, ups: ups, reader: reader, mp: mp, logger: logger, policy: policy, logs: logs,
+		ends: make(chan string, 64)}
 	srv.onEnd = func(reason string) { h.ends <- reason }
 	return h
 }

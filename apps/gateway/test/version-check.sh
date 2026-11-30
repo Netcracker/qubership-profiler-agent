@@ -26,7 +26,7 @@ modules() { (cd "$mod" && go list -mod=mod -m -f '{{.Path}} {{.Version}}' all) |
 go_lines() { grep -E '^(go|toolchain) ' "$mod/go.mod" || true; }
 
 # The gateway's extension packages, as builder-config.yaml imports them.
-extensions="profilerdumps"
+extensions="profilerdumps profilertcp"
 
 # add_gateway adds an entry per extension to the distribution's
 # builder-config.yaml, replaces the gateway and libs/wire with the working

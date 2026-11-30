@@ -16,8 +16,10 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/extension/profilerdumps"
+	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/extension/profilertcp"
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/dumps"
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/rules"
+	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/tcp"
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/telemetry"
 )
 
@@ -60,6 +62,23 @@ var surfaces = []surface{{
 		{"response_header_timeout", "the store's time after the last byte"},
 		{"idle_timeout", "keep-alive idle"},
 		{"", "trailing-dot FQDN"},
+	},
+}, {
+	settings: "`profiler_tcp` settings",
+	metrics:  "`profiler_tcp` metrics",
+	config:   profilertcp.NewFactory().CreateDefaultConfig(),
+	create: func(mp metric.MeterProvider) error {
+		d, err := tcp.NewDiscarder(0, 1, mp, zap.NewNop())
+		if err != nil {
+			return err
+		}
+		_, err = tcp.New(tcp.Config{MaxConnections: 1, CopyBufferSize: 1},
+			rules.NewPolicy(rules.Discard, nil, false, func() {}), d, mp, zap.NewNop())
+		return err
+	},
+	labels: map[string]map[string][]string{
+		tcp.ConnectionsTotal:  {"mode": {string(rules.Passthrough), string(rules.Discard)}},
+		tcp.ConnectionsClosed: {"reason": tcp.Reasons, "state": tcp.States},
 	},
 }}
 

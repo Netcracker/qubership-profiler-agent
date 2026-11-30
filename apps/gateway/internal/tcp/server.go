@@ -268,13 +268,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			err = s.ln.Close()
 		}
 	}
-	sessions := make([]*session, 0, len(s.sessions))
-	for ss := range s.sessions {
-		sessions = append(sessions, ss)
-	}
 	s.mu.Unlock()
 
-	for _, ss := range sessions {
+	for _, ss := range s.tracked() {
 		ss.endWith(ending{reason: reasonShutdown})
 	}
 	done := make(chan struct{})
@@ -289,6 +285,34 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.Join(err, ctx.Err())
 	}
+}
+
+// Reevaluate evaluates the current rules for every session that has left
+// the handshake state and resets, with reason reload, each one whose mode
+// differs from the mode it runs in. The agent then reconnects into the new
+// mode. A session still in the handshake state reads the current rules
+// when it leaves that state. Without an upstream every session is
+// discarded, so nothing changes.
+func (s *Server) Reevaluate() {
+	if !s.policy.HasUpstream() {
+		return
+	}
+	for _, ss := range s.tracked() {
+		ss.end(func(st state) (ending, bool) {
+			return ending{reason: reasonReload}, st != handshake && s.policy.Eval(ss.id) != ss.mode
+		})
+	}
+}
+
+// tracked returns the sessions open now.
+func (s *Server) tracked() []*session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sessions := make([]*session, 0, len(s.sessions))
+	for ss := range s.sessions {
+		sessions = append(sessions, ss)
+	}
+	return sessions
 }
 
 // limiter lets one event through per minute and counts the rest.

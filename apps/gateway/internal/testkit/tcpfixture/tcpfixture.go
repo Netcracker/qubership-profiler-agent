@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -188,11 +189,16 @@ func (a *Agent) Send(h common.Uuid, data []byte) error {
 	return a.w.Flush()
 }
 
-// Acks reads every pending acknowledgement.
+// Acks reads every pending acknowledgement. It returns an error for
+// ACK_ERROR_MAGIC.
 func (a *Agent) Acks() error {
 	for ; a.pending > 0; a.pending-- {
-		if _, err := a.r.ReadFixedByte(context.Background()); err != nil {
+		b, err := a.r.ReadFixedByte(context.Background())
+		if err != nil {
 			return err
+		}
+		if b == protocol.ACK_ERROR_MAGIC {
+			return errors.New("the collector sent ACK_ERROR_MAGIC")
 		}
 	}
 	return nil

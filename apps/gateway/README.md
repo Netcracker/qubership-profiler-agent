@@ -196,6 +196,94 @@ the body, and for each write to the client.
 | Upstream fault after the headers were sent | abort: the client sees a cut response, never a complete one | +1 | warn |
 | Client fault | abort | no | debug |
 
+## `profiler_tcp`
+
+`profiler_tcp` takes profiler agent connections. It reads the handshake, matches the agent's namespace, service, and
+pod against the rules, and then relays the connection to `upstream` byte for byte, handshake included, or serves it
+with a discard collector that stores nothing.
+
+### `profiler_tcp` settings
+
+| Key | Default | Unit | State or peer timeout | Validation |
+|---|---|---|---|---|
+| `endpoint` | `0.0.0.0:1715` | host:port | | non-empty |
+| `upstream` | none | host:port | | `host:port` with a host and a port from 1 to 65535; required when `mode` is `passthrough` |
+| `mode` | `passthrough` | | | `passthrough` or `discard` |
+| `connect_timeout` | `5s` | duration | `dial`: DNS and TCP | > 0 |
+| `handshake_timeout` | `10s` | duration | `handshake` | > 0 |
+| `upstream_reply_timeout` | `30s` | duration | `upstream_reply`; the agent's 30 s read timeout | > 0 |
+| `idle_timeout` | `60s` | duration | `relay` without a pending upstream write; above the collector's 40 s read deadline | > 0 |
+| `upstream_write_timeout` | `10m` | duration | `relay` with a pending upstream write; nginx's default `proxy_timeout` | > 0 |
+| `half_close_timeout` | `30s` | duration | `half_close`; the agent's 30 s read timeout | > 0 |
+| `max_connections` | `256` | count | | > 0 |
+| `copy_buffer_size` | `32KiB` | bytes | | at least `1KiB` |
+| `discard.rotation_period` | `0` | duration | sent to a discarded agent in the `INIT_STREAM_V2` reply; 0 turns time-based rotation off | ≥ 0, whole milliseconds |
+| `discard.required_rotation_size` | `4MiB` | bytes | sent to a discarded agent in the `INIT_STREAM_V2` reply | > 0 |
+| `rules` | `[]` | | | valid rules whose keys the tcp surface evaluates |
+| `rules_file` | none | path | | absolute |
+
+Validation reports every invalid key in one message. Sizes follow [Sizes](#sizes).
+
+A connection over `max_connections` is reset on accept. Each passthrough session holds two file descriptors, so keep
+`max_connections` below half the pod's `nofile` limit.
+
+Write the upstream host as a trailing-dot FQDN, such as `profiler-collector.profiler.svc.cluster.local.:1715`, for the
+same reason as on `profiler_dumps`: a short name goes through each search domain within `connect_timeout`.
+
+The accept loop retries every error with a backoff and never stops the Collector. A discarded session uses the
+collector's own deadlines: a 40 s read timeout and a 2 s write timeout.
+
+### `profiler_tcp` modes
+
+| Mode | Backend load | Agent log | Dumper status | UI commands | Reversible |
+|---|---|---|---|---|---|
+| `passthrough` | full | quiet | alive | work | n/a |
+| `discard` | none | quiet | alive | lost | yes, on reconnect after a rules change |
+| refused or reset by the gateway | none | one warning until the next connect | dead, retries after 10 s | lost | yes, after the restart interval |
+
+A discarded agent gets the real version reply, stream handles, and every ack, so it logs nothing and keeps sending. The
+ack byte also carries the commands from the UI, so a discarded agent cannot be asked for a heap or thread dump. Discard
+relieves the backend and the network, not the profiled service.
+
+A rules change that alters the mode of an open session resets it with reason `reload`, and the agent reconnects into the
+new mode after its 10-second restart interval and resends its dictionary. This is the only way to leave `discard`,
+because the upstream never saw the handshake of a discarded connection. A session still reading its handshake is left
+open and reads the new rules when it decides.
+
+### `profiler_tcp` session ends
+
+Every end of a session adds one to `profiler_gateway_connections_closed_total{reason, state}`, with the state the
+session was in. A reset makes the agent retry after its 10-second restart interval; a FIN makes it wait out its 30-second read
+timeout first.
+
+| Reason | When | Agent leg | Upstream leg | `upstream_errors_total{surface="tcp"}` | Log |
+|---|---|---|---|---|---|
+| `refused` | over `max_connections` | reset | none | no | debug |
+| `bad_handshake` | bad or missing handshake | reset | none | no | debug for zero bytes, else info, at most once per minute |
+| `expired` | a state's budget ran out | reset | close | +1 in `dial`, `upstream_reply`, and `half_close`, and in `relay` unless the agent stopped reading; none in `handshake` | warn when it adds an upstream error, else info |
+| `dial_failed` | dial error | reset | none | +1 | warn |
+| `upstream_closed` | upstream EOF in `upstream_reply` or `relay`, agent not silent | reset | close | +1 | warn |
+| `upstream_error` | upstream read or write error | reset | close | +1 | warn |
+| `agent_silent` | the upstream ended `relay` after 30 s without a byte from the agent | reset | close | no | debug |
+| `agent_error` | agent read or write error | reset | close | no | debug |
+| `agent_closed` | agent EOF, then the upstream ended cleanly within `half_close_timeout` | FIN | close | no | debug |
+| `reload` | a rules change altered the mode | reset | close, if any | no | info |
+| `shutdown` | extension shutdown | reset | close, if any | no | debug |
+| `discard_ended` | a discard session ended on its own: read timeout, protocol error, `COMMAND_CLOSE`, agent EOF | FIN | none | no | debug |
+
+The discard collector's own records go to the Collector's logger at their own level, with the agent's namespace,
+service, and pod, so its debug records appear when the Collector logs at debug.
+
+### `profiler_tcp` memory and latency
+
+`BenchmarkEchoRoundTrip1KiB` in `internal/tcp` writes 1 KiB on one connection and reads it back from an echoing
+upstream on loopback. A round trip took about 24 µs direct and about 52.6 µs through a relaying session, so the gateway
+adds about 28.5 µs per round trip, two hops each way.
+
+`BenchmarkIdleSessionMemory` opens 100 relaying sessions whose copies both block in reads, the state of a connected
+agent between flushes. Heap and stacks grew by about 75 KiB per session, which includes the benchmark's own two sockets per
+session. Most of it is the two `copy_buffer_size` buffers, 64 KiB at the default.
+
 ## Metrics
 
 Each extension creates its instruments on the Collector's meter provider, with its import path as the scope name.
@@ -223,3 +311,19 @@ Counters carry `_total` in their names and set no unit.
   `outcome` tells them apart.
 - `bytes_forwarded_total{surface="dumps"}` counts bytes handed to the upstream connection, not bytes the store
   confirmed.
+
+### `profiler_tcp` metrics
+
+| Name | Instrument | Help text | Labels and values |
+|---|---|---|---|
+| `profiler_gateway_connections_active` | up-down counter | Agent sessions open now, by mode. | `mode` = `passthrough`, `discard` |
+| `profiler_gateway_connections_total` | counter | Agent sessions started, by mode. A discard session starts after a valid handshake, a passthrough session after a successful dial. | `mode` = `passthrough`, `discard` |
+| `profiler_gateway_connections_closed_total` | counter | Agent connections ended, by reason and by the state they ended in. | `reason` = `refused`, `bad_handshake`, `expired`, `dial_failed`, `upstream_closed`, `upstream_error`, `agent_silent`, `agent_error`, `agent_closed`, `reload`, `shutdown`, `discard_ended`; `state` = `admission`, `handshake`, `dial`, `upstream_reply`, `relay`, `half_close`, `discard` |
+
+- `bytes_forwarded_total{surface="tcp"}` counts agent-to-collector bytes as they are written, so the rate shows while a
+  pod-lifetime connection is open. `bytes_discarded_total{surface="tcp"}` counts every byte a discarded agent sends, its
+  handshake included.
+- `connections_closed_total{reason="reload", state="discard"}` replaces PR #1075's
+  `connections_closed_by_reload_total{mode="discard"}`. Any other state with `reason="reload"` was a passthrough
+  session.
+- `connections_closed_total{reason="agent_silent"}` counts sessions the agent abandoned after a failure.

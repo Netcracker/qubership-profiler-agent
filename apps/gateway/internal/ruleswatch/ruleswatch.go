@@ -14,7 +14,7 @@ import (
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/telemetry"
 )
 
-// Options configures Start. Every field is required.
+// Options configures Start. Every field except AfterLoad is required.
 type Options struct {
 	Path    string
 	Surface rules.Surface
@@ -22,6 +22,9 @@ type Options struct {
 	Host    component.Host
 	Logger  *zap.Logger
 	Metrics *telemetry.Shared
+	// AfterLoad, when set, runs after each successful load has applied the
+	// rules to Policy and before the load is counted.
+	AfterLoad func()
 }
 
 // Start loads the rules file into o.Policy and keeps reloading it on change.
@@ -38,6 +41,9 @@ func Start(o Options) (*rules.Watcher, error) {
 		Surface: o.Surface,
 		OnLoad: func(set *rules.Set) {
 			o.Policy.SetFile(set)
+			if o.AfterLoad != nil {
+				o.AfterLoad()
+			}
 			o.Metrics.RulesReload(context.Background(), true)
 			var discarding []int
 			if !o.Policy.HasUpstream() {
