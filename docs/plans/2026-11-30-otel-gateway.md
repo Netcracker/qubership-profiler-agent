@@ -663,7 +663,9 @@ reads up to 64 KiB, while the client leg stays in `request_body`, blocked behind
 upstream request and closes the pipe reader; the client leg moves to `drain`. This is the only time both legs have an
 active phase at once, and each is bounded by its own timer.
 
-The slot is released in the same deferred block whether the exchange ends normally or by expiry.
+The slot is released in the same deferred block whether the exchange ends normally or by expiry. That block runs when
+the forward ends, before `finish()` writes the answer, so the `respond` phase holds no slot. The `slot_wait` budget has
+no leg: a local timer in the slot wait owns it.
 
 Invariants:
 
@@ -728,7 +730,8 @@ whether to add to `upstream_errors_total`, and the log level and message. `finis
 the answer, then records `upload_bytes_total`, the byte counters, and at most one log record. A failed answer write
 turns the outcome into `client_aborted` before anything is recorded.
 
-`decide` evaluates the rows in order; the first match wins.
+`decide` evaluates the rows in order; the first match wins. The 503 for an `hprof` upload that found no slot is sent
+through the reject path before any body byte is read, so row 1 does not apply to it.
 
 | # | Condition | Answer | Outcome | `upstream_errors_total` | Log |
 |---|---|---|---|---|---|
