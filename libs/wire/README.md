@@ -9,9 +9,10 @@ wire protocol: framing primitives (`io`), command and stream constants (`protoco
 A package belongs in `libs/wire` only when a consumer outside the root module needs it. The OpenTelemetry Collector
 extensions in `apps/gateway` are that consumer. Everything else stays in the root module.
 
-`libs/wire` imports nothing from the root module, tests included. Its dependency graph stays small (`pkg/errors`,
-`testify`, `golang.org/x/sys`) because the Collector distribution build resolves it together with the Collector's own
-requirements.
+`libs/wire` imports nothing from the root module, tests included. It requires only `testify` and `golang.org/x/sys`,
+and its `go` line and every requirement stay at or below the Collector distribution's at `OTEC_REF`
+(`apps/gateway/Makefile`), because the distribution build resolves this module together with its own requirements and
+any higher version would raise the distribution's.
 
 ## How the root module builds against it
 

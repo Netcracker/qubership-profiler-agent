@@ -2,6 +2,7 @@ package emulator
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"time"
 
@@ -9,7 +10,6 @@ import (
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/io"
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol"
-	"github.com/pkg/errors"
 )
 
 type (
@@ -81,7 +81,7 @@ func (ac *AgentConnection) InitializeConnection(protocolVersion uint64, namespac
 		// req
 		err = ac.socketWriter.WriteFixedLong(ac.ctx, protocolVersion)
 		if err != nil {
-			return errors.Wrapf(err, "could not read")
+			return fmt.Errorf("could not read: %w", err)
 		}
 		err = ac.socketWriter.WriteFixedString(ac.ctx, pod)
 		if err != nil {
@@ -154,7 +154,7 @@ func (ac *AgentConnection) InitStream(streamType string, requestedSeqId int, res
 			return err
 		}
 		if handle.ToBin() == (common.UUID{}) {
-			return errors.Errorf("collector refused stream %q: null handle", streamType)
+			return fmt.Errorf("collector refused stream %q: null handle", streamType)
 		}
 		rotationPeriod, err := ac.socketReader.ReadFixedLong(ac.ctx)
 		if err != nil {
@@ -295,13 +295,13 @@ func (ac *AgentConnection) ackReadable() bool {
 func (ac *AgentConnection) readOneAck() error {
 	b, err := ac.socketReader.ReadFixedByte(ac.ctx)
 	if err != nil {
-		return ac.check(errors.Wrap(err, "read ack"))
+		return ac.check(fmt.Errorf("read ack: %w", err))
 	}
 	switch {
 	case b == model.ACK_ERROR_MAGIC:
 		return ac.check(ErrAckRefused)
 	case b > 0x7F:
-		return ac.check(errors.Errorf("invalid ack byte 0x%02X", b))
+		return ac.check(fmt.Errorf("invalid ack byte 0x%02X", b))
 	}
 	if b > 0 {
 		if err := ac.dispatchCommands(int(b)); err != nil {
@@ -319,10 +319,10 @@ func (ac *AgentConnection) dispatchCommands(n int) error {
 	for i := 0; i < n; i++ {
 		id, err := ac.socketReader.ReadUuid(ac.ctx)
 		if err != nil {
-			return ac.check(errors.Wrap(err, "read piggybacked command id"))
+			return ac.check(fmt.Errorf("read piggybacked command id: %w", err))
 		}
 		if _, err := ac.socketReader.ReadFixedString(ac.ctx); err != nil {
-			return ac.check(errors.Wrap(err, "read piggybacked command"))
+			return ac.check(fmt.Errorf("read piggybacked command: %w", err))
 		}
 		if err := ac.reportCommandResult(id, false); err != nil {
 			return err

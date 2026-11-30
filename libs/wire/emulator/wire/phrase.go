@@ -2,8 +2,7 @@ package wire
 
 import (
 	"bytes"
-
-	"github.com/pkg/errors"
+	"fmt"
 )
 
 // PhraseBuffer mirrors the agent's PhraseOutputStream
@@ -34,7 +33,7 @@ func NewPhraseBuffer(max int, out func(frame []byte) error) *PhraseBuffer {
 // buffer is an error, exactly like the agent's ProfilerProtocolException.
 func (p *PhraseBuffer) Write(b []byte) error {
 	if len(b) > p.max {
-		return errors.Errorf("phrase write of %d bytes exceeds the %d-byte buffer", len(b), p.max)
+		return fmt.Errorf("phrase write of %d bytes exceeds the %d-byte buffer", len(b), p.max)
 	}
 	if len(p.buf)+len(b) >= p.max {
 		if err := p.emit(); err != nil {
@@ -42,7 +41,7 @@ func (p *PhraseBuffer) Write(b []byte) error {
 		}
 	}
 	if len(p.buf)+len(b) >= p.max {
-		return errors.Errorf("phrase of %d+%d uncommitted bytes exceeds the %d-byte buffer",
+		return fmt.Errorf("phrase of %d+%d uncommitted bytes exceeds the %d-byte buffer",
 			len(p.buf), len(b), p.max)
 	}
 	p.buf = append(p.buf, b...)

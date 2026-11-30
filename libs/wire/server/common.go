@@ -1,12 +1,12 @@
 package server
 
 import (
+	"errors"
 	"time"
 
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/io"
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	model "github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol"
-	"github.com/pkg/errors"
 )
 
 const (

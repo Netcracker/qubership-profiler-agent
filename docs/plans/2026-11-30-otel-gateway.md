@@ -247,8 +247,9 @@ a stale copy of `libs/`, and Go ignores `replace` directives in dependencies. An
 would make the distribution build fetch the stale repository with no error. The root also carries `v4.x` tags without a
 `/v4` suffix, which Go cannot use as versions.
 
-`libs/wire` gets a correct module path and a small dependency graph: `github.com/pkg/errors`, `testify`, and
-`golang.org/x/sys` (the emulator's readability probes). The distribution build never sees parquet, PostgreSQL, S3, or
+`libs/wire` gets a correct module path and a small dependency graph: `testify` and `golang.org/x/sys` (the emulator's
+readability probes), at or below the distribution's versions (§4.6). It uses the standard `errors` package, because the
+distribution does not require `github.com/pkg/errors`. The distribution build never sees parquet, PostgreSQL, S3, or
 Kubernetes requirements. `libs/wire/README.md` states the membership rule: a package belongs there only if an outside
 consumer needs it.
 
@@ -284,6 +285,12 @@ therefore waits for a `libs/wire` tag. `libs/wire/README.md` carries this proced
 Tags are pushed by hand. No workflow in this repository triggers on a tag push, so step 2 is the only check. A tag is
 immutable once the Go module proxy has seen it: a bad tag is fixed by a new patch tag, never by moving or deleting the
 old one.
+
+The rewrite lands as one pull request (§15), so no `libs/wire` tag exists while the gateway code that needs it is
+written. Until that first tag, `apps/gateway/go.mod` requires `libs/wire v0.0.0` and replaces it with
+`../../libs/wire`, the way the root module does. Go ignores the `replace` when the distribution imports the gateway
+module, so a distribution build needs the tag: after the merge, P3 tags `libs/wire/v0.1.0`, and P13 removes the
+`replace` and requires that tag before it tags the gateway.
 
 Collector PR #233 (`Netcracker/qubership-open-telemetry-collector#233`) supplies `nopexporter` and
 `memorylimiterprocessor` (unverified, confirm in G0/G6). The trace-only chart (P4) needs both. The extension entries in
@@ -1421,17 +1428,18 @@ merge gates.
 
 ## 15. Delivery
 
-Each slice is one pull request from `main`, reviewable on its own, with its tests and its README section. Sizes are
-substantive lines, excluding import rewrites. No Go slice passes about 1,000 lines with tests.
+Each slice is one commit, with its tests and its README section, and the slices up to P12 land as one pull request
+from `main`. P3 and P13 are release steps that run after that pull request merges. Sizes are substantive lines,
+excluding import rewrites. No Go slice passes about 1,000 lines with tests.
 
 | Slice | Scope | Depends on | Size |
 |---|---|---|---|
 | P0 | This plan. Docs only. | none | docs |
 | P1 | `libs/wire` carve-out (§5.1), root `replace`, `go` directive at the distribution's line, `GO_MODULES` and `go-modules-check` (§4.7), the tagged `go vet`, CI test step, codecov, `.gitignore`, `AGENTS.md` and `WORKFLOW.md` gotchas, doc and comment path updates, `libs/wire/README.md` with §4.3. No behavior change. | P0 | about 230 files mechanical, about 150 substantive |
 | P2 | `libs/wire` contract: `serve`, `ServeConn`, `Close` with `sync.Once`, logger interface with context, `ReadHandshake`, second-handshake and first-command close (D23), `DefaultAgentTimeout` moved, `06` updates, lifecycle race tests. | P1 | about 400 |
-| P3 | Tag `libs/wire/v0.1.0`, verified from an empty directory. | P2 merged | release step |
+| P3 | Tag `libs/wire/v0.1.0`, verified from an empty directory. | the pull request merged | release step |
 | P4 | Chart, traces only: pipelines, switches, probes, metrics port, ServiceMonitor, guards that apply without extensions, helm-unittest, `make helm-lint`, the traces-only `ocb` manifest and `otelcol validate` job, the aggregate required check. | P0 | about 750 |
-| P5 | `apps/gateway` skeleton: module requiring `libs/wire v0.1.0`, `internal/units`, `internal/telemetry`, `internal/rules` (`Load`, `For`, `Eval`, absent identity keys, watcher), `internal/ruleswatch`, `internal/testkit` helpers, lint, CI, `gateway-version-check` with `OTEC_REF`, the Renovate rule, rules golden and watcher tests. | P3 | about 950 |
+| P5 | `apps/gateway` skeleton: module requiring `libs/wire v0.0.0` through a `replace` until P13 (§4.3), `internal/units`, `internal/telemetry`, `internal/rules` (`Load`, `For`, `Eval`, absent identity keys, watcher), `internal/ruleswatch`, `internal/testkit` helpers, lint, CI, `gateway-version-check` with `OTEC_REF`, the Renovate rule, rules golden and watcher tests. | P2 | about 950 |
 | P6 | `internal/dumps`: request flow, pump, per-leg watchdog, record, `decide`, `finish`, slot wait, discard, passthrough round trip, static route with its watchdog and outcomes, HTTP fixtures, stall matrix, admission and static rows, `decide` table. | P5 | about 1,000 |
 | P7 | `extension/profilerdumps`: config, `Validate`, lifecycle with rules before bind, watcher wiring, README dumps tables, doc consistency test. | P6 | about 450 |
 | P8 | Chart, dumps: values, port 8080, rules ConfigMap and mount, checksum exclusion, grace-period, static-prefix, port, and size guards, the upstream-name suites in the gateway and dumps-collector charts. | P4, P7 | about 300 |
@@ -1439,7 +1447,7 @@ substantive lines, excluding import rewrites. No Go slice passes about 1,000 lin
 | P10 | TCP discard and reload, `extension/profilertcp` with rules before bind, README TCP tables. | P9 | about 600 |
 | P11 | Chart, TCP: values, port 1715, both-extension render tests, the upstream-name suite in the profiler-backend chart. | P8, P10 | about 150 |
 | P12 | Smoke: `ocb` manifest, smoke job (§14.5 rows), Prometheus exposition check, kind smoke integration, `load` build-tag test. | P8, P11 | about 450 |
-| P13 | Release: tag `apps/gateway/v0.1.0`; in the distribution, add both extensions (and the PR #233 entries if that PR is unreleased) and the Renovate group; release the image; pin it in the chart and set `appVersion`; run the release checks. | P11 and P12 merged | config |
+| P13 | Release: require `libs/wire v0.1.0` without the `replace`, then tag `apps/gateway/v0.1.0`; in the distribution, add both extensions (and the PR #233 entries if that PR is unreleased) and the Renovate group; release the image; pin it in the chart and set `appVersion`; run the release checks. | P11 and P12 merged | config |
 
 Dependency notes: P4 runs alongside P1 to P3. P6 and P9 run in parallel once P5 merges. P8 needs both the traces chart
 (P4) and the dumps extension (P7); P11 needs P8 and P10. P12 needs the full chart, and P13 needs every other slice. P1

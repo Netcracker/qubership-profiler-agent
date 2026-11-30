@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -11,7 +12,6 @@ import (
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/io"
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	model "github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol"
-	"github.com/pkg/errors"
 )
 
 type (
@@ -211,7 +211,7 @@ func (sc *ConnectionHandler) handshake(ctx context.Context) (err error) {
 
 	podUuid, err := common.RandomUuidChecked()
 	if err != nil {
-		return errors.Wrap(err, "generate pod uuid")
+		return fmt.Errorf("generate pod uuid: %w", err)
 	}
 	sc.pod = &ConnectedPod{Uuid: podUuid, Namespace: h.Namespace, Service: h.Service, PodName: h.Pod,
 		RestartTimeMs: sc.acceptedAt.UnixMilli()}
@@ -220,7 +220,7 @@ func (sc *ConnectionHandler) handshake(ctx context.Context) (err error) {
 			// No ack protocol exists at handshake time; closing the socket makes
 			// the agent reconnect (06 §6).
 			sc.pod = nil
-			return errors.Wrap(err, "register pod")
+			return fmt.Errorf("register pod: %w", err)
 		}
 	}
 	sc.logf(sc.ctx, log.DEBUG, "Received GET_PROTOCOL_VERSION_V2 [cli:%v / svr:%v] for %v/%v [%v] ",
@@ -262,7 +262,7 @@ func (sc *ConnectionHandler) CommandInitStream(ctx context.Context) (err error) 
 	handleId, err := common.RandomUuidChecked()
 	if err != nil {
 		sc.replyNullHandle(ctx)
-		return errors.Wrap(err, "generate stream handle")
+		return fmt.Errorf("generate stream handle: %w", err)
 	}
 	rotationPeriod := sc.opts.RotationPeriod
 	requiredRotationSize := sc.opts.RequiredRotationSize
@@ -277,7 +277,7 @@ func (sc *ConnectionHandler) CommandInitStream(ctx context.Context) (err error) 
 			// A failing INIT_STREAM_V2 handler answers like an unknown stream:
 			// null handle, then teardown (06 §6).
 			sc.replyNullHandle(ctx)
-			return errors.Wrapf(err, "register stream %q", streamType)
+			return fmt.Errorf("register stream %q: %w", streamType, err)
 		}
 	}
 	sc.logf(sc.ctx, log.DEBUG, "INIT_STREAM_V2 for %v: req  => seqId=%v, reset? %v ",
@@ -324,7 +324,7 @@ func (sc *ConnectionHandler) CommandRcvData(ctx context.Context) (err error) {
 			// A failing RCV_DATA handler signals ACK_ERROR_MAGIC before the
 			// teardown so the agent reconnects rather than stalling (06 §6).
 			_ = sc.writeAck(ctx, model.ACK_ERROR_MAGIC, true)
-			return errors.Wrap(err, "append data")
+			return fmt.Errorf("append data: %w", err)
 		}
 	}
 
