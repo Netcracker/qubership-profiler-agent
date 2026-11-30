@@ -1,0 +1,106 @@
+# Default values for the gateway chart.
+#
+# The chart renders one Collector config from these values into a ConfigMap.
+# Each trace protocol has its own pipeline, so each one switches between
+# forwarding and discarding on its own.
+
+image:
+  repository: ghcr.io/netcracker/qubership-open-telemetry-collector
+  # Set a tag or a digest; the chart has no default and fails without one.
+  # A digest such as `sha256:<hex>` renders as `repository@sha256:<hex>` and
+  # wins over the tag. The image must include the `nop` exporter and the
+  # `memory_limiter` processor.
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Name of the Service that applications send traces to. Empty uses the
+# release full name. To replace diag-proxy in place, set the name its Service
+# had. The name must not contain `esc-static-service`, which
+# diag-bootstrap.sh rewrites to `esc-collector-service`.
+serviceName: ""
+
+replicas: 1
+
+traces:
+  # Where forwarded spans go, over OTLP gRPC, for every protocol.
+  upstream:
+    endpoint: jaeger-collector.jaeger.svc:4317
+    tls:
+      insecure: true
+  # One switch per protocol:
+  #   enabled: false     removes the receiver, the pipeline, and the ports.
+  #                      Clients get connection refused.
+  #   mode: passthrough  forwards spans to traces.upstream.
+  #   mode: discard      accepts spans, answers success, and drops them.
+  otlp:
+    # gRPC on 4317, HTTP on 4318.
+    enabled: true
+    mode: passthrough
+  jaeger:
+    # gRPC on 14250, Thrift over HTTP on 14268.
+    enabled: true
+    mode: passthrough
+  zipkin:
+    # HTTP on 9411.
+    enabled: true
+    mode: passthrough
+
+# The memory_limiter processor in every pipeline. The percentages are of the
+# container memory limit, so resources.limits.memory must be set.
+memoryLimiter:
+  checkInterval: 1s
+  limitPercentage: 80
+  spikeLimitPercentage: 20
+
+ports:
+  # health_check serves both probes on /probes/ready.
+  probes: 8888
+  # The Collector's own metrics in Prometheus format. The Collector default
+  # is 8888, which the probes use.
+  metrics: 8889
+
+metrics:
+  serviceMonitor:
+    # Scrapes the `metrics` port. Requires the prometheus-operator CRDs.
+    enabled: false
+    interval: 30s
+    additionalLabels: {}
+
+terminationGracePeriodSeconds: 60
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 500Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+priorityClassName: ""
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Merged over the rendered Collector config, last. Use it for what the values
+# above do not model, such as a filter processor. Maps merge key by key;
+# lists, such as a pipeline's processors, are replaced whole.
+config: {}

@@ -1,0 +1,15 @@
+apiVersion: v2
+name: gateway
+description: >-
+  Diagnostic gateway on the qubership-otec OpenTelemetry Collector that forwards
+  or discards each trace protocol.
+type: application
+version: 0.1.0
+# No appVersion: no qubership-otec release ships the `nop` exporter and the
+# `memory_limiter` processor yet. The release that adds them sets appVersion
+# and pins the image.
+
+home: https://github.com/Netcracker/qubership-profiler-agent/
+maintainers:
+  - name: NetCracker
+    email: opensourcegroup@netcracker.com

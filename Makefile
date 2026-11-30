@@ -356,9 +356,10 @@ adversarial:
 kind-smoke:
 	deploy/kind/kind-smoke.sh
 
-# helm template (monitoring objects ON, so the CRD manifests render too)
-# validated by kubeconform: a local binary when present, docker otherwise;
-# CRD schemas come from the datree catalog.
+# helm template (monitoring objects ON, so the CRD manifests render too; the
+# gateway chart also with its defaults) validated by kubeconform: a local
+# binary when present, docker otherwise; CRD schemas come from the datree
+# catalog.
 .PHONY: helm-lint
 helm-lint:
 	@echo "==> helm lint deploy/charts/profiler-backend..."
@@ -370,6 +371,13 @@ helm-lint:
 		--set metrics.serviceMonitor.enabled=true \
 		--set metrics.prometheusRule.enabled=true \
 		--output-dir .helm-render
+	@echo "==> helm lint deploy/charts/gateway..."
+	helm lint deploy/charts/gateway --set image.tag=lint
+	helm template gateway deploy/charts/gateway --set image.tag=lint \
+		--output-dir .helm-render/gateway-default
+	helm template gateway deploy/charts/gateway --set image.tag=lint \
+		--set metrics.serviceMonitor.enabled=true \
+		--output-dir .helm-render/gateway-all
 	@if command -v kubeconform >/dev/null 2>&1; then \
 		kubeconform -strict -summary \
 			-schema-location default \

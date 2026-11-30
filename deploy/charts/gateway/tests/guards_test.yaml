@@ -1,0 +1,103 @@
+suite: render-time guards
+templates:
+  - templates/deployment.yaml
+  - templates/service.yaml
+release:
+  name: test
+set:
+  image.tag: ci
+tests:
+  - it: fails without an image tag or digest
+    template: templates/deployment.yaml
+    set:
+      image.tag: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "set image.tag .* or image.digest"
+
+  - it: renders the image by tag
+    template: templates/deployment.yaml
+    set:
+      image.tag: 1.5.0
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-open-telemetry-collector:1.5.0
+
+  - it: renders the image by digest
+    template: templates/deployment.yaml
+    set:
+      image.tag: 1.5.0
+      image.digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-open-telemetry-collector@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+  - it: fails on an unknown trace mode
+    template: templates/deployment.yaml
+    set:
+      traces.zipkin.mode: drop
+    asserts:
+      - failedTemplate:
+          errorPattern: 'traces.zipkin.mode is "drop"; use passthrough or discard'
+
+  - it: accepts both trace modes
+    template: templates/deployment.yaml
+    set:
+      traces.otlp.mode: passthrough
+      traces.zipkin.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails when every trace protocol is disabled
+    template: templates/deployment.yaml
+    set:
+      traces.otlp.enabled: false
+      traces.jaeger.enabled: false
+      traces.zipkin.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "every trace protocol is disabled"
+
+  - it: accepts a single enabled trace protocol
+    template: templates/deployment.yaml
+    set:
+      traces.otlp.enabled: false
+      traces.jaeger.enabled: false
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a Service name that contains esc-static-service
+    template: templates/service.yaml
+    set:
+      serviceName: my-esc-static-service
+    asserts:
+      - failedTemplate:
+          errorPattern: 'contains "esc-static-service"'
+
+  - it: accepts esc-collector-service as the Service name
+    template: templates/service.yaml
+    set:
+      serviceName: esc-collector-service
+    asserts:
+      - equal:
+          path: metadata.name
+          value: esc-collector-service
+
+  - it: fails without a memory limit
+    template: templates/deployment.yaml
+    set:
+      resources.limits.memory: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "set resources.limits.memory"
+
+  - it: accepts a memory limit
+    template: templates/deployment.yaml
+    set:
+      resources.limits.memory: 1Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 1Gi

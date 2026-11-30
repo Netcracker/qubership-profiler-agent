@@ -1000,8 +1000,10 @@ Each trace protocol has its own receiver and pipeline `traces/<name>`, so the sw
 
 - `nop` and `otlp_grpc/upstream` are declared only when a pipeline uses them, so an unused exporter never fails
   validation or dials an upstream.
-- The exporter type is `otlp_grpc`, with `otlp` as a deprecated alias since Collector v0.158 (unverified, confirm in
-  G0/G6; the P4 validation fails if the name is wrong).
+- The exporter type is `otlp_grpc`, with `otlp` as a deprecated alias since Collector v0.158; P4's `otelcol validate`
+  confirmed both names at v0.163.0. The distribution at `OTEC_REF` (`v1.4.0`) is on v0.147.0, which predates the new
+  name and lacks `nop` and `memory_limiter`, so `ci/otelcol-traces.yaml` follows the distribution's `main` (v0.163.0)
+  instead. P13 aligns `OTEC_REF` and that manifest with the image the chart pins.
 - `memory_limiter` uses `check_interval` 1s, `limit_percentage` 80, `spike_limit_percentage` 20. It works in percentages
   of the container limit, so `resources.limits.memory` must be set (§9.6).
 - `config:` is merged last with `mergeOverwrite` (maps merge key by key, lists replace whole) for anything the values do
@@ -1536,6 +1538,7 @@ that depend on unverified facts say so.
 | Memory per namespace, multiplied by the number of namespaces. | §9.7 request from measurement; fallback is the `internal/` packages under a plain `main.go`. |
 | Two-repository releases: an incident fix needs a tag here and an image release there. | §4.3 written as a checklist; P13 rehearses it. |
 | The gateway's dependencies drift above the distribution's. | `gateway-version-check` and the Renovate rule (§4.6). |
+| The distribution's `main` no longer requires `fsnotify` (checked after `v1.4.0`), so the next `OTEC_REF` bump makes `gateway-version-check` fail on an added module. | Before that bump, decide whether the check accepts `fsnotify` as a module the gateway adds, or the watcher polls the rules file instead (§6.5). |
 | The extensions ship in every `qubership-otec` image. | No socket or goroutine until `Start` (§4.5). |
 | Handshake replay corrupts framing instead of dropping a connection. | Byte-identical replay test (§14.4). |
 | A stuck upstream holds TCP slots because the Java agent never closes a socket after a failure. | `upstream_reply_timeout` and `idle_timeout` (§8.4) and their matrix rows. |
