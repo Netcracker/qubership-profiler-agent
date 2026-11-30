@@ -157,15 +157,18 @@ public class HttpServletLogUtils {
                     break;
                 }
             }
+            // The headers read before b3 and traceparent support keep their rank. The propagation
+            // headers added with it (b3 here, traceparent through TraceIds below) rank after
+            // x-client-transaction-id, so no request changes its end-to-end ID on upgrade.
             if (endToEndId == null && traceId != null) {
                 endToEndId = traceId;
+            }
+            if (endToEndId == null && clientTransactionId != null) {
+                endToEndId = clientTransactionId;
             }
             String b3 = req.getHeader("b3");
             if (endToEndId == null) {
                 endToEndId = TraceIds.b3TraceId(b3);
-            }
-            if (endToEndId == null && clientTransactionId != null) {
-                endToEndId = clientTransactionId;
             }
             if (endToEndId != null && endToEndId.length() > 0) {
                 callInfo.setEndToEndId(endToEndId);

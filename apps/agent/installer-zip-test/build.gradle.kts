@@ -34,6 +34,8 @@ dependencies {
     testImplementation("ch.qos.logback:logback-classic")
     // Runs under the agent, so the opentelemetry plugin instruments it as it would in an application
     testImplementation("io.opentelemetry:opentelemetry-sdk-trace")
+    // ServletTraceHeadersTest builds a request from the interface at run time
+    testRuntimeOnly("jakarta.servlet:jakarta.servlet-api")
     otelJavaagentElements(platform(projects.bomTesting))
     otelJavaagentElements("io.opentelemetry.javaagent:opentelemetry-javaagent")
 }
