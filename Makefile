@@ -496,3 +496,32 @@ help-profiler-backend:
 	@echo "Help for profiler-backend application:"
 	$(MAKE) -C $(APPS_DIR)/profiler-backend help
 
+
+# =============================================================================
+# GO MODULES
+# =============================================================================
+
+# Every Go module in the repository except apps/agent/diagtools, which Gradle
+# builds. CI and go-modules-check read this list; a new go.mod is added here.
+GO_MODULES := . libs/wire
+# Build tags of the root module's tests under libs/tests. Vetting with them
+# keeps those tests compiling.
+GO_VET_TAGS := smoke,smoke_realagent,smoke_realagent_v313,adversarial,integration
+
+.PHONY: go-modules test-go test-go-race vet-go go-modules-check
+go-modules:
+	@echo $(GO_MODULES)
+
+test-go:
+	@set -e; for m in $(GO_MODULES); do echo "==> go test $$m"; (cd $$m && go test ./...); done
+
+# -race needs cgo, so CI runs this target and a local build may not.
+test-go-race:
+	@set -e; for m in $(GO_MODULES); do echo "==> go test -race $$m"; (cd $$m && go test -race ./...); done
+
+vet-go:
+	go vet -tags $(GO_VET_TAGS) ./...
+	@set -e; for m in $(filter-out .,$(GO_MODULES)); do echo "==> go vet $$m"; (cd $$m && go vet ./...); done
+
+go-modules-check:
+	scripts/go-modules-check.sh $(GO_MODULES)

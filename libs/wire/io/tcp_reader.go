@@ -9,9 +9,9 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/Netcracker/qubership-profiler-backend/libs/common"
-	"github.com/Netcracker/qubership-profiler-backend/libs/log"
-	model "github.com/Netcracker/qubership-profiler-backend/libs/protocol"
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/common"
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
+	model "github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol"
 )
 
 type (
@@ -36,7 +36,6 @@ func (tr *TcpReader) Pos() uint64 {
 func (tr *TcpReader) Done() {
 	tr.eof = true
 }
-
 
 func (tr *TcpReader) SetDebug(debug bool) {
 	tr.debug = debug
