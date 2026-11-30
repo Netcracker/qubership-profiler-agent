@@ -72,7 +72,7 @@ func (d Dictionary) Get(i int) string {
 
 func (c Calls) Tags() []TagId {
 	list := make([]TagId, 0, len(c.RequiredIds))
-	for k, _ := range c.RequiredIds {
+	for k := range c.RequiredIds {
 		list = append(list, k)
 	}
 	sort.Ints(list)

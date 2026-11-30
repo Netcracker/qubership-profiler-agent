@@ -16,10 +16,6 @@ func TestDictionary(t *testing.T) {
 	})
 }
 
-func word(s string) DictWord {
-	return DictWord{0, len(s), s}
-}
-
 func dictionary(words ...string) Dictionary {
 	res := []DictWord{}
 	for i, w := range words {

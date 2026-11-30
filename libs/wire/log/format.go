@@ -53,10 +53,10 @@ func CaptureAsString(f func(), silent ...bool) string { // for unit testing
 	os.Stdout = orig
 	isTest = was
 
-	w.Close()
+	_ = w.Close()
 	out, _ := io.ReadAll(r)
 	if len(silent) == 0 || !silent[0] {
-		os.Stdout.Write(out)
+		_, _ = os.Stdout.Write(out)
 	}
 	return string(out)
 }

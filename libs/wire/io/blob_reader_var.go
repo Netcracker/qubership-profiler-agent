@@ -10,7 +10,7 @@ import (
 func (b *BlobReader) ReadVarInt(ctx context.Context) int {
 	read := func() int {
 		var x uint8
-		b.read(ctx, &x)
+		_ = b.read(ctx, &x)
 		b.Next()
 		return int(x)
 	}
@@ -53,7 +53,7 @@ func (b *BlobReader) ReadVarInt(ctx context.Context) int {
 func (b *BlobReader) ReadVarLong(ctx context.Context) int64 {
 	read := func() int64 {
 		var x byte
-		b.read(ctx, &x)
+		_ = b.read(ctx, &x)
 		b.Next()
 		return int64(x)
 	}

@@ -51,8 +51,6 @@ type (
 		listener  Listener
 		commands  uint64
 		dataBytes uint64
-
-		namespace, service, podName string
 	}
 )
 
@@ -120,25 +118,19 @@ func (sc *ConnectionHandler) HandleCommand(ctx context.Context) (err error) {
 	switch op {
 	case model.COMMAND_REPORT_COMMAND_RESULT:
 		err = sc.CommandReportResult(ctx)
-		break
 	case model.COMMAND_REQUEST_ACK_FLUSH:
 		err = sc.CommandAckFlush(ctx)
-		break
 	case model.COMMAND_CLOSE:
 		log.Debug(ctx, " * command close [%v] ", op)
 		err = errAgentClosed
-		break
 	case model.COMMAND_GET_PROTOCOL_VERSION_V2:
 		err = sc.CommandGetProtocolVersion(ctx)
-		break
 
 	case model.COMMAND_INIT_STREAM_V2:
 		err = sc.CommandInitStream(ctx)
-		break
 
 	case model.COMMAND_RCV_DATA:
 		err = sc.CommandRcvData(ctx)
-		break
 
 	default:
 		sc.socketReader.Done()
@@ -147,7 +139,6 @@ func (sc *ConnectionHandler) HandleCommand(ctx context.Context) (err error) {
 		// ack; the stream is unrecoverable once framing is lost (06 §2, §6).
 		_ = sc.writeAck(ctx, model.ACK_ERROR_MAGIC, true)
 		err = fmt.Errorf("unknown command %02X at pos: %d (%02X) ", op, pos, pos)
-		break
 	}
 
 	if err != nil && err != errAgentClosed {
@@ -422,7 +413,7 @@ func (sc *ConnectionHandler) flushPendingAcks() error {
 // Read wrapper around tcp connection (add metrics, etc.)
 func (sc *ConnectionHandler) Read(buf []byte) (n int, err error) {
 	startTime := time.Now()
-	err = sc.conn.SetReadDeadline(startTime.Add(sc.opts.Timeout.ReadTimeout))
+	_ = sc.conn.SetReadDeadline(startTime.Add(sc.opts.Timeout.ReadTimeout))
 	n, err = sc.conn.Read(buf)
 	if err != nil {
 		log.Debug(sc.ctx, "READ-ERR: %+v", err.Error())
@@ -436,7 +427,7 @@ func (sc *ConnectionHandler) Read(buf []byte) (n int, err error) {
 // Write wrapper around tcp connection (add metrics, etc.)
 func (sc *ConnectionHandler) Write(data []byte) (n int, err error) {
 	startTime := time.Now()
-	err = sc.conn.SetWriteDeadline(startTime.Add(sc.opts.Timeout.WriteTimeout))
+	_ = sc.conn.SetWriteDeadline(startTime.Add(sc.opts.Timeout.WriteTimeout))
 	n, err = sc.conn.Write(data)
 	if err != nil {
 		log.Debug(sc.ctx, "WRITE-ERR: %+v", err.Error())

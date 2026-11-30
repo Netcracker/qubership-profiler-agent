@@ -22,7 +22,6 @@ type (
 		podName       string
 		ctx           context.Context
 		cancel        context.CancelFunc
-		fileReader    *io.BlobReader
 		socketReader  *io.TcpReader
 		socketWriter  *io.TcpWriter
 		pendingAcks   int
@@ -379,7 +378,7 @@ func (ac *AgentConnection) Read(buf []byte) (n int, err error) {
 	if ac.probing {
 		deadline = startTime.Add(time.Millisecond) // short readability poll
 	}
-	err = ac.conn.SetReadDeadline(deadline)
+	_ = ac.conn.SetReadDeadline(deadline)
 	n, err = ac.conn.Read(buf)
 	if err != nil {
 		if ac.probing {
@@ -395,7 +394,7 @@ func (ac *AgentConnection) Read(buf []byte) (n int, err error) {
 
 func (ac *AgentConnection) Write(data []byte) (n int, err error) {
 	startTime := time.Now()
-	err = ac.conn.SetWriteDeadline(startTime.Add(ac.Opts.Timeout.WriteTimeout))
+	_ = ac.conn.SetWriteDeadline(startTime.Add(ac.Opts.Timeout.WriteTimeout))
 	n, err = ac.conn.Write(data)
 	if err != nil {
 		log.Debug(ac.ctx, "WRITE-ERR: %+v", err.Error())

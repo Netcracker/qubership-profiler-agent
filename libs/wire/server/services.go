@@ -43,7 +43,7 @@ func (ss *Service) Start(ctx context.Context) (err error) {
 	}
 	ss.tcp = l
 	ss.mu.Unlock()
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 
 	for {
 		c, e := l.Accept()

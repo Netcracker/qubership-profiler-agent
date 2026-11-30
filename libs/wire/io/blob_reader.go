@@ -99,6 +99,9 @@ func (b *BlobReader) ReadUuid(ctx context.Context) (common.Uuid, error) {
 
 func (b *BlobReader) ReadFixedString(ctx context.Context) (string, error) {
 	length, err := b.readLen(ctx)
+	if err != nil {
+		return "", err
+	}
 	// TODO safety check (warning and limit for length > 2mb ?)
 	//  * reason: must be err, because we have limiter (4kb for large objects) on the profiler agent side
 	data := make([]byte, length)
