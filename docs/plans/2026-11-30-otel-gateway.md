@@ -516,14 +516,10 @@ a path without a namespace (§6.4). File rules sit behind an atomic pointer; inl
 ### 6.4 Identity: where each listener gets its keys
 
 Each listener builds `Identity{Namespace, Service, Pod}` in one adapter. Each field is a value plus a presence flag; an
-absent field is not the empty string, because `path.Match("*", "")` is true. The README carries this table.
+absent field is not the empty string, because `path.Match("*", "")` is true.
 
-| Key | `profiler_tcp` | `profiler_dumps` |
-|---|---|---|
-| `namespace` | The handshake's namespace string: the agent's `CLOUD_NAMESPACE` JVM property or env var, then `NAMESPACE`, then the namespace file, else `unknown`. Always present. | URL segment 1 after the prefix, which diagtools builds from `CLOUD_NAMESPACE`, then `NAMESPACE`, then the service-account file, else `unknown`. Absent when the path does not have nine segments (§7.2). |
-| `service` | The handshake's service string: `MICROSERVICE_NAME`, then `SERVICE_NAME`, then a name derived from the server name, else `unknown`. It is not necessarily the Kubernetes Service name. Always present. | Absent. Rules with `service` are TCP-only. |
-| `pod` | The handshake's pod string cut at the first `_`. Always present. | URL segment 8 cut at the first `_`. Absent when the path does not have nine segments. |
-| `dump_type` | Absent. | From the last path segment (§7.2). Always present. |
+The identity table lives in
+[`apps/gateway/README.md`](../../apps/gateway/README.md#where-the-keys-come-from).
 
 The pod cut exists because both clients append `_<start timestamp>` when they know the pod name, and a Kubernetes pod
 name cannot contain `_`. diagtools falls back to the host name without a suffix; the cut leaves that unchanged. The
@@ -634,19 +630,8 @@ and the pump switches to draining: it keeps reading the client to EOF and discar
 - `finish()` marks the watchdog finished under the mutex and stops both timers. A timer that fires after that takes the
   mutex, sees the finished state, and does nothing.
 
-| Leg | Phase | Budget key | Default | Runs while | Progress | On expiry |
-|---|---|---|---|---|---|---|
-| client | request headers | `read_header_timeout` (`http.Server`, before the exchange) | 10s | headers arrive | none (absolute) | `http.Server` closes the connection |
-| client | keep-alive idle between requests | `idle_timeout` (`http.Server.IdleTimeout`) | 60s | no request in progress | none | `http.Server` closes the connection |
-| client | rejected request (400, 404, 405, 503) | `read_header_timeout` read deadline, then `Connection: close` | 10s | net/http discards the unread body | none (absolute) | connection closed |
-| none | `slot_wait` | `slot_wait_timeout` | 30s | waiting for a slot | none (absolute) | over-concurrency answer (§7.1 step 11) |
-| upstream | `dial` (DNS, TCP, TLS) | `connect_timeout` | 5s | the transport dials | none (absolute) | upstream fault |
-| client | `request_body` | `idle_timeout` | 60s | the pump reads the client | a client read | client fault |
-| upstream | `request_body` | `idle_timeout` | 60s | the pump waits for the transport to read the pipe | a pipe read | upstream fault |
-| upstream | `response_headers` | `response_header_timeout` | 10m | from the transport's read of the body's EOF to the response headers | none (absolute) | upstream fault |
-| upstream | `response_body` | `idle_timeout` | 60s | the gateway reads up to 64 KiB of the response body (D14) | an upstream read | upstream fault, status kept |
-| client | `drain` | `idle_timeout` | 60s | the pump discards the rest of the body | a client read | client fault |
-| client | `respond` | `idle_timeout` | 60s | the answer is written | a client write | client fault |
+The phase and budget table lives in
+[`apps/gateway/README.md`](../../apps/gateway/README.md#profiler_dumps-request-flow).
 
 Expiry on the upstream leg cancels the upstream request context, which aborts the dial, the TLS handshake, the body
 write, the header wait, and the response body read inside the transport. It closes the pipe reader, records an upstream
@@ -733,15 +718,8 @@ turns the outcome into `client_aborted` before anything is recorded.
 `decide` evaluates the rows in order; the first match wins. The 503 for an `hprof` upload that found no slot is sent
 through the reject path before any body byte is read, so row 1 does not apply to it.
 
-| # | Condition | Answer | Outcome | `upstream_errors_total` | Log |
-|---|---|---|---|---|---|
-| 1 | Body incomplete, or a client fault | abort, no status | `client_aborted` | +1 only if the record also has an upstream fault | info |
-| 2 | Local drop reason `rule` or `no_upstream` | 204 | `discarded` | no | debug |
-| 3 | Local drop reason `concurrency` | 503 for `hprof`, else 204 | `over_concurrency` | no | warn, names `max_concurrent_uploads` and `slot_wait_timeout` |
-| 4 | Over cap (declared or streamed) | 204 | `over_cap` | +1 if the record also has an upstream fault (B-F88) | warn, names the setting and the dump type (V-F35) |
-| 5 | Upstream fault before any status, or a final 1xx status | 502 | `upstream_error` | +1 | warn, names the phase |
-| 6 | Early 2xx (D3) | 502 | `upstream_error` | +1 | warn |
-| 7 | Upstream status S | S, with the captured response body | `forwarded` if diagtools accepts S for the method, else `upstream_rejected` | +1 if the response body stalled or failed | debug for `forwarded`, warn otherwise |
+The outcome table lives in
+[`apps/gateway/README.md`](../../apps/gateway/README.md#profiler_dumps-upload-outcomes).
 
 Row 7 copies the response headers minus hop-by-hop headers. When the captured body is shorter than the upstream's
 (stalled, failed, or over 64 KiB), the answer drops `Content-Length` and carries the captured bytes; the status stands.
@@ -799,12 +777,8 @@ The static route has its own watchdog, with the same per-leg rule:
 
 `nginx` serves these paths from local files, so a 60 s wait for headers is generous. Its outcomes:
 
-| Condition | Answer | `upstream_errors_total{surface="dumps"}` | Log |
-|---|---|---|---|
-| Upstream status S | S, body streamed | no | debug |
-| Upstream fault before the headers | 502 | +1 | warn |
-| Upstream fault after the headers were sent | abort: `ReverseProxy` panics with `http.ErrAbortHandler`, so the client sees a cut response, never a complete one | +1 | warn |
-| Client fault | abort | no | debug |
+The static outcome table lives in
+[`apps/gateway/README.md`](../../apps/gateway/README.md#profiler_dumps-static-download-outcomes).
 
 The route has no metric of its own. A 1xx from the upstream reaches the client through `ReverseProxy`, which is harmless
 for a download.
@@ -922,22 +896,10 @@ no byte for at least 30 s (the agent's read timeout), the reason is `agent_silen
 a failure, and the collector's read deadline ended the session. It adds no upstream error and logs at debug. Otherwise
 the reason is `upstream_closed` or `upstream_error`, which add one.
 
-The close runs once, through the close claim. The README carries this table.
+The close runs once, through the close claim.
 
-| Reason | When | Agent leg | Upstream leg | `upstream_errors_total{surface="tcp"}` | Log |
-|---|---|---|---|---|---|
-| `refused` | over `max_connections` | reset | none | no | debug |
-| `bad_handshake` | bad or missing handshake | reset | none | no | debug for zero bytes, else info, rate-limited |
-| `expired` | a budget expired (§8.4) | reset | close | §8.4 attribution | warn when it adds an upstream error, else info |
-| `dial_failed` | dial error | reset | none | +1 | warn |
-| `upstream_closed` | upstream EOF in `upstream_reply` or `relay`, agent not silent | reset | close | +1 | warn |
-| `upstream_error` | upstream read or write error | reset | close | +1 | warn |
-| `agent_silent` | upstream ended `relay` after 30 s of agent silence | reset | close | no | debug |
-| `agent_error` | agent read or write error | reset | close | no | debug |
-| `agent_closed` | agent EOF, then the upstream ended cleanly within `half_close_timeout` | FIN | close | no | debug |
-| `reload` | a rules change altered the mode | reset | close, if any | no | info |
-| `shutdown` | extension shutdown | reset | close, if any | no | debug |
-| `discard_ended` | a discard session ended on its own: read timeout, protocol error, `COMMAND_CLOSE`, agent EOF | FIN | none | no | debug |
+The session-end table lives in
+[`apps/gateway/README.md`](../../apps/gateway/README.md#profiler_tcp-session-ends).
 
 Every row adds `profiler_gateway_connections_closed_total{reason, state}`, with the state the session was in.
 
@@ -957,11 +919,8 @@ Every row adds `profiler_gateway_connections_closed_total{reason, state}`, with 
 
 ### 8.7 Mode table for operators
 
-| Mode | Backend load | Agent log | Dumper status | UI commands | Reversible |
-|---|---|---|---|---|---|
-| `passthrough` | full | quiet | alive | work | n/a |
-| `discard` | none | quiet | alive | lost | yes, on reconnect after a rules change |
-| refused or reset by the gateway | none | one warning until the next connect | dead, retries after 10 s | lost | yes, after the restart interval |
+The mode table lives in
+[`apps/gateway/README.md`](../../apps/gateway/README.md#profiler_tcp-modes).
 
 ### 8.8 Reload
 
@@ -1107,52 +1066,20 @@ A rename in either chart fails its own suite, and the comment sends the author t
 
 ## 10. Configuration reference
 
-The README mirrors these tables until each slice replaces them here with a link (§13). Durations use the Collector's
+The settings tables live in the gateway README (§13). Durations use the Collector's
 `time.Duration` decoding. Sizes use `internal/units` (§10.3).
 
 ### 10.1 `profiler_dumps`
 
-| Key | Default | Unit | Phase or peer timeout | Validation |
-|---|---|---|---|---|
-| `endpoint` | `0.0.0.0:8080` | host:port | | non-empty |
-| `upstream` | none | URL | | `http` or `https` with a host; no userinfo, query, or fragment (TH74, TH86); required when `mode` is `passthrough` |
-| `mode` | `passthrough` | | | `passthrough` or `discard` |
-| `path_prefix` | `/diagnostic` | path | | starts with `/`, canonical by the §7.1 rule, no trailing slash (TH81) |
-| `allowed_methods` | `[PUT, POST, DELETE]` | | | non-empty subset of `PUT`, `POST`, `DELETE` |
-| `static_path_prefixes` | `[/api/v1/]` | paths | | each starts and ends with `/`, canonical, does not overlap `path_prefix`; an empty list disables the route |
-| `connect_timeout` | `5s` | duration | `dial`: DNS, TCP, and TLS (D20) | > 0 |
-| `read_header_timeout` | `10s` | duration | request headers; rejected requests | > 0 |
-| `idle_timeout` | `60s` | duration | `request_body`, `response_body`, `drain`, `respond`, static headers, keep-alive idle; nginx `client_body_timeout` and `proxy_send_timeout` defaults (60 s) | > 0 |
-| `response_header_timeout` | `10m` | duration | `response_headers`; must exceed `DIAGNOSTIC_UPLOAD_TIMEOUT` (5 min by default) and the store's time after the last byte | > 0 |
-| `slot_wait_timeout` | `30s` | duration | `slot_wait` (D9) | ≥ 0; 0 means no wait |
-| `drain_timeout` | `30s` | duration | shutdown; the chart requires grace ≥ this + 15 s | > 0 |
-| `max_body_size` | `10GiB` | bytes | the dumps collector's `client_max_body_size 10G` (D8) | > 0 |
-| `max_body_size_per_type` | `{}` | bytes per type | replaces `max_body_size` for its type and may exceed it | keys `hprof`, `td`, `gc`, `other`; values > 0 |
-| `max_concurrent_uploads` | `16` | count | | > 0 |
-| `rules` | `[]` | | | `Load`, then `For(dumps)` keeps every rule |
-| `rules_file` | none | path | | absolute |
+The settings table lives in
+[`apps/gateway/README.md`](../../apps/gateway/README.md#profiler_dumps-settings).
 
 Validation joins every error into one message.
 
 ### 10.2 `profiler_tcp`
 
-| Key | Default | Unit | State or peer timeout | Validation |
-|---|---|---|---|---|
-| `endpoint` | `0.0.0.0:1715` | host:port | | non-empty |
-| `upstream` | none | host:port | | valid `host:port`; required when `mode` is `passthrough` |
-| `mode` | `passthrough` | | | `passthrough` or `discard` |
-| `connect_timeout` | `5s` | duration | `dial` (D20) | > 0 |
-| `handshake_timeout` | `10s` | duration | `handshake` | > 0 |
-| `upstream_reply_timeout` | `30s` | duration | `upstream_reply`; the agent's 30 s read timeout | > 0 |
-| `idle_timeout` | `60s` | duration | `relay` without a pending upstream write; above the collector's 40 s read deadline | > 0 |
-| `upstream_write_timeout` | `10m` | duration | `relay` with a pending upstream write; nginx's default `proxy_timeout` | > 0 |
-| `half_close_timeout` | `30s` | duration | `half_close`; the agent's 30 s read timeout | > 0 |
-| `max_connections` | `256` | count | | > 0 |
-| `copy_buffer_size` | `32KiB` | bytes | | ≥ 1KiB |
-| `discard.rotation_period` | `0` | duration | sent to the agent in the `INIT_STREAM_V2` reply | ≥ 0, whole milliseconds (TH91) |
-| `discard.required_rotation_size` | `server.DefaultRequiredRotationSize` (4 MiB) | bytes | sent in the `INIT_STREAM_V2` reply | > 0 |
-| `rules` | `[]` | | | `Load`, then `For(tcp)` keeps every rule |
-| `rules_file` | none | path | | absolute |
+The settings table lives in
+[`apps/gateway/README.md`](../../apps/gateway/README.md#profiler_tcp-settings).
 
 ### 10.3 Sizes and shared validation rules
 
@@ -1192,20 +1119,10 @@ Every other extension key, such as `slot_wait_timeout` or the TCP budgets, is se
 
 Instruments come from the `MeterProvider` the Collector passes in `extension.Settings`, with the extension's import path
 as the scope name. Counters carry `_total` in their names and set no unit. Attribute sets that a hot path uses are built
-once (V-F39). The README mirrors this table, and a test checks both against the code (§14.4).
+once (V-F39). The table lives in the README, and a test checks it against the code (§14.4).
 
-| Name | Instrument | Help text | Labels and values |
-|---|---|---|---|
-| `profiler_gateway_bytes_forwarded_total` | counter | Bytes handed to the upstream: request bodies on dumps, agent-to-collector bytes on tcp. | `surface` = `dumps`, `tcp` |
-| `profiler_gateway_bytes_discarded_total` | counter | Bytes received and not handed to the upstream: discarded by mode or rule, over the size cap, over the concurrency cap, or drained after an upstream fault or an early answer. | `surface` = `dumps`, `tcp` |
-| `profiler_gateway_upstream_errors_total` | counter | Upstream failures: dial, TLS, timeouts, transport errors, an early 2xx on dumps, and an upstream that ends an agent session on tcp. | `surface` = `dumps`, `tcp` |
-| `profiler_gateway_rules_reload_total` | counter | Rules file loads, by result. | `surface` = `dumps`, `tcp`; `result` = `success`, `failure` |
-| `profiler_gateway_passthrough_without_upstream_total` | counter | Requests or sessions a passthrough rule selected and the gateway discarded because the surface has no upstream. | `surface` = `dumps`, `tcp` |
-| `profiler_gateway_uploads_in_flight` | up-down counter | Uploads that hold one of the `max_concurrent_uploads` slots now. | none |
-| `profiler_gateway_upload_bytes_total` | counter | Bytes of dump uploads received from clients, by dump type and outcome. | `dump_type` = `hprof`, `td`, `gc`, `other`; `outcome` = `forwarded`, `upstream_rejected`, `upstream_error`, `discarded`, `over_cap`, `over_concurrency`, `client_aborted` |
-| `profiler_gateway_connections_active` | up-down counter | Agent sessions open now, by mode. | `mode` = `passthrough`, `discard` |
-| `profiler_gateway_connections_total` | counter | Agent sessions started, by mode. A discard session starts after a valid handshake, a passthrough session after a successful dial. | `mode` = `passthrough`, `discard` |
-| `profiler_gateway_connections_closed_total` | counter | Agent connections ended, by reason and by the state they ended in. | `reason` = `refused`, `bad_handshake`, `expired`, `dial_failed`, `upstream_closed`, `upstream_error`, `agent_silent`, `agent_error`, `agent_closed`, `reload`, `shutdown`, `discard_ended`; `state` = `admission`, `handshake`, `dial`, `upstream_reply`, `relay`, `half_close`, `discard` |
+The metrics table lives in
+[`apps/gateway/README.md`](../../apps/gateway/README.md#metrics).
 
 Notes for operators:
 
