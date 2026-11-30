@@ -53,6 +53,8 @@ val otelJavaagentTag = "otel-javaagent"
 
 fun Test.attachProfiler(dumpDirName: String) {
     dependsOn(extractInstaller)
+    // The tests run the agent from here, so a change to the agent has to run them again
+    inputs.dir(profilerHome).withPropertyName("profilerHome")
     systemProperty("com.netcracker.profiler.agent.LocalBuffer.SIZE", "16")
     // Execute tests with profiler
     val dumpHome = layout.buildDirectory.dir(dumpDirName)
@@ -82,7 +84,12 @@ val otelJavaagentTest by tasks.registering(Test::class) {
     // loads the context classes the opentelemetry plugin instruments.
     attachProfiler("dump-otel-javaagent")
     useJUnitPlatform {
-        includeTags(otelJavaagentTag)
+        // build-logic has already added the caller's includeTestTags filter. Adding this tag beside
+        // it would run the caller's tests with both agents too, so the two are intersected.
+        val callerTags = includeTags.toList()
+        includeTags = setOf(
+            if (callerTags.isEmpty()) otelJavaagentTag else "(${callerTags.joinToString(" | ")}) & $otelJavaagentTag"
+        )
     }
     val javaagent = otelJavaagent.get()
     inputs.files(javaagent).withPropertyName("otelJavaagent").withNormalizer(ClasspathNormalizer::class)
