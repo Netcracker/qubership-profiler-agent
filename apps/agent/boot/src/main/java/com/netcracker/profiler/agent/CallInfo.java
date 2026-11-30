@@ -243,10 +243,18 @@ public class CallInfo {
     private final static Pattern INVALID_ICOMS_CHARS = Pattern.compile("[()\\[\\]{}$<>:]+");
 
     public void setEndToEndId(String endToEndId) {
+        Profiler.event(storeEndToEndId(endToEndId), "end.to.end.id");
+    }
+
+    /**
+     * Stores the end-to-end ID without writing its event, for a caller that writes the event
+     * itself, and returns the value as stored.
+     */
+    String storeEndToEndId(String endToEndId) {
         endToEndId = SPACE.matcher(endToEndId).replaceAll("");
         endToEndId = INVALID_ICOMS_CHARS.matcher(endToEndId).replaceAll("");
-        Profiler.event(endToEndId, "end.to.end.id");
         this.endToEndId = endToEndId;
+        return endToEndId;
     }
 
     public String getEndToEndId() {

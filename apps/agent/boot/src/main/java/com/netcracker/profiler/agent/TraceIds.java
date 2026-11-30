@@ -17,6 +17,7 @@ public final class TraceIds {
     public static final String TRACE_ID = "trace.id";
     public static final String SPAN_ID = "span.id";
     public static final String PARENT_SPAN_ID = "parent.span.id";
+    private static final String END_TO_END_ID = "end.to.end.id";
 
     private static final int TRACEPARENT_LENGTH = 55;
     private static final int TRACE_ID_START = 3;
@@ -106,13 +107,15 @@ public final class TraceIds {
      * Records the span that was current when the call started, unless the call has recorded it
      * already.
      *
-     * <p>Nothing announces the start of a call, so the span is recorded on the first of: another
-     * identifier is recorded, the current span changes, the call finishes. The remembered span
-     * changes only through {@link #replaceCurrentSpan}, which calls this method first, so the span
-     * is still the one the call started under.</p>
+     * <p>{@code TraceIds} gets no notice when a call starts, so the span is recorded on the first of
+     * these: another identifier is recorded, the current span changes, or the call reaches
+     * {@code LocalState.callFinished}. The remembered span changes only through
+     * {@link #replaceCurrentSpan}, which calls this method first, so the span is still the one the
+     * call started under.</p>
      *
-     * <p>Waiting also keeps a call that is too short to be logged from being logged only because
-     * a span was current.</p>
+     * <p>A call shorter than {@code minimal_logged_duration} that writes no event is dropped without
+     * reaching {@code callFinished}, so it records no span. Recording the span at the start would
+     * write an event, which flushes the call and keeps it in the dump.</p>
      */
     static void recordSpanAtCallStart(LocalState state) {
         CallInfo callInfo = state.callInfo;
@@ -159,9 +162,9 @@ public final class TraceIds {
      * @param traceparent the header value, or null when the request carries none
      */
     public static void recordTraceparent(String traceparent) {
-        String traceId = traceparentTraceId(traceparent);
-        if (traceId != null) {
-            recordRemoteParent(traceId, traceparent.trim().substring(PARENT_ID_START, PARENT_ID_END));
+        String[] ids = traceparentIds(traceparent);
+        if (ids != null) {
+            recordRemoteParent(ids[0], ids[1]);
         }
     }
 
@@ -193,9 +196,9 @@ public final class TraceIds {
      * @param b3 the header value, or null when the request carries none
      */
     public static void recordB3(String b3) {
-        String traceId = b3TraceId(b3);
-        if (traceId != null) {
-            recordRemoteParent(traceId, b3SpanId(b3));
+        String[] ids = b3Ids(b3);
+        if (ids != null) {
+            recordRemoteParent(ids[0], ids[1]);
         }
     }
 
@@ -204,21 +207,21 @@ public final class TraceIds {
      * or carries only a sampling decision.
      */
     public static String b3TraceId(String b3) {
-        String value = validB3(b3);
-        return value == null ? null : value.substring(0, value.indexOf('-'));
+        String[] ids = b3Ids(b3);
+        return ids == null ? null : ids[0];
     }
 
     /**
-     * Returns the span ID of a B3 single header, or null when the header is missing, is malformed,
-     * or carries only a sampling decision.
+     * Returns the trace ID and the span ID of a B3 single header, in that order, or null when the
+     * header is missing, is malformed, or carries only a sampling decision.
      */
-    static String b3SpanId(String b3) {
+    static String[] b3Ids(String b3) {
         String value = validB3(b3);
         if (value == null) {
             return null;
         }
-        int start = value.indexOf('-') + 1;
-        return value.substring(start, start + B3_SPAN_ID_LENGTH);
+        int spanStart = value.indexOf('-') + 1;
+        return new String[]{value.substring(0, spanStart - 1), value.substring(spanStart, spanStart + B3_SPAN_ID_LENGTH)};
     }
 
     /**
@@ -270,21 +273,15 @@ public final class TraceIds {
     }
 
     /**
-     * Returns the {@code trace-id} field of a {@code traceparent} header, or null when the header is
-     * missing or is not valid under W3C Trace Context.
+     * Returns the {@code trace-id} and {@code parent-id} fields of a {@code traceparent} header, in
+     * that order, or null when the header is missing or is not valid under W3C Trace Context.
      */
-    static String traceparentTraceId(String traceparent) {
+    static String[] traceparentIds(String traceparent) {
         String value = validTraceparent(traceparent);
-        return value == null ? null : value.substring(TRACE_ID_START, TRACE_ID_END);
-    }
-
-    /**
-     * Returns the {@code parent-id} field of a {@code traceparent} header, or null when the header is
-     * missing or is not valid under W3C Trace Context.
-     */
-    static String traceparentParentId(String traceparent) {
-        String value = validTraceparent(traceparent);
-        return value == null ? null : value.substring(PARENT_ID_START, PARENT_ID_END);
+        if (value == null) {
+            return null;
+        }
+        return new String[]{value.substring(TRACE_ID_START, TRACE_ID_END), value.substring(PARENT_ID_START, PARENT_ID_END)};
     }
 
     /**
@@ -352,7 +349,8 @@ public final class TraceIds {
         }
         CallInfo callInfo = state.callInfo;
         if (callInfo.getEndToEndId() == null) {
-            callInfo.setEndToEndId(traceId);
+            // Not setEndToEndId: its event would be lost when the call is finishing, see event()
+            event(state, callInfo.storeEndToEndId(traceId), END_TO_END_ID);
         }
         callInfo.setTraceId(traceId);
         if (callInfo.traceIdChanged()) {

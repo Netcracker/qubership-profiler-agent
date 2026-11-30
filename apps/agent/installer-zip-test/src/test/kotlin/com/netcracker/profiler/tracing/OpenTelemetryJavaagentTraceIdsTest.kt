@@ -2,6 +2,7 @@ package com.netcracker.profiler.tracing
 
 import com.netcracker.profiler.agent.CallInfo
 import com.netcracker.profiler.agent.Profiler
+import com.netcracker.profiler.agent.TraceIds
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
@@ -9,7 +10,6 @@ import io.opentelemetry.api.trace.TraceFlags
 import io.opentelemetry.api.trace.TraceState
 import io.opentelemetry.context.Context
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
@@ -78,7 +78,7 @@ class OpenTelemetryJavaagentTraceIdsTest {
         val span = tracer.spanBuilder("handed over").startSpan()
         try {
             profiled {
-                assertNotEquals(span.spanContext.spanId, callInfo().spanId, "spanId before the span is current")
+                assertNull(callInfo().spanId, "spanId before the span is current")
                 span.makeCurrent().use {
                     assertEquals(span.spanContext.traceId, callInfo().traceId, "traceId")
                     assertEquals(span.spanContext.spanId, callInfo().spanId, "spanId")
@@ -118,10 +118,35 @@ class OpenTelemetryJavaagentTraceIdsTest {
             TraceState.getDefault()
         )
         var call: CallInfo? = null
-        Context.root().with(Span.wrap(remote)).wrap(Runnable { call = finishedCall() }).run()
+        val events = CallEvents.capture {
+            Context.root().with(Span.wrap(remote)).wrap(Runnable { call = finishedCall() }).run()
+        }
         assertEquals(remote.traceId, call?.traceId, "traceId")
         assertEquals(remote.spanId, call?.parentSpanId, "parentSpanId")
         assertNull(call?.spanId, "spanId")
+        assertEquals(listOf(remote.traceId), events.values(TraceIds.TRACE_ID), "trace.id events")
+        assertEquals(listOf(remote.spanId), events.values(TraceIds.PARENT_SPAN_ID), "parent.span.id events")
+        assertEquals(listOf(remote.traceId), events.values("end.to.end.id"), "end.to.end.id events")
+    }
+
+    @Test
+    fun `a span created in the call under a local span records no parent`() {
+        val outer = tracer.spanBuilder("outer").startSpan()
+        try {
+            outer.makeCurrent().use {
+                profiled {
+                    val child = tracer.spanBuilder("child").startSpan()
+                    try {
+                        assertEquals(child.spanContext.spanId, callInfo().spanId, "spanId")
+                        assertNull(callInfo().parentSpanId, "parentSpanId of a span whose parent runs in this process")
+                    } finally {
+                        child.end()
+                    }
+                }
+            }
+        } finally {
+            outer.end()
+        }
     }
 
     @Test
