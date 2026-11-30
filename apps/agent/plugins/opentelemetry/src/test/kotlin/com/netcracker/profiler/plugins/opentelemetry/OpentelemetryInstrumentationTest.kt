@@ -16,11 +16,11 @@ class OpentelemetryInstrumentationTest : PluginInstrumentationTest() {
     /**
      * The generic checks pass when a class has any selected method, so a release whose scope the
      * rules miss would still pass them: the storage's `attach` is selected in every release. This
-     * test names the form of the scope each release has.
+     * test names the form of the scope, and of the SDK span, each release has.
      */
     @ParameterizedTest
     @MethodSource("com.netcracker.profiler.testkit.instrumentation.PluginInstrumentation#librariesUnderTest")
-    fun `the context storage is instrumented in the form the release has`(library: LibraryUnderTest) {
+    fun `each class is instrumented in the form the release has`(library: LibraryUnderTest) {
         val selected = PluginInstrumentation.selectedMethods(library)
         val (artifact, version) = library.name.split(' ')
         val (major, minor) = version.split('.').map { it.toInt() }
@@ -31,6 +31,9 @@ class OpentelemetryInstrumentationTest : PluginInstrumentationTest() {
         assertTrue(selected.any { scopeClose in it }, "$scopeClose is selected in $library: $selected")
         if (artifact == "opentelemetry-sdk-trace") {
             assertTrue(selected.any { "SdkSpanBuilder.setParent(" in it }, "SdkSpanBuilder.setParent is selected in $library: $selected")
+            // The span class was renamed in 1.13.0
+            val span = if (major == 1 && minor < 13) "sdk/trace/RecordEventsReadableSpan.<init>(" else "sdk/trace/SdkSpan.<init>("
+            assertTrue(selected.any { span in it }, "$span is selected in $library: $selected")
         }
     }
 }

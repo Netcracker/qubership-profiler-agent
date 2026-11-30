@@ -68,6 +68,8 @@ class TraceIdsTest {
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-d",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0-05e3ac9a4f6e3b90",
+            // Deferred sampling with a parent, as Brave writes it
+            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-05e3ac9a4f6e3b90",
             " 4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1 ",
         ]
     )
@@ -105,7 +107,8 @@ class TraceIdsTest {
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1-05E3AC9A4F6E3B90",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1-0000000000000000",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1-05e3ac9a4f6e3b90-1",
-            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-05e3ac9a4f6e3b90",
+            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-05e3ac9a4f6e3b90-1",
+            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0000000000000000",
         ]
     )
     fun `a malformed b3 header yields no IDs`(header: String) {

@@ -82,7 +82,8 @@ public final class TraceIds {
     }
 
     /**
-     * Records the span of the caller that propagated its context to this process.
+     * Records a span whose OpenTelemetry span context is remote, usually the span of the caller that
+     * propagated its context to this process. It becomes {@code parent.span.id}.
      *
      * <p>When this is the first identifier the call records, the span the call started under is
      * recorded first, see {@link #recordSpanAtCallStart}. The call can therefore get identifiers even
@@ -111,13 +112,19 @@ public final class TraceIds {
      * <p>Attaching the span that is current already changes nothing, so it records nothing either:
      * the call keeps a span created in it after that span became current.</p>
      *
+     * <p>A span of the agent's storage is remembered but not recorded while the application's
+     * storage holds a span: the two can belong to different traces, and the call records the IDs of
+     * one trace only. The application's span wins because it is the one the application code
+     * sees.</p>
+     *
      * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}. The two are tracked
      *     apart, because the Java agent keeps its own storage beside the application's when its API
      *     bridge is disabled.
      * @param traceId the trace the span belongs to, or null when no span is current anymore
      * @param spanId the span, or null when no span is current anymore
-     * @param remote true when the span arrived from another process, so it is the parent of the
-     *     work on this thread, not a span that runs here
+     * @param remote the {@code isRemote} flag of the OpenTelemetry span context, which a context
+     *     extracted from propagation headers carries. Such a span is recorded as
+     *     {@code parent.span.id}, the parent of the work on this thread.
      */
     public static void recordCurrentSpan(int storage, String traceId, String spanId, boolean remote) {
         CurrentSpans spans = currentSpans(traceId != null);
@@ -130,7 +137,7 @@ public final class TraceIds {
             recordSpanAtCallStart(state);
         }
         spans.set(storage, traceId, spanId, remote);
-        if (state != null) {
+        if (state != null && spans.recorded() == storage) {
             recordCurrentSpan(state, spans, storage);
         }
     }
@@ -141,14 +148,18 @@ public final class TraceIds {
      * <p>The call in progress records nothing here. Its {@code span.id} stays the last span it
      * recorded, which is the last span made current in it or a span created in it after that.</p>
      *
+     * <p>A scope whose context had the same span, such as one that added only baggage, restores
+     * the span already remembered. That changes nothing and records nothing, so a short call that
+     * writes no event is still dropped.</p>
+     *
      * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}
      * @param traceId the trace the span belongs to, or null when no span is current anymore
      * @param spanId the span, or null when no span is current anymore
-     * @param remote true when the span arrived from another process
+     * @param remote the {@code isRemote} flag of the OpenTelemetry span context
      */
     public static void restoreCurrentSpan(int storage, String traceId, String spanId, boolean remote) {
         CurrentSpans spans = currentSpans(traceId != null);
-        if (spans == null) {
+        if (spans == null || spans.holds(storage, traceId, spanId, remote)) {
             return;
         }
         LocalState state = callState();
@@ -203,8 +214,8 @@ public final class TraceIds {
     }
 
     /**
-     * Records the spans that were current when the call started, unless the call has recorded them
-     * already.
+     * Records the span that was current when the call started, unless the call has tried already.
+     * Of the two storages, the one {@link CurrentSpans#recorded} picks supplies it.
      *
      * <p>{@code TraceIds} gets no notice when a call starts, so the spans are recorded on the first
      * of these: another identifier is recorded, a current span changes, or the call reaches
@@ -223,8 +234,7 @@ public final class TraceIds {
         callInfo.spanAtCallStartRecorded = true;
         CurrentSpans spans = currentSpans(false);
         if (spans != null) {
-            recordCurrentSpan(state, spans, APPLICATION_STORAGE);
-            recordCurrentSpan(state, spans, AGENT_STORAGE);
+            recordCurrentSpan(state, spans, spans.recorded());
         }
     }
 
@@ -336,6 +346,10 @@ public final class TraceIds {
      * <p>The trace ID is 16 or 32 lowercase hex characters and each span ID is 16. The sampling
      * state is {@code 0}, {@code 1}, or {@code d}. A header that is only a sampling state is valid
      * B3, but it carries no IDs, so it yields null as well.</p>
+     *
+     * <p>{@code traceid-spanid-parentspanid} is accepted too. The specification leaves the sampling
+     * state out only at the end, but Brave writes this form when sampling is deferred, and reads
+     * it.</p>
      */
     private static String b3WithIds(String b3) {
         if (b3 == null) {
@@ -350,6 +364,11 @@ public final class TraceIds {
             return null;
         }
         if (spanEnd == length) {
+            return value;
+        }
+        if (length == spanEnd + 1 + B3_SPAN_ID_LENGTH && value.charAt(spanEnd) == '-'
+                && isB3SpanId(value, spanEnd + 1, length)) {
+            // traceid-spanid-parentspanid: Brave writes a deferred sampling decision this way
             return value;
         }
         // "-" and the sampling state
@@ -487,6 +506,14 @@ public final class TraceIds {
 
         CurrentSpans(int generation) {
             this.generation = generation;
+        }
+
+        /**
+         * The storage whose span a call records: the application's while it holds a span, and the
+         * agent's otherwise.
+         */
+        int recorded() {
+            return traceIds[APPLICATION_STORAGE] != null ? APPLICATION_STORAGE : AGENT_STORAGE;
         }
 
         boolean holds(int storage, String traceId, String spanId, boolean remote) {

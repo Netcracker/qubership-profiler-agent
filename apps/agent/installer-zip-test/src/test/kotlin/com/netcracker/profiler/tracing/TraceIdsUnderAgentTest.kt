@@ -11,6 +11,7 @@ import io.opentelemetry.api.trace.SpanContext
 import io.opentelemetry.api.trace.TraceFlags
 import io.opentelemetry.api.trace.TraceState
 import io.opentelemetry.context.Context
+import io.opentelemetry.context.ContextKey
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -332,6 +333,44 @@ class TraceIdsUnderAgentTest {
     }
 
     @Test
+    fun `a call under spans of both storages records the application's trace only`() {
+        // The agent's storage holds a remote context of another trace, as it can with its API
+        // bridge disabled. It is reported here the way its hook reports it.
+        val span = tracer.spanBuilder("application").startSpan()
+        try {
+            span.makeCurrent().use {
+                TraceIds.recordCurrentSpan(TraceIds.AGENT_STORAGE, "11111111111111111111111111111111", "2222222222222222", true)
+                val events = CallEvents.capture { finishedCall() }
+                assertEquals(listOf(span.spanContext.traceId), events.values("trace.id"), "trace.id events")
+                assertEquals(listOf(span.spanContext.spanId), events.values("span.id"), "span.id events")
+                assertEquals(emptyList<Any?>(), events.values("parent.span.id"), "parent.span.id events")
+                TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false)
+            }
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
+    fun `a context of the agent's storage made current in the call is not recorded beside the application's span`() {
+        val span = tracer.spanBuilder("application").startSpan()
+        try {
+            span.makeCurrent().use {
+                val events = CallEvents.capture {
+                    profiled {
+                        TraceIds.recordCurrentSpan(TraceIds.AGENT_STORAGE, "11111111111111111111111111111111", "2222222222222222", false)
+                        TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false)
+                    }
+                }
+                assertEquals(listOf(span.spanContext.traceId), events.values("trace.id"), "trace.id events")
+                assertEquals(listOf(span.spanContext.spanId), events.values("span.id"), "span.id events")
+            }
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
     fun `a configuration reload forgets the span current before it`() {
         val span = tracer.spanBuilder("before the reload").startSpan()
         try {
@@ -370,11 +409,15 @@ class TraceIdsUnderAgentTest {
      * `minimal_logged_duration`. The start time goes into the call's stack entry, so the outcome
      * does not depend on how long the call really takes.
      */
-    private fun callStartingIn(millis: Int) {
+    private fun callStartingIn(millis: Int, body: () -> Unit = {}) {
         val state = Profiler.getState()
         val methodId = ProfilerData.resolveTag("void TraceIdsUnderAgentTest.lazyCall()") or DumperConstants.DATA_ENTER_RECORD
         state.enter((methodId.toLong() and 0xFFFFFFFFL) or ((TimerCache.timer + millis).toLong() shl 32))
-        state.exit()
+        try {
+            body()
+        } finally {
+            state.exit()
+        }
     }
 
     @Test
@@ -383,6 +426,25 @@ class TraceIdsUnderAgentTest {
         try {
             val events = span.makeCurrent().use {
                 CallEvents.capture { callStartingIn(60_000) }
+            }
+            assertEquals(emptyList<Any?>(), events.values("trace.id"), "trace.id events")
+            assertEquals(emptyList<Any?>(), events.values("span.id"), "span.id events")
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
+    fun `closing a scope that kept the span leaves a short call dropped`() {
+        val span = tracer.spanBuilder("current").startSpan()
+        try {
+            val events = span.makeCurrent().use {
+                CallEvents.capture {
+                    callStartingIn(60_000) {
+                        // A context with the same span and another key, as baggage adds
+                        Context.current().with(ContextKey.named<String>("test"), "value").makeCurrent().close()
+                    }
+                }
             }
             assertEquals(emptyList<Any?>(), events.values("trace.id"), "trace.id events")
             assertEquals(emptyList<Any?>(), events.values("span.id"), "span.id events")

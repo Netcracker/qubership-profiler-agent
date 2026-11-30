@@ -160,11 +160,13 @@ public class HttpServletLogUtils {
             // The headers read before b3 and traceparent support keep their rank. The propagation
             // headers added with it (b3 here, traceparent through TraceIds below) rank after
             // x-client-transaction-id, so no request changes its end-to-end ID on upgrade.
-            if (endToEndId == null && traceId != null) {
-                endToEndId = traceId;
+            // An empty value counts as missing, so it does not stop the fallbacks below
+            endToEndId = emptyToNull(endToEndId);
+            if (endToEndId == null) {
+                endToEndId = emptyToNull(traceId);
             }
-            if (endToEndId == null && clientTransactionId != null) {
-                endToEndId = clientTransactionId;
+            if (endToEndId == null) {
+                endToEndId = emptyToNull(clientTransactionId);
             }
             String b3 = req.getHeader("b3");
             // Unlike the headers above, b3 does not replace an end-to-end ID the call has already,
@@ -172,7 +174,7 @@ public class HttpServletLogUtils {
             if (endToEndId == null && callInfo.getEndToEndId() == null) {
                 endToEndId = TraceIds.b3TraceId(b3);
             }
-            if (endToEndId != null && endToEndId.length() > 0) {
+            if (endToEndId != null) {
                 callInfo.setEndToEndId(endToEndId);
             }
             // After the end-to-end ID is settled, so that a trace ID recorded here becomes the
@@ -187,6 +189,10 @@ public class HttpServletLogUtils {
             dumpNCUserInfo(remoteAddr, callInfo);
         }
         Profiler.event(request.getRemoteHost(), "web.remote.host");
+    }
+
+    private static String emptyToNull(String value) {
+        return value == null || value.isEmpty() ? null : value;
     }
 
     public static void dumpNCUserInfo(String remoteAddr, CallInfo callInfo) {

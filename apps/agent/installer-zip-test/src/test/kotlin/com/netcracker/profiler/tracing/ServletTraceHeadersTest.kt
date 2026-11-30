@@ -188,6 +188,19 @@ class ServletTraceHeadersTest {
     }
 
     @Test
+    fun `an empty X-EndToEndId leaves b3 to supply the end-to-end ID`() {
+        val call = dumpRequest("X-EndToEndId" to "", "b3" to b3, "traceparent" to traceparent)
+        assertEquals(b3TraceId, call.endToEndId, "endToEndId")
+        assertEquals(traceparentTraceId, call.traceId, "traceId")
+    }
+
+    @Test
+    fun `an empty X-EndToEndId leaves X-B3-TraceId to supply the end-to-end ID`() {
+        val call = dumpRequest("X-EndToEndId" to "", "X-B3-TraceId" to multiTraceId, "X-B3-SpanId" to multiSpanId)
+        assertEquals(multiTraceId, call.endToEndId, "endToEndId")
+    }
+
+    @Test
     fun `a request without propagation headers records no trace`() {
         val call = dumpRequest("x-request-id" to "r-1")
         assertNull(call.traceId, "traceId")

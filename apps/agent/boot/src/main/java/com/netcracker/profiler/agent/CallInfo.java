@@ -16,7 +16,10 @@ public class CallInfo {
     private String spanId;
     private String parentSpanId;
     private transient boolean traceIdChanged;
-    /** Set once the call has recorded the span that was current when it started. See {@link TraceIds}. */
+    /**
+     * Set once the call has tried to record the span that was current when it started, whether or
+     * not a span was current. See {@link TraceIds}.
+     */
     transient boolean spanAtCallStartRecorded;
     public long transactions;
     public int logWritten; // number of characters written to logfile
