@@ -1,9 +1,9 @@
 # Diagnostic gateway on the OpenTelemetry Collector: rewrite plan
 
 > Status: **maintained**. Written November 30, 2026, and revised the same day after two independent reviews of the
-> plan. This plan supersedes `docs/plans/2026-10-09-otel-gateway.md` and the implementation in PR #1075 (branch
-> `feat/otel-proxy-extention`). The rewrite starts from `main` in new pull requests (§15), and an implementer needs
-> nothing from PR #1075's threads or code.
+> plan. This plan supersedes `docs/plans/2026-10-09-otel-gateway.md` and the implementation in PR #1075. The rewrite
+> starts from `main` in one pull request with one commit per slice (§15), and an implementer needs nothing from PR
+> #1075's threads or code.
 >
 > Facts are checked against this repository at commit `eb76965a`, and against `main` where the rewrite starts from it:
 > `apps/agent/dumper`, `apps/agent/proto-definition`, `apps/agent/diagtools`, `apps/dumps-collector/src/nginx`,
