@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Test
+import java.net.URLClassLoader
 
 /**
  * Runs under the agent and reads back the IDs stored for the profiled call: the ones the
@@ -274,6 +275,25 @@ class TraceIdsUnderAgentTest {
     }
 
     @Test
+    fun `a span made current in the call follows the span the call started under`() {
+        val first = tracer.spanBuilder("first").startSpan()
+        val second = tracer.spanBuilder("second").startSpan()
+        try {
+            val events = first.makeCurrent().use {
+                CallEvents.capture {
+                    profiled {
+                        second.makeCurrent().close()
+                    }
+                }
+            }
+            assertEquals(listOf(first.spanContext.spanId, second.spanContext.spanId), events.values("span.id"), "span.id events")
+        } finally {
+            second.end()
+            first.end()
+        }
+    }
+
+    @Test
     fun `attaching the context that is current already keeps the span created in the call`() {
         val outer = tracer.spanBuilder("outer").startSpan()
         var child: Span? = null
@@ -340,11 +360,15 @@ class TraceIdsUnderAgentTest {
         try {
             span.makeCurrent().use {
                 TraceIds.recordCurrentSpan(TraceIds.AGENT_STORAGE, "11111111111111111111111111111111", "2222222222222222", true)
-                val events = CallEvents.capture { finishedCall() }
+                val events = try {
+                    CallEvents.capture { finishedCall() }
+                } finally {
+                    // Before asserting, so that a failure leaves no span for the next test
+                    TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false)
+                }
                 assertEquals(listOf(span.spanContext.traceId), events.values("trace.id"), "trace.id events")
                 assertEquals(listOf(span.spanContext.spanId), events.values("span.id"), "span.id events")
                 assertEquals(emptyList<Any?>(), events.values("parent.span.id"), "parent.span.id events")
-                TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false)
             }
         } finally {
             span.end()
@@ -360,6 +384,8 @@ class TraceIdsUnderAgentTest {
                     profiled {
                         TraceIds.recordCurrentSpan(TraceIds.AGENT_STORAGE, "11111111111111111111111111111111", "2222222222222222", false)
                         TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false)
+                        // Keeps the call from being dropped as too short to log
+                        Profiler.event("value", "test.param")
                     }
                 }
                 assertEquals(listOf(span.spanContext.traceId), events.values("trace.id"), "trace.id events")
@@ -454,6 +480,30 @@ class TraceIdsUnderAgentTest {
     }
 
     @Test
+    fun `a scope of the agent's storage under an application span leaves a short call dropped`() {
+        val span = tracer.spanBuilder("application").startSpan()
+        try {
+            val events = span.makeCurrent().use {
+                CallEvents.capture {
+                    callStartingIn(60_000) {
+                        // The agent's storage reported the way its hook reports it, as with the
+                        // agent's API bridge disabled
+                        try {
+                            TraceIds.recordCurrentSpan(TraceIds.AGENT_STORAGE, "11111111111111111111111111111111", "2222222222222222", false)
+                        } finally {
+                            TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false)
+                        }
+                    }
+                }
+            }
+            assertEquals(emptyList<Any?>(), events.values("trace.id"), "trace.id events")
+            assertEquals(emptyList<Any?>(), events.values("span.id"), "span.id events")
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
     fun `a call long enough to log records the span current when it started`() {
         val span = tracer.spanBuilder("current").startSpan()
         try {
@@ -524,6 +574,77 @@ class TraceIdsUnderAgentTest {
         }
         assertEquals(listOf("80f198ee56343ba864fe8b2a57d3eff7"), events.values("trace.id"), "trace.id events")
         assertEquals(listOf("e457b5a2e4d86bd1"), events.values("parent.span.id"), "parent.span.id events")
+    }
+
+    @Test
+    fun `headers of another trace than the call's span are not recorded`() {
+        val span = tracer.spanBuilder("server").startSpan()
+        try {
+            val events = span.makeCurrent().use {
+                CallEvents.capture {
+                    profiled {
+                        TraceIds.recordPropagationHeaders("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01", null, null, null)
+                    }
+                }
+            }
+            assertEquals(listOf(span.spanContext.traceId), events.values("trace.id"), "trace.id events")
+            assertEquals(listOf(span.spanContext.spanId), events.values("span.id"), "span.id events")
+            assertEquals(emptyList<Any?>(), events.values("parent.span.id"), "parent.span.id events")
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
+    fun `headers of the call's trace add the parent`() {
+        val remote = remoteContext("0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331")
+        val span = tracer.spanBuilder("server").setParent(Context.root().with(Span.wrap(remote))).startSpan()
+        try {
+            val events = span.makeCurrent().use {
+                CallEvents.capture {
+                    profiled {
+                        TraceIds.recordPropagationHeaders("00-${remote.traceId}-${remote.spanId}-01", null, null, null)
+                    }
+                }
+            }
+            assertEquals(listOf(remote.traceId), events.values("trace.id"), "trace.id events")
+            assertEquals(listOf(span.spanContext.spanId), events.values("span.id"), "span.id events")
+            assertEquals(listOf(remote.spanId), events.values("parent.span.id"), "parent.span.id events")
+        } finally {
+            span.end()
+        }
+    }
+
+    @Test
+    fun `a context storage that cannot see the trace API runs without the hooks`() {
+        // opentelemetry-context and what it needs, as an application that uses only the context has
+        // them. Newer releases load the storage through opentelemetry-common.
+        val jars = listOfNotNull(
+            Context::class.java,
+            runCatching { Class.forName("io.opentelemetry.common.ComponentLoader") }.getOrNull(),
+        ).map { it.protectionDomain.codeSource.location }.distinct()
+        URLClassLoader(jars.toTypedArray(), null).use { loader ->
+            val contextClass = loader.loadClass("io.opentelemetry.context.Context")
+            val keyClass = loader.loadClass("io.opentelemetry.context.ContextKey")
+            val key = keyClass.getMethod("named", String::class.java).invoke(null, "test")
+            val root = contextClass.getMethod("root").invoke(null)
+            val context = contextClass.getMethod("with", keyClass, Any::class.java).invoke(root, key, "value")
+            var hasState: Boolean? = null
+            var failure: Throwable? = null
+            val worker = Thread {
+                try {
+                    (contextClass.getMethod("makeCurrent").invoke(context) as AutoCloseable).close()
+                    hasState = ProfilerData.activeThreads.containsKey(Thread.currentThread())
+                } catch (e: Throwable) {
+                    failure = e
+                }
+            }
+            worker.start()
+            worker.join()
+            failure?.let { throw it }
+            // A hook that fails to link reports the error, which gives the thread profiler state
+            assertEquals(false, hasState, "the worker has profiler state")
+        }
     }
 
     @Test

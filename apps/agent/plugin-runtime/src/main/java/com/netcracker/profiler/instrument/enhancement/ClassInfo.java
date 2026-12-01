@@ -7,6 +7,8 @@ import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.security.ProtectionDomain;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
@@ -17,6 +19,8 @@ public abstract class ClassInfo {
     private String jarName;
     private ProtectionDomain protectionDomain;
     private boolean jarNameSet;
+    /** The answers {@link #hasJarEntry} gave, null ones included, by entry name. */
+    private Map<String, Boolean> jarEntries;
 
     public abstract String getJarAttribute(String name);
 
@@ -25,10 +29,25 @@ public abstract class ClassInfo {
     /**
      * Tells whether the jar or the class directory the class comes from contains an entry.
      *
+     * <p>The answer is kept for the rest of the transformation. Several steps of it ask the same
+     * question, such as choosing the rules for a class and injecting the hooks those rules call,
+     * and they have to agree even when the jar changes or stops being readable in between.</p>
+     *
      * @param entryName the entry path inside the jar, such as {@code com/example/Foo.class}
      * @return {@code TRUE} or {@code FALSE}, or null when the location is not known or cannot be read
      */
     public Boolean hasJarEntry(String entryName) {
+        if (jarEntries == null) {
+            jarEntries = new HashMap<String, Boolean>();
+        } else if (jarEntries.containsKey(entryName)) {
+            return jarEntries.get(entryName);
+        }
+        Boolean result = readJarEntry(entryName);
+        jarEntries.put(entryName, result);
+        return result;
+    }
+
+    private Boolean readJarEntry(String entryName) {
         String fullJarName = getJarName();
         if (fullJarName == null) {
             return null;

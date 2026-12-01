@@ -6,7 +6,10 @@ import com.netcracker.profiler.agent.http.HttpServletLogUtils
 import com.netcracker.profiler.agent.http.ServletRequestAdapter
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import io.opentelemetry.sdk.trace.SdkTracerProvider
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.lang.reflect.Proxy
 
 /**
@@ -14,8 +17,9 @@ import java.lang.reflect.Proxy
  * reads back the trace, the parent span, and the end-to-end ID it stores for the call.
  *
  * The end-to-end ID comes from the first of `X-EndToEndId`, the `nc.esc.tid` and `PT` cookies,
- * `X-B3-TraceId`, `x-client-transaction-id`, `b3`, and `traceparent` that the request carries. The
- * trace and the parent come from one header: `traceparent`, then `b3`, then the B3 multi headers.
+ * `X-B3-TraceId`, and `x-client-transaction-id` that the request carries, and otherwise from the
+ * trace of the propagation headers. The trace and the parent come from one header: `traceparent`,
+ * then `b3`, then the B3 multi headers.
  */
 class ServletTraceHeadersTest {
     private val traceparentTraceId = "0af7651916cd43dd8448eb211c80319c"
@@ -31,10 +35,15 @@ class ServletTraceHeadersTest {
      * A Jakarta `HttpServletRequest` with [headers] and nothing else. The interface is loaded at
      * run time, because the profiler reaches every request method through reflection as well.
      */
-    private fun request(headers: Map<String, String>, cookies: Map<String, String>): Any {
+    private fun request(
+        headers: Map<String, String>,
+        cookies: Map<String, String>,
+        attributes: MutableMap<String, Any?> = mutableMapOf(),
+    ): Any {
         val type = Class.forName("jakarta.servlet.http.HttpServletRequest")
         return Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
             when (method.name) {
+                "setAttribute" -> attributes.put(args[0] as String, args[1]).let { null }
                 "getHeader" -> headers.entries.firstOrNull { it.key.equals(args[0] as String, ignoreCase = true) }?.value
                 "getCookies" -> if (cookies.isEmpty()) null else cookies(cookies)
                 "getRequestURL" -> StringBuffer("http://localhost/orders")
@@ -137,13 +146,53 @@ class ServletTraceHeadersTest {
     }
 
     @Test
-    fun `b3 ranks above traceparent for the end-to-end ID, and traceparent sets the parent`() {
-        // A propagator that sends both sends the same context in each. When they differ,
-        // traceparent sets the trace and the parent.
+    fun `traceparent wins over b3 for the end-to-end ID, the trace, and the parent`() {
+        // A propagator that sends both sends the same context in each. When they differ, one
+        // header supplies all three, so they belong to the same trace.
         val call = dumpRequest("b3" to b3, "traceparent" to traceparent)
-        assertEquals(b3TraceId, call.endToEndId, "endToEndId")
+        assertEquals(traceparentTraceId, call.endToEndId, "endToEndId")
         assertEquals(traceparentTraceId, call.traceId, "traceId")
         assertEquals(traceparentParentId, call.parentSpanId, "parentSpanId")
+    }
+
+    /**
+     * A span of another trace is current when the request is logged. Each header format has to
+     * give the request the same end-to-end ID, which `afterRequest` passes on as `x-nc-trace-id`.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = ["traceparent", "b3"])
+    fun `every header format gives the same end-to-end ID under a span of another trace`(header: String) {
+        val value = if (header == "b3") "$traceparentTraceId-$traceparentParentId-1" else traceparent
+        val span = SdkTracerProvider.builder().build().get("test").spanBuilder("unrelated").startSpan()
+        val attributes = mutableMapOf<String, Any?>()
+        try {
+            span.makeCurrent().use {
+                Profiler.enter("ServletTraceHeadersTest.dumpRequest")
+                try {
+                    val adapter = ServletRequestAdapter(request(mapOf(header to value), emptyMap(), attributes))
+                    HttpServletLogUtils.dumpRequest(adapter)
+                    HttpServletLogUtils.afterRequest(adapter)
+                } finally {
+                    Profiler.exit()
+                }
+            }
+        } finally {
+            span.end()
+        }
+        assertEquals(traceparentTraceId, attributes["x-nc-trace-id"], "x-nc-trace-id")
+    }
+
+    @Test
+    fun `the raw B3 multi headers are written beside the IDs taken from them`() {
+        val events = CallEvents.capture {
+            dumpRequest("X-B3-TraceId" to multiTraceId, "X-B3-SpanId" to multiSpanId, "X-B3-ParentSpanId" to traceparentParentId)
+        }
+        assertEquals(listOf(multiTraceId), events.values("X-B3-TraceId"), "X-B3-TraceId events")
+        assertEquals(listOf(multiSpanId), events.values("X-B3-SpanId"), "X-B3-SpanId events")
+        assertEquals(listOf(traceparentParentId), events.values("X-B3-ParentSpanId"), "X-B3-ParentSpanId events")
+        assertEquals(listOf(multiTraceId), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf(multiSpanId), events.values("parent.span.id"), "parent.span.id events")
+        assertEquals(listOf(multiTraceId), events.values("end.to.end.id"), "end.to.end.id events")
     }
 
     @Test
@@ -188,10 +237,9 @@ class ServletTraceHeadersTest {
     }
 
     @Test
-    fun `an empty X-EndToEndId leaves b3 to supply the end-to-end ID`() {
-        val call = dumpRequest("X-EndToEndId" to "", "b3" to b3, "traceparent" to traceparent)
-        assertEquals(b3TraceId, call.endToEndId, "endToEndId")
-        assertEquals(traceparentTraceId, call.traceId, "traceId")
+    fun `an empty X-EndToEndId leaves the propagation headers to supply the end-to-end ID`() {
+        val call = dumpRequest("X-EndToEndId" to "", "b3" to b3)
+        assertEquals(b3TraceId, call.traceId, "traceId")
     }
 
     @Test

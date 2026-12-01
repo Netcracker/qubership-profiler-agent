@@ -13,8 +13,9 @@ import org.w3c.dom.Element
 import java.lang.reflect.Proxy
 
 /**
- * A servlet plugin records `trace.id`, `span.id`, and `parent.span.id` from propagation headers
- * without any tracer plugin installed, so it has to declare them as indexed itself.
+ * A servlet plugin records `trace.id` and `parent.span.id` from propagation headers without any
+ * tracer plugin installed, so it has to declare them as indexed itself. It declares `span.id`,
+ * which only a tracer plugin records, along with them, and the test checks all three declarations.
  *
  * Each plugin the agent loaded is initialized again against a configuration that holds nothing
  * else, as in a distribution with no tracer plugin. The full configuration of

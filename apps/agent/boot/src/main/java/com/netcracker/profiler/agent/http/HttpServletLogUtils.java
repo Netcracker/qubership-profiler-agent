@@ -157,9 +157,9 @@ public class HttpServletLogUtils {
                     break;
                 }
             }
-            // The headers read before b3 and traceparent support keep their rank. The propagation
-            // headers added with it (b3 here, traceparent through TraceIds below) rank after
-            // x-client-transaction-id, so no request changes its end-to-end ID on upgrade.
+            // The headers read before b3 and traceparent support keep their rank. The trace of the
+            // propagation headers added with it ranks after x-client-transaction-id, so no request
+            // changes its end-to-end ID on upgrade.
             // An empty value counts as missing, so it does not stop the fallbacks below
             endToEndId = emptyToNull(endToEndId);
             if (endToEndId == null) {
@@ -168,18 +168,18 @@ public class HttpServletLogUtils {
             if (endToEndId == null) {
                 endToEndId = emptyToNull(clientTransactionId);
             }
-            String b3 = req.getHeader("b3");
-            // Unlike the headers above, b3 does not replace an end-to-end ID the call has already,
-            // such as the trace of a span created before the request was logged
-            if (endToEndId == null && callInfo.getEndToEndId() == null) {
-                endToEndId = TraceIds.b3TraceId(b3);
+            String[] propagationIds = TraceIds.propagationIds(req.getHeader("traceparent"), req.getHeader("b3"), traceId, spanId);
+            // Unlike the headers above, the propagation headers do not replace an end-to-end ID
+            // the call has already, such as the trace of a span created before the request was
+            // logged. The check comes before TraceIds records any span, so every header format
+            // gets the same end-to-end ID.
+            if (endToEndId == null && callInfo.getEndToEndId() == null && propagationIds != null) {
+                endToEndId = propagationIds[0];
             }
             if (endToEndId != null) {
                 callInfo.setEndToEndId(endToEndId);
             }
-            // After the end-to-end ID is settled, so that a trace ID recorded here becomes the
-            // end-to-end ID only when no header above supplied one
-            TraceIds.recordPropagationHeaders(req.getHeader("traceparent"), b3, traceId, spanId);
+            TraceIds.recordPropagationIds(propagationIds);
         }
         {
             final String remoteAddr = request.getRemoteAddr();

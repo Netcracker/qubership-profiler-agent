@@ -254,10 +254,27 @@ public class CallInfo {
      * itself, and returns the value as stored.
      */
     String storeEndToEndId(String endToEndId) {
-        endToEndId = SPACE.matcher(endToEndId).replaceAll("");
-        endToEndId = INVALID_ICOMS_CHARS.matcher(endToEndId).replaceAll("");
+        if (needsCleanup(endToEndId)) {
+            endToEndId = SPACE.matcher(endToEndId).replaceAll("");
+            endToEndId = INVALID_ICOMS_CHARS.matcher(endToEndId).replaceAll("");
+        }
         this.endToEndId = endToEndId;
         return endToEndId;
+    }
+
+    /**
+     * Tells whether the value has a character that {@link #SPACE} or {@link #INVALID_ICOMS_CHARS}
+     * removes. Most values, such as a hex trace ID, have none, and skipping the regular expressions
+     * saves two matchers per call.
+     */
+    private static boolean needsCleanup(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isWhitespace(c) || "()[]{}$<>:".indexOf(c) >= 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public String getEndToEndId() {

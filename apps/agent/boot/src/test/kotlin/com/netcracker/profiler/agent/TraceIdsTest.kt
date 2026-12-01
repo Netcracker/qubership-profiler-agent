@@ -1,10 +1,10 @@
 package com.netcracker.profiler.agent
 
 import org.junit.jupiter.api.Assertions.assertArrayEquals
-import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 
 /**
@@ -75,7 +75,6 @@ class TraceIdsTest {
     )
     fun `a b3 header yields its trace ID and span ID`(header: String) {
         assertArrayEquals(arrayOf(traceId, parentId), TraceIds.b3Ids(header))
-        assertEquals(traceId, TraceIds.b3TraceId(header))
     }
 
     @Test
@@ -130,10 +129,47 @@ class TraceIdsTest {
         )
     }
 
+    @ParameterizedTest(name = "X-B3-TraceId={0}, X-B3-SpanId={1}")
+    @CsvSource(
+        value = [
+            "463ac35c9f6413ad48485a3953bb6124, NULL",
+            "NULL, a2fb4a1d1a96d312",
+            "463ac35c9f6413ad48485a3953bb6124, a2fb4a1d1a96d31",
+        ],
+        nullValues = ["NULL"],
+    )
+    fun `b3 multi headers yield no IDs unless both are valid`(traceId: String?, spanId: String?) {
+        assertNull(TraceIds.b3MultiIds(traceId, spanId))
+    }
+
     @Test
-    fun `b3 multi headers yield no IDs unless both are valid`() {
-        assertNull(TraceIds.b3MultiIds("463ac35c9f6413ad48485a3953bb6124", null))
-        assertNull(TraceIds.b3MultiIds(null, "a2fb4a1d1a96d312"))
-        assertNull(TraceIds.b3MultiIds("463ac35c9f6413ad48485a3953bb6124", "a2fb4a1d1a96d31"))
+    fun `a valid traceparent outranks b3 and the B3 multi headers`() {
+        assertArrayEquals(
+            arrayOf(traceId, parentId),
+            TraceIds.propagationIds(
+                "00-$traceId-$parentId-01",
+                "80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1",
+                "463ac35c9f6413ad48485a3953bb6124",
+                "a2fb4a1d1a96d312",
+            ),
+        )
+    }
+
+    @Test
+    fun `b3 outranks the B3 multi headers`() {
+        assertArrayEquals(
+            arrayOf("80f198ee56343ba864fe8b2a57d3eff7", "e457b5a2e4d86bd1"),
+            TraceIds.propagationIds(
+                "00-not-a-traceparent",
+                "80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1",
+                "463ac35c9f6413ad48485a3953bb6124",
+                "a2fb4a1d1a96d312",
+            ),
+        )
+    }
+
+    @Test
+    fun `no propagation header yields no IDs`() {
+        assertNull(TraceIds.propagationIds(null, "1", null, null))
     }
 }

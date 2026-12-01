@@ -78,4 +78,18 @@ class ClassInfoHasJarEntryTest {
     void aMissingLocationIsUnknown() throws IOException {
         assertNull(classFrom(tempDir.resolve("missing.jar").toFile()).hasJarEntry(ENTRY));
     }
+
+    /**
+     * Choosing the rules and injecting their hooks both ask, and a rule must not call a hook that
+     * was left out.
+     */
+    @Test
+    void theAnswerStaysTheSameWhenTheJarGoesAway() throws IOException {
+        File jar = jarWith(ENTRY);
+        ClassInfo info = classFrom(jar);
+        assertEquals(Boolean.TRUE, info.hasJarEntry(ENTRY));
+        Files.delete(jar.toPath());
+        assertEquals(Boolean.TRUE, info.hasJarEntry(ENTRY));
+        assertNull(classFrom(jar).hasJarEntry(ENTRY), "a new transformation reads the location again");
+    }
 }

@@ -13,7 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Nothing is recorded outside a profiled call, because there is no call to attach the events
  * to. The span that is current on the thread is the exception: a tracer makes it current before
  * the call starts whenever it hands a context to another thread, so it is remembered for the
- * thread, and each call on the thread records the span it started under.</p>
+ * thread, and a call that stays in the dump records the span it started under. A call shorter than
+ * {@code minimal_logged_duration} that writes no event is dropped, and records nothing.</p>
  *
  * <p>The remembered span is kept apart from {@link LocalState}, and no method here creates one. A
  * thread that only passes contexts along, such as a virtual thread that runs a single task, gets no
@@ -45,6 +46,17 @@ public final class TraceIds {
      * see {@link #forgetCurrentSpans}.
      */
     private static final AtomicInteger GENERATION = new AtomicInteger();
+
+    /**
+     * By context storage class, a single flag set once a hook in the class has failed to link the
+     * trace API, see {@link #traceApiMissing}.
+     */
+    private static final ClassValue<boolean[]> TRACE_API_MISSING = new ClassValue<boolean[]>() {
+        @Override
+        protected boolean[] computeValue(Class<?> storageClass) {
+            return new boolean[1];
+        }
+    };
 
     private TraceIds() {
     }
@@ -115,7 +127,8 @@ public final class TraceIds {
      * <p>A span of the agent's storage is remembered but not recorded while the application's
      * storage holds a span: the two can belong to different traces, and the call records the IDs of
      * one trace only. The application's span wins because it is the one the application code
-     * sees.</p>
+     * sees. A change in the agent's storage then records nothing at all, so a short call that
+     * writes no event is still dropped.</p>
      *
      * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}. The two are tracked
      *     apart, because the Java agent keeps its own storage beside the application's when its API
@@ -131,13 +144,17 @@ public final class TraceIds {
         if (spans == null || spans.holds(storage, traceId, spanId, remote)) {
             return;
         }
+        if (spans.outranked(storage)) {
+            spans.set(storage, traceId, spanId, remote);
+            return;
+        }
         LocalState state = callState();
         if (state != null) {
             // The call started under the span that is about to be forgotten
             recordSpanAtCallStart(state);
         }
         spans.set(storage, traceId, spanId, remote);
-        if (state != null && spans.recorded() == storage) {
+        if (state != null && spans.preferredStorage() == storage) {
             recordCurrentSpan(state, spans, storage);
         }
     }
@@ -150,7 +167,8 @@ public final class TraceIds {
      *
      * <p>A scope whose context had the same span, such as one that added only baggage, restores
      * the span already remembered. That changes nothing and records nothing, so a short call that
-     * writes no event is still dropped.</p>
+     * writes no event is still dropped. The same goes for a scope of the agent's storage while the
+     * application's storage holds a span.</p>
      *
      * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}
      * @param traceId the trace the span belongs to, or null when no span is current anymore
@@ -160,6 +178,10 @@ public final class TraceIds {
     public static void restoreCurrentSpan(int storage, String traceId, String spanId, boolean remote) {
         CurrentSpans spans = currentSpans(traceId != null);
         if (spans == null || spans.holds(storage, traceId, spanId, remote)) {
+            return;
+        }
+        if (spans.outranked(storage)) {
+            spans.set(storage, traceId, spanId, remote);
             return;
         }
         LocalState state = callState();
@@ -179,6 +201,32 @@ public final class TraceIds {
      */
     public static void forgetCurrentSpans() {
         GENERATION.incrementAndGet();
+    }
+
+    /**
+     * Tells whether a hook in a context storage class has found the OpenTelemetry trace API
+     * missing, see {@link #markTraceApiMissing}.
+     *
+     * <p>An application can use {@code opentelemetry-context} without {@code opentelemetry-api}.
+     * The storage hooks read spans through the trace API, so each of them returns at once when
+     * this is true. Otherwise every context change would throw {@code NoClassDefFoundError} again.
+     * No class is loaded to find the answer, so an application that has the API pays nothing for
+     * the check beyond the lookup.</p>
+     *
+     * @param storageClass the storage class, or its scope class, that the hook is injected into
+     */
+    public static boolean traceApiMissing(Class<?> storageClass) {
+        return TRACE_API_MISSING.get(storageClass)[0];
+    }
+
+    /**
+     * Records that a hook in a context storage class has failed to link the trace API, so that the
+     * hooks of the class return at once from then on.
+     *
+     * @param storageClass the storage class, or its scope class, that the hook is injected into
+     */
+    public static void markTraceApiMissing(Class<?> storageClass) {
+        TRACE_API_MISSING.get(storageClass)[0] = true;
     }
 
     /**
@@ -215,7 +263,7 @@ public final class TraceIds {
 
     /**
      * Records the span that was current when the call started, unless the call has tried already.
-     * Of the two storages, the one {@link CurrentSpans#recorded} picks supplies it.
+     * Of the two storages, the one {@link CurrentSpans#preferredStorage} picks supplies it.
      *
      * <p>{@code TraceIds} gets no notice when a call starts, so the spans are recorded on the first
      * of these: another identifier is recorded, a current span changes, or the call reaches
@@ -234,7 +282,7 @@ public final class TraceIds {
         callInfo.spanAtCallStartRecorded = true;
         CurrentSpans spans = currentSpans(false);
         if (spans != null) {
-            recordCurrentSpan(state, spans, spans.recorded());
+            recordCurrentSpan(state, spans, spans.preferredStorage());
         }
     }
 
@@ -269,7 +317,8 @@ public final class TraceIds {
     }
 
     /**
-     * Records the trace and the caller's span from the propagation headers of an incoming request.
+     * Returns the trace ID and the caller's span ID from the propagation headers of an incoming
+     * request, in that order, or null when no header carries them.
      *
      * <p>A request carries one context, so one header supplies both IDs, in this order of
      * precedence: {@code traceparent}, the single B3 header {@code b3}, and then the B3 multi
@@ -281,7 +330,7 @@ public final class TraceIds {
      * @param b3TraceId the {@code X-B3-TraceId} header, or null
      * @param b3SpanId the {@code X-B3-SpanId} header, or null
      */
-    public static void recordPropagationHeaders(String traceparent, String b3, String b3TraceId, String b3SpanId) {
+    public static String[] propagationIds(String traceparent, String b3, String b3TraceId, String b3SpanId) {
         String[] ids = traceparentIds(traceparent);
         if (ids == null) {
             ids = b3Ids(b3);
@@ -289,9 +338,42 @@ public final class TraceIds {
         if (ids == null) {
             ids = b3MultiIds(b3TraceId, b3SpanId);
         }
-        if (ids != null) {
-            recordRemoteParent(ids[0], ids[1]);
+        return ids;
+    }
+
+    /**
+     * Records the trace and the caller's span from the propagation headers of an incoming request,
+     * see {@link #propagationIds}.
+     */
+    public static void recordPropagationHeaders(String traceparent, String b3, String b3TraceId, String b3SpanId) {
+        recordPropagationIds(propagationIds(traceparent, b3, b3TraceId, b3SpanId));
+    }
+
+    /**
+     * Records the IDs that {@link #propagationIds} returned for an incoming request, unless the call
+     * has recorded another trace already.
+     *
+     * <p>The headers are a fallback for a call that has no span of its own. A tracer whose
+     * propagators read a different header than the one ranked first here, such as a tracer that
+     * reads only {@code b3} for a request that also carries {@code traceparent}, continues another
+     * trace. The call keeps the IDs of that trace, so that they all belong to the same one.</p>
+     *
+     * @param ids the trace ID and the caller's span ID, or null to record nothing
+     */
+    public static void recordPropagationIds(String[] ids) {
+        if (ids == null) {
+            return;
         }
+        LocalState state = callState();
+        if (state == null) {
+            return;
+        }
+        recordSpanAtCallStart(state);
+        String recordedTraceId = state.callInfo.getTraceId();
+        if (recordedTraceId != null && !recordedTraceId.equals(ids[0])) {
+            return;
+        }
+        recordRemoteParent(state, ids[0], ids[1]);
     }
 
     /**
@@ -311,15 +393,6 @@ public final class TraceIds {
             return new String[]{traceId, spanId};
         }
         return null;
-    }
-
-    /**
-     * Returns the trace ID of a B3 single header, or null when the header is missing or malformed,
-     * or carries only a sampling decision.
-     */
-    public static String b3TraceId(String b3) {
-        String[] ids = b3Ids(b3);
-        return ids == null ? null : ids[0];
     }
 
     /**
@@ -343,9 +416,10 @@ public final class TraceIds {
      * Returns the trimmed header when it has the shape
      * {@code traceid-spanid[-sampling[-parentspanid]]}, and null otherwise.
      *
-     * <p>The trace ID is 16 or 32 lowercase hex characters and each span ID is 16. The sampling
-     * state is {@code 0}, {@code 1}, or {@code d}. A header that is only a sampling state is valid
-     * B3, but it carries no IDs, so it yields null as well.</p>
+     * <p>The trace ID is 16 or 32 lowercase hex characters and each span ID is 16. None of the IDs
+     * present may be all zeros. The sampling state is {@code 0}, {@code 1}, or {@code d}. A header
+     * that is only a sampling state is valid B3, but it carries no IDs, so it yields null as
+     * well.</p>
      *
      * <p>{@code traceid-spanid-parentspanid} is accepted too. The specification leaves the sampling
      * state out only at the end, but Brave writes this form when sampling is deferred, and reads
@@ -510,10 +584,18 @@ public final class TraceIds {
 
         /**
          * The storage whose span a call records: the application's while it holds a span, and the
-         * agent's otherwise.
+         * agent's otherwise. The chosen storage can hold no span.
          */
-        int recorded() {
+        int preferredStorage() {
             return traceIds[APPLICATION_STORAGE] != null ? APPLICATION_STORAGE : AGENT_STORAGE;
+        }
+
+        /**
+         * Tells whether another storage holds a span that a call records in preference to the span
+         * of {@code storage}, whatever that span is.
+         */
+        boolean outranked(int storage) {
+            return storage == AGENT_STORAGE && traceIds[APPLICATION_STORAGE] != null;
         }
 
         boolean holds(int storage, String traceId, String spanId, boolean remote) {
