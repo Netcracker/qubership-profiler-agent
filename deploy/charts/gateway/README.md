@@ -104,7 +104,9 @@ The render fails, naming the key, when:
 | Grace period | `dumps.enabled` and `terminationGracePeriodSeconds` is below the effective `drain_timeout` plus 15 seconds, or `drain_timeout` has a form the chart cannot read; see [Grace period](#grace-period) |
 | Upstreams | `dumps.enabled` with `mode: passthrough` and no `dumps.upstream`, or the same for `tcp` |
 | Static prefixes | a `profiler_dumps` `static_path_prefixes` entry overlaps `path_prefix` |
-| Ports | the port of the `profiler_dumps` `endpoint` is not 8080, or the port of the `profiler_tcp` `endpoint` is not 1715, which the container and Service ports use |
+| Ports | the port of the `profiler_dumps` `endpoint` is not 8080, or the port of the `profiler_tcp` `endpoint` is not 1715, which the container and Service ports use; either `endpoint` has no `host:port` form (no `:`) |
+| Probes | the merged `service.extensions` does not list `health_check`, the port of `extensions.health_check.endpoint` is not `ports.probes`, or its `path` is not `/probes/ready` |
+| Collector metrics | no Prometheus pull reader under `service.telemetry.metrics.readers` serves `ports.metrics`, which the ServiceMonitor scrapes |
 | Sizes | `max_body_size`, a `max_body_size_per_type` value, or the `profiler_tcp` `copy_buffer_size` or `discard.required_rotation_size` is not a string; write `"10GiB"` or `"1073741824"`, because a plain integer renders as `1.073741824e+09`, which the size parser rejects |
 
 The extension guards read the merged Collector config, so a key set through `config:` under `extensions.profiler_dumps`

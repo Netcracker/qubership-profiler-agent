@@ -408,3 +408,69 @@ tests:
           extensions: [health_check, profiler_tcp]
     asserts:
       - notFailedTemplate: {}
+
+  - it: fails on a profiler_dumps endpoint with no host:port form
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.endpoint: "8080"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps endpoint is "8080"; use the host:port form'
+
+  - it: fails on a profiler_tcp endpoint with no host:port form
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.endpoint: "1715"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_tcp endpoint is "1715"; use the host:port form'
+
+  - it: fails when service.extensions does not list health_check
+    template: templates/deployment.yaml
+    set:
+      config.service.extensions: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "service.extensions in config: does not list health_check"
+
+  - it: fails on a health_check endpoint port other than ports.probes
+    template: templates/deployment.yaml
+    set:
+      config.extensions.health_check.endpoint: 0.0.0.0:13133
+    asserts:
+      - failedTemplate:
+          errorPattern: 'health_check endpoint is "0.0.0.0:13133"; its port must be ports.probes \(8888\)'
+
+  - it: fails on a health_check path other than /probes/ready
+    template: templates/deployment.yaml
+    set:
+      config.extensions.health_check.path: /
+    asserts:
+      - failedTemplate:
+          errorPattern: 'health_check path is "/"; it must be /probes/ready'
+
+  - it: fails on a Prometheus reader port other than ports.metrics
+    template: templates/deployment.yaml
+    set:
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: 0.0.0.0, port: 9999 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: "serves port.s. .9999.; it must serve ports.metrics .8889."
+
+  - it: accepts probe and metrics settings that follow the ports
+    template: templates/deployment.yaml
+    set:
+      ports.probes: 9000
+      ports.metrics: 9001
+      dumps.enabled: true
+      tcp.enabled: true
+      config.service.extensions: [health_check, profiler_dumps, profiler_tcp, pprof]
+      config.extensions.pprof: {}
+      config.extensions.health_check.endpoint: ":9000"
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: 127.0.0.1, port: 9001 } } }
+    asserts:
+      - notFailedTemplate: {}

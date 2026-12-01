@@ -113,6 +113,9 @@ zipkin:
 {{- fail "tcp.mode is passthrough and tcp.upstream is empty; set tcp.upstream to host:port, such as profiler-profiler-backend-collector-agent.profiler.svc:1715, or use mode: discard" -}}
 {{- end -}}
 {{- $endpoint := toString (dig "endpoint" "" $c) -}}
+{{- if not (contains ":" $endpoint) -}}
+{{- fail (printf "profiler_tcp endpoint is %q; use the host:port form, such as 0.0.0.0:1715" $endpoint) -}}
+{{- end -}}
 {{- if ne (regexReplaceAll "^.*:" $endpoint "") "1715" -}}
 {{- fail (printf "profiler_tcp endpoint is %q; its port must be 1715, the cdt-tcp container and Service port, such as 0.0.0.0:1715" $endpoint) -}}
 {{- end -}}
@@ -121,6 +124,36 @@ zipkin:
 {{- if and (not (kindIs "invalid" $size)) (not (kindIs "string" $size)) -}}
 {{- fail (printf "profiler_tcp %s is %v, not a string; quote the size in config:, such as \"32KiB\" or \"32768\"" $key $size) -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guards on the merged Collector config for the ports the Deployment and the
+Service expose: the probes read health_check on ports.probes, and the
+ServiceMonitor scrapes the Prometheus pull reader on ports.metrics.
+*/}}
+{{- define "gateway.probeGuards" -}}
+{{- $c := .config -}}
+{{- if not (has "health_check" (dig "service" "extensions" list $c)) -}}
+{{- fail "service.extensions in config: does not list health_check, which serves the probes; add health_check to that list or remove the list from config:" -}}
+{{- end -}}
+{{- $hc := dig "extensions" "health_check" dict $c -}}
+{{- $endpoint := toString (dig "endpoint" "" $hc) -}}
+{{- if ne (regexReplaceAll "^.*:" $endpoint "") (toString (int .ports.probes)) -}}
+{{- fail (printf "health_check endpoint is %q; its port must be ports.probes (%v), which the probes use, such as 0.0.0.0:%v" $endpoint .ports.probes .ports.probes) -}}
+{{- end -}}
+{{- if ne (toString (dig "path" "" $hc)) "/probes/ready" -}}
+{{- fail (printf "health_check path is %q; it must be /probes/ready, which the probes use" (toString (dig "path" "" $hc))) -}}
+{{- end -}}
+{{- $metricsPorts := list -}}
+{{- range $r := dig "service" "telemetry" "metrics" "readers" list $c -}}
+{{- $port := dig "pull" "exporter" "prometheus" "port" nil $r -}}
+{{- if not (kindIs "invalid" $port) -}}
+{{- $metricsPorts = append $metricsPorts (toString (int $port)) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has (toString (int .ports.metrics)) $metricsPorts) -}}
+{{- fail (printf "the Prometheus pull reader under service.telemetry.metrics serves port(s) %v; it must serve ports.metrics (%v), which the ServiceMonitor scrapes" $metricsPorts .ports.metrics) -}}
 {{- end -}}
 {{- end -}}
 
@@ -155,6 +188,9 @@ period guard accepts only an integer followed by s, m, or h.
 {{- end -}}
 {{- end -}}
 {{- $endpoint := toString (dig "endpoint" "" $c) -}}
+{{- if not (contains ":" $endpoint) -}}
+{{- fail (printf "profiler_dumps endpoint is %q; use the host:port form, such as 0.0.0.0:8080" $endpoint) -}}
+{{- end -}}
 {{- if ne (regexReplaceAll "^.*:" $endpoint "") "8080" -}}
 {{- fail (printf "profiler_dumps endpoint is %q; its port must be 8080, the cdt-http container and Service port, such as 0.0.0.0:8080" $endpoint) -}}
 {{- end -}}
@@ -271,6 +307,7 @@ otlp_grpc/upstream exporters are declared only when a pipeline uses them.
 {{- fail (printf "%s.enabled is true, and service.extensions in config: does not list %s; add %s to that list or remove the list from config:" $key $name $name) -}}
 {{- end -}}
 {{- end -}}
+{{- $_ := include "gateway.probeGuards" (dict "config" $merged "ports" .Values.ports) -}}
 {{- if $dumps.enabled -}}
 {{- $_ := include "gateway.dumpsGuards" (dict "config" $merged.extensions.profiler_dumps "grace" .Values.terminationGracePeriodSeconds) -}}
 {{- end -}}

@@ -14,7 +14,8 @@ on:
       - '**'
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # On main the sha names the group, so a pending main run is never replaced.
+  group: ${{ github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.sha) || format('ci-{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions: {}
@@ -70,8 +71,9 @@ jobs:
             echo "gomod=false" >> "$GITHUB_OUTPUT"
           fi
           # The smoke runs the test Collector, the dumps-collector image, and
-          # diagtools against the chart's renders.
-          if grep -qE '^(apps/gateway/|libs/wire/|libs/tests/(gateway|integration)/|deploy/charts/gateway/|apps/dumps-collector/|apps/agent/diagtools/|go\.(mod|sum)$|Makefile$|\.github/workflows/gateway-gates\.yaml$)' <<< "$changed"; then
+          # diagtools against the chart's renders. The dumps-collector image
+          # copies all of libs/.
+          if grep -qE '^(apps/gateway/|libs/|deploy/charts/gateway/|apps/dumps-collector/|apps/agent/diagtools/|go\.(mod|sum)$|Makefile$|\.github/workflows/gateway-gates\.yaml$)' <<< "$changed"; then
             echo "smoke=true" >> "$GITHUB_OUTPUT"
           else
             echo "smoke=false" >> "$GITHUB_OUTPUT"
@@ -299,9 +301,35 @@ jobs:
         # language=bash
         run: make smoke-gateway
 
+  # Vets the root module with the libs/tests build tags, including load,
+  # which no other gate compiles, and the nested modules without tags.
+  vet:
+    name: Go vet with the test build tags
+    needs: changes
+    if: needs.changes.outputs.gomod == 'true' || needs.changes.outputs.smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # libs/tests belongs to the root module, so Go comes from the root go.mod.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: make vet-go
+        # language=bash
+        run: make vet-go
+
   gateway-gates:
     name: gateway-gates
-    needs: [changes, chart, otelcol-traces, version-check, otelcol-gateway, smoke]
+    needs: [changes, chart, otelcol-traces, version-check, otelcol-gateway, smoke, vet]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

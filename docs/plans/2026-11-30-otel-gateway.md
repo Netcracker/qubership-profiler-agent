@@ -331,8 +331,9 @@ server and transport structures. The old claim "allocate nothing until started" 
   every pull request that touches `apps/gateway/**` or `libs/wire/**`.
 - The `go` directive of `apps/gateway` and `libs/wire` stays at or below the distribution's. The check above catches a
   higher one. The branch's `go 1.26.0` is replaced in P1 and P5 by the distribution's line at `OTEC_REF`.
-- The gateway's CI jobs read their Go version from `apps/gateway/go.mod` (`go-version-file`), never from the root or
-  `apps/agent/diagtools`.
+- The gateway's module job reads its Go version from `apps/gateway/go.mod` (`go-version-file`), never from the root or
+  `apps/agent/diagtools`. Jobs that build `libs/tests` code (the smoke, the test Collector build, the tagged vet) read
+  the root `go.mod`, because `libs/tests` belongs to the root module.
 - A distribution bump updates `OTEC_REF` and the gateway's requirements in one gateway pull request, then follows §4.3.
 - `renovate.json` gains a `packageRules` entry that disables the `gomod` manager for `apps/gateway/go.mod` and
   `libs/wire/go.mod`, with a description naming this section. Their requirements move only with `OTEC_REF`. A security
@@ -348,7 +349,8 @@ stays out of the list. Every tool reads the list or is checked against it:
 - `make test-go` runs `go test ./...` in each module; `make test-go-race` adds `-race`, which needs cgo, so only CI runs
   it.
 - CI runs one test step per module with coverage and uploads every profile; `setup-go` caches every `go.sum`.
-- golangci-lint runs once per module with the repository config, because `VALIDATE_GO_MODULES` is off in super-linter.
+- golangci-lint runs once per module with the module's own `.golangci.yml`, because `VALIDATE_GO_MODULES` is off in
+  super-linter.
 - `codecov.yml` has one path fix per module (three modules share the `qubership-profiler-agent` prefix, so a bare-prefix
   rule maps `libs/wire` under `apps/agent/`).
 - `AGENTS.md` and `WORKFLOW.md` name the nested modules and their test commands.
@@ -485,10 +487,10 @@ same way by both extensions (N3). Errors name the rule by its 1-based position. 
 - `dump_type` is an explicit empty list (it would otherwise match every type, TH103), or names an unknown type;
 - a key has a YAML null value, such as `namespace:` with nothing after it (it would otherwise match anything); the error
   names the rule and the key;
-- no single surface evaluates all of the rule's keys (`service` together with `dump_type`, K-T5).
-
 - the document has a YAML anchor, alias, or merge key (`<<`) anywhere, since each can supply a null key that the null
   check does not see; the error names the line;
+- no single surface evaluates all of the rule's keys (`service` together with `dump_type`, K-T5).
+
 A rule with no `match` keys is not a failure: it matches every identity on both surfaces.
 
 An omitted `dump_type` is normalized to "any" at load. Evaluation then never meets an empty list, and the "empty means
@@ -1354,6 +1356,9 @@ Every gate below reports through the always-run aggregate check (§4.7).
 
 The 10 GB load test, the kind smoke job, and the cluster rerun of the stall scenarios are release checks (P13), not
 merge gates.
+
+The root module's tests and coverage run in `build.yaml`, outside the gateway aggregate. The nested modules' tests,
+lint, and module checks, and the tagged `go vet` of the root module, run in `gateway-gates`.
 
 ## 15. Delivery
 
