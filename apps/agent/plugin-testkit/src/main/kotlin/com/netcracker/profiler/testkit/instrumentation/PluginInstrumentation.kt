@@ -146,6 +146,10 @@ object PluginInstrumentation {
      * The checks above pass as long as a class has one selected method. A plugin whose rules name a
      * method that only some releases have uses this list to check that each release gets the rule
      * meant for it.
+     *
+     * Fails with an assertion error, like the checks above, when the configuration transforms no
+     * class of [library]. An empty list therefore means that some class was transformed but no
+     * method in it was selected.
      */
     @JvmStatic
     fun selectedMethods(library: LibraryUnderTest): List<String> =

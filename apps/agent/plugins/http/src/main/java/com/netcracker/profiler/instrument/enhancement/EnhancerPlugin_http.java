@@ -21,7 +21,8 @@ public class EnhancerPlugin_http extends EnhancerPlugin {
         configuration.getParameterInfo("X-B3-ParentSpanId").index(true);
         configuration.getParameterInfo("X-B3-SpanId").index(true);
         configuration.getParameterInfo("x-request-id").index(true);
-        // HttpServletLogUtils records them from the propagation headers
+        // HttpServletLogUtils records trace.id and parent.span.id from the propagation headers.
+        // span.id comes only from a tracer plugin, and is declared with them.
         TraceIds.declareParameters(configuration);
     }
 }

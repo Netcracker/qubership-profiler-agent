@@ -33,7 +33,8 @@ public class EnhancerPlugin_undertow_http extends EnhancerPlugin {
         configuration.getParameterInfo("x-request-id").index(true);
         configuration.getParameterInfo("x-version").index(true);
         configuration.getParameterInfo("x-version-name").index(true);
-        // HttpServletLogUtils records them from the propagation headers
+        // HttpServletLogUtils records trace.id and parent.span.id from the propagation headers.
+        // span.id comes only from a tracer plugin, and is declared with them.
         TraceIds.declareParameters(configuration);
     }
 

@@ -34,7 +34,10 @@
             <execute-after>recordRemoteParent$profiler(p1)</execute-after>
             <do-not-profile/>
         </rule>
-        <!-- Every way to make a context current ends in the default storage, wrapped or not -->
+        <!--
+          Runs when making a context current reaches the default storage, directly or through
+          wrappers. A custom storage that does not delegate to it bypasses the rule, see the README.
+        -->
         <rule>
             <class>io.opentelemetry.context.ThreadLocalContextStorage</class>
             <method>attach(io.opentelemetry.context.Context)</method>
