@@ -39,8 +39,11 @@ rules:
 The file holds one YAML document whose only key is `rules`. The gateway rejects the whole file when it has a second
 document or an unknown key, when a `mode` is not `passthrough` or `discard`, when a glob is invalid, when `dump_type` is
 an empty list or names an unknown type, when a key has no value (`namespace:` with nothing after it), or when one rule
-combines `service` with `dump_type`: no extension evaluates both. An empty file means no rules. Errors name a rule by its
-position, starting at 1.
+combines `service` with `dump_type`: no extension evaluates both. An empty file means no rules. Errors name a rule by
+its position, starting at 1.
+
+The gateway also rejects a file that uses a YAML anchor, alias, or merge key (`<<`) anywhere, because each one can
+supply a key with no value that the check above does not see; the error names the line.
 
 Both extensions accept or reject a shared file the same way. Each then skips the rules with a key it does not evaluate:
 `profiler_dumps` skips rules with `service`, and `profiler_tcp` skips rules with `dump_type`. Inline rules are never
@@ -255,8 +258,8 @@ open and reads the new rules when it decides.
 ### `profiler_tcp` session ends
 
 Every end of a session adds one to `profiler_gateway_connections_closed_total{reason, state}`, with the state the
-session was in. A reset makes the agent retry after its 10-second restart interval; a FIN makes it wait out its 30-second read
-timeout first.
+session was in. A reset makes the agent retry after its 10-second restart interval; a FIN makes it wait out its
+30-second read timeout first.
 
 | Reason | When | Agent leg | Upstream leg | `upstream_errors_total{surface="tcp"}` | Log |
 |---|---|---|---|---|---|
@@ -283,8 +286,8 @@ upstream on loopback. A round trip took about 24 µs direct and about 52.6 µs t
 adds about 28.5 µs per round trip, two hops each way.
 
 `BenchmarkIdleSessionMemory` opens 100 relaying sessions whose copies both block in reads, the state of a connected
-agent between flushes. Heap and stacks grew by about 75 KiB per session, which includes the benchmark's own two sockets per
-session. Most of it is the two `copy_buffer_size` buffers, 64 KiB at the default.
+agent between flushes. Heap and stacks grew by about 75 KiB per session, which includes the benchmark's own two
+sockets per session. Most of it is the two `copy_buffer_size` buffers, 64 KiB at the default.
 
 ## Metrics
 

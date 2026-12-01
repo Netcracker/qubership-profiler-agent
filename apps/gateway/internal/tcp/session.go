@@ -515,8 +515,10 @@ type legWriter struct {
 func (w *legWriter) Write(p []byte) (int, error) {
 	w.writeStart.Store(int64(w.ss.now()))
 	n, err := w.c.Write(p)
-	w.writeStart.Store(-1)
+	// Progress is stored first, so expire never sees no pending write and a
+	// stale progress time.
 	w.ss.progress.Store(int64(w.ss.now()))
+	w.writeStart.Store(-1)
 	if w.forward && n > 0 {
 		w.ss.forwarded.Add(int64(n))
 		w.ss.srv.shared.Forwarded(context.Background(), int64(n))

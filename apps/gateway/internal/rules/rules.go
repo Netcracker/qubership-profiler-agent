@@ -135,10 +135,33 @@ func Load(data []byte) (*File, error) {
 	if err := yaml.Unmarshal(data, &root); err != nil {
 		return nil, err
 	}
+	if err := rejectAliases(&root); err != nil {
+		return nil, err
+	}
 	if err := rejectNulls(&root); err != nil {
 		return nil, err
 	}
 	return New(doc.Rules)
+}
+
+// rejectAliases returns an error for the first anchor, alias, or merge key in
+// the document. Each one can supply a null match key that rejectNulls does not
+// see at the rule's own position.
+func rejectAliases(n *yaml.Node) error {
+	switch {
+	case n.Anchor != "":
+		return fmt.Errorf("line %d: YAML anchor &%s is not allowed in a rules file", n.Line, n.Anchor)
+	case n.Kind == yaml.AliasNode:
+		return fmt.Errorf("line %d: YAML alias *%s is not allowed in a rules file", n.Line, n.Value)
+	case n.Tag == "!!merge":
+		return fmt.Errorf("line %d: YAML merge key << is not allowed in a rules file", n.Line)
+	}
+	for _, c := range n.Content {
+		if err := rejectAliases(c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rejectNulls returns an error for a rule key or a match key with a null

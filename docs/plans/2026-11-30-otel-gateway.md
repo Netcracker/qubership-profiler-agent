@@ -487,6 +487,8 @@ same way by both extensions (N3). Errors name the rule by its 1-based position. 
   names the rule and the key;
 - no single surface evaluates all of the rule's keys (`service` together with `dump_type`, K-T5).
 
+- the document has a YAML anchor, alias, or merge key (`<<`) anywhere, since each can supply a null key that the null
+  check does not see; the error names the line;
 A rule with no `match` keys is not a failure: it matches every identity on both surfaces.
 
 An omitted `dump_type` is normalized to "any" at load. Evaluation then never meets an empty list, and the "empty means
