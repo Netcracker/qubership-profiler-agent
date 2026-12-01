@@ -27,9 +27,13 @@ type (
 
 	// ConnectionHandler acts as server and receives data from the profiler agent
 	ConnectionHandler struct {
-		ctx    context.Context
-		cancel context.CancelFunc
-		opts   ConnectionOpts
+		ctx context.Context
+		// closeCtx is the context the handler was built with. Close logs with
+		// it because Close runs on other goroutines (Service.Stop), while the
+		// handler goroutine replaces ctx after the handshake.
+		closeCtx context.Context
+		cancel   context.CancelFunc
+		opts     ConnectionOpts
 
 		conn       net.Conn
 		acceptedAt time.Time
@@ -186,9 +190,16 @@ func (sc *ConnectionHandler) CommandReportResult(ctx context.Context) (err error
 // connection, replies PROTOCOL_VERSION_V2, and registers the pod.
 func (sc *ConnectionHandler) handshake(ctx context.Context) (err error) {
 	startTime := time.Now()
+	// Peek reads the first byte without consuming it, so ReadHandshake stays
+	// the only decoder. A connection that ends before its first byte reports
+	// no command.
+	first, err := sc.socketReader.Peek(1)
+	if err != nil {
+		return err
+	}
 	defer func() {
 		if sc.listener != nil {
-			sc.listener.ReceivedCommand(ctx, model.COMMAND_GET_PROTOCOL_VERSION_V2, time.Since(startTime), err)
+			sc.listener.ReceivedCommand(ctx, model.Command(first[0]), time.Since(startTime), err)
 		}
 	}()
 	h, err := model.ReadHandshake(ctx, sc.socketReader)
@@ -444,10 +455,10 @@ func (sc *ConnectionHandler) Close() (err error) {
 		if sc.conn != nil {
 			err = sc.conn.Close()
 			if errors.Is(err, net.ErrClosed) {
-				sc.logf(sc.ctx, log.DEBUG, "connection from %v was already closed", sc.conn.RemoteAddr())
+				sc.logf(sc.closeCtx, log.DEBUG, "connection from %v was already closed", sc.conn.RemoteAddr())
 				err = nil
 			} else if err != nil {
-				sc.logErr(sc.ctx, err, "Error during closing the connection from %v ", sc.conn.RemoteAddr())
+				sc.logErr(sc.closeCtx, err, "Error during closing the connection from %v ", sc.conn.RemoteAddr())
 			}
 		}
 		if sc.cancel != nil {

@@ -392,9 +392,9 @@ PR #1075 copied the registration into `ServeConn` instead, and `Start` added to 
 re-checking `stopped` after `Accept` (`services.go:60-67`), so `Stop` could miss a connection accepted just before it
 (B-F64).
 
-`ConnectionHandler.Close` runs its body once through `sync.Once` and then closes a `closed` channel. Every caller
-returns only after the socket is closed. PR #1075 guarded it with an atomic swap, so a second caller could return before
-the first had closed the socket (B-F67). An already-closed socket (`net.ErrClosed`) is logged at debug, not error,
+`ConnectionHandler.Close` runs its body once through `sync.Once`, which makes every caller wait until the first call
+has closed the socket. PR #1075 guarded it with an atomic swap, so a second caller could return before the first had
+closed the socket (B-F67). An already-closed socket (`net.ErrClosed`) is logged at debug, not error,
 because the gateway closes a discard connection under the handler on reload or shutdown.
 
 | Caller action | Server behavior |

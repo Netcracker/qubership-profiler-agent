@@ -247,23 +247,147 @@ func TestServeConnAfterStopClosesTheConnection(t *testing.T) {
 	requireClosedWithoutData(t, client, 2*time.Second)
 }
 
+// blockingCloseConn is a socket whose Close blocks until the test closes
+// release.
+type blockingCloseConn struct {
+	net.Conn
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingCloseConn) Close() error {
+	c.entered <- struct{}{}
+	<-c.release
+	return nil
+}
+
 func TestConcurrentCloseReturnsAfterTheSocketIsClosed(t *testing.T) {
 	ss := PrepareServer(context.Background(), testOpts(&recordingLogger{}), &podListener{})
 	client, server := net.Pipe()
-	defer func() { _ = client.Close() }()
-	sc := ss.prepareConnectionHandler(context.Background(), server)
+	defer func() { _ = client.Close(); _ = server.Close() }()
+	conn := &blockingCloseConn{Conn: server, entered: make(chan struct{}, 2), release: make(chan struct{})}
+	sc := ss.prepareConnectionHandler(context.Background(), conn)
 
-	var wg sync.WaitGroup
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			assert.NoError(t, sc.Close())
-			_, err := server.Write([]byte{0})
-			assert.ErrorIs(t, err, io.ErrClosedPipe, "Close returned before the socket was closed")
-		}()
+	firstDone := make(chan struct{})
+	go func() { assert.NoError(t, sc.Close()); close(firstDone) }()
+	<-conn.entered
+
+	secondDone := make(chan struct{})
+	go func() { assert.NoError(t, sc.Close()); close(secondDone) }()
+	select {
+	case <-secondDone:
+		t.Fatal("the second Close returned while the first one was still closing the socket")
+	case <-time.After(100 * time.Millisecond):
 	}
-	wg.Wait()
+
+	close(conn.release)
+	<-firstDone
+	<-secondDone
+	assert.Len(t, conn.entered, 0, "the socket is closed once")
+}
+
+// ownerClosedConn replays a handshake and then blocks reads until Close. Its
+// Close returns net.ErrClosed, as a socket whose owner already closed it does,
+// so Close logs a record. Writes succeed, so the handshake completes.
+type ownerClosedConn struct {
+	net.Conn
+	r    io.Reader
+	once sync.Once
+	done chan struct{}
+}
+
+func (c *ownerClosedConn) Read(p []byte) (int, error) {
+	if n, err := c.r.Read(p); err != io.EOF {
+		return n, err
+	}
+	<-c.done
+	return 0, net.ErrClosed
+}
+
+func (c *ownerClosedConn) Write(p []byte) (int, error) { return len(p), nil }
+
+func (c *ownerClosedConn) Close() error {
+	c.once.Do(func() { close(c.done) })
+	return net.ErrClosed
+}
+
+// TestStopDuringAReplayedHandshakeHasNoDataRace runs Stop while the handler
+// reads a replayed handshake, so Close logs while the handler sets the
+// connection context. Run it with -race.
+func TestStopDuringAReplayedHandshakeHasNoDataRace(t *testing.T) {
+	hs := handshakeBytes(t, "pod-a_1700000000000", "svc", "ns")
+	for range 20 {
+		ss := PrepareServer(context.Background(), testOpts(&recordingLogger{}), &podListener{})
+		client, server := net.Pipe()
+		_ = client.Close()
+		conn := &ownerClosedConn{Conn: server, r: bytes.NewReader(hs), done: make(chan struct{})}
+
+		served := make(chan struct{})
+		go func() { ss.ServeConn(context.Background(), conn); close(served) }()
+		require.Eventually(t, func() bool {
+			ss.mu.Lock()
+			defer ss.mu.Unlock()
+			return len(ss.active) == 1
+		}, 5*time.Second, time.Millisecond)
+		ss.Stop()
+		<-served
+	}
+}
+
+// commandListener records every ReceivedCommand call.
+type commandListener struct {
+	stubListener
+	mu       sync.Mutex
+	commands []model.Command
+	errs     []error
+}
+
+func (l *commandListener) ReceivedCommand(_ context.Context, c model.Command, _ time.Duration, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.commands = append(l.commands, c)
+	l.errs = append(l.errs, err)
+}
+
+func TestHandshakeReportsTheFirstCommandOnlyAfterItsFirstByte(t *testing.T) {
+	hs := handshakeBytes(t, "pod-a_1700000000000", "svc", "ns")
+	for _, tc := range []struct {
+		name    string
+		send    []byte
+		want    []model.Command
+		wantErr bool
+	}{
+		{name: "no byte", send: nil, want: nil},
+		{name: "not a handshake", send: []byte{byte(model.COMMAND_RCV_DATA)},
+			want: []model.Command{model.COMMAND_RCV_DATA}, wantErr: true},
+		{name: "handshake", send: hs, want: []model.Command{model.COMMAND_GET_PROTOCOL_VERSION_V2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := &commandListener{}
+			ss := PrepareServer(context.Background(), testOpts(&recordingLogger{}), listener)
+			client, server := net.Pipe()
+			served := make(chan struct{})
+			go func() { ss.ServeConn(context.Background(), server); close(served) }()
+			if len(tc.send) > 0 {
+				_, err := client.Write(tc.send)
+				require.NoError(t, err)
+			}
+			if tc.wantErr {
+				requireClosedWithoutData(t, client, 2*time.Second)
+			} else if len(tc.send) > 0 {
+				assert.Equal(t, model.PROTOCOL_VERSION_V2, readVersion(t, client))
+			}
+			require.NoError(t, client.Close())
+			<-served
+
+			listener.mu.Lock()
+			defer listener.mu.Unlock()
+			assert.Equal(t, tc.want, listener.commands)
+			for _, err := range listener.errs {
+				assert.Equal(t, tc.wantErr, err != nil)
+			}
+		})
+	}
 }
 
 func TestClosingAConnectionItsOwnerClosedLogsOneDebugRecord(t *testing.T) {

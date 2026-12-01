@@ -117,10 +117,12 @@ connection or never sees it served.
 | The `ctx` passed to `ServeConn` | Carries logging fields and reaches listener callbacks and the logger. Canceling it does not interrupt socket I/O; to end a session, close `c` or call `Stop`. |
 | `ConnectedPod.RestartTimeMs` | Taken when serving starts: at accept for `Start`, at hand-off for `ServeConn`. |
 
-`ConnectionOpts.Logger` receives every server record. The server asks `Enabled(ctx, level)` before it formats a record
+`ConnectionOpts.Logger` receives the server records. The server asks `Enabled(ctx, level)` before it formats a record
 and passes the message to `Log(ctx, level, msg)`; after the handshake `ctx` carries the agent's namespace, service, and
 pod (`log.ConnectionFrom`). A nil `Logger` selects `log.Stdout`, which filters by the level stored in the context, as
-the collector always did. `io.TcpReader` returns a read error instead of logging it, so no record bypasses the logger.
+the collector always did. `io.TcpReader` returns a read error instead of logging it. Two kinds of record still bypass
+the logger: the remaining direct log calls in `io`, which print to stdout only when the context carries the debug or
+trace level, and the listen and accept errors that `Start` prints to stdout on the collector path.
 
 Reconnect is always a fresh pod-restart on the collector side: a new TCP accept, a new `restartTime`, a full dictionary re-sent by the agent with `resetRequired = 1` (`01-write-contract.md` §3.7). The collector therefore never needs to preserve per-connection state across a drop.
 

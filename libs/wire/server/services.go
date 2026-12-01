@@ -141,6 +141,7 @@ func (ss *Service) Addr() net.Addr {
 func (ss *Service) prepareConnectionHandler(ctx context.Context, c net.Conn) (sc *ConnectionHandler) {
 	return &ConnectionHandler{
 		ctx:        ctx,
+		closeCtx:   ctx,
 		listener:   ss.listener,
 		conn:       c,
 		opts:       ss.Opts,
