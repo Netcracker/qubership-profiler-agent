@@ -16,10 +16,9 @@ import (
 
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/common"
 	wireio "github.com/Netcracker/qubership-profiler-agent/libs/wire/io"
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	protocol "github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol"
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/server"
-
-	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/testkit"
 )
 
 // Listen starts a listener on 127.0.0.1 and sends each accepted connection
@@ -208,8 +207,6 @@ func (a *Agent) Acks() error {
 // data of every stream.
 type Collector struct {
 	Addr string
-	// Disconnected receives one value each time an agent connection ends.
-	Disconnected chan struct{}
 
 	mu      sync.Mutex
 	streams map[common.UUID]string
@@ -224,11 +221,11 @@ func StartCollector(t testing.TB, readTimeout time.Duration) *Collector {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	c := &Collector{Addr: ln.Addr().String(), Disconnected: make(chan struct{}, 64),
+	c := &Collector{Addr: ln.Addr().String(),
 		streams: map[common.UUID]string{}, data: map[string][]byte{}}
 	svc := server.PrepareServer(context.Background(), server.ConnectionOpts{
 		Timeout: wireio.TcpTimeout{ReadTimeout: readTimeout, WriteTimeout: 2 * time.Second},
-		Logger:  &testkit.WireLogger{},
+		Logger:  silent{},
 	}, c)
 	go func() {
 		for {
@@ -274,10 +271,14 @@ func (c *Collector) AppendData(_ context.Context, _ *server.ConnectedPod, h comm
 	return len(chunk), nil
 }
 
-// PodDisconnected signals Disconnected.
-func (c *Collector) PodDisconnected(context.Context, *server.ConnectedPod) {
-	c.Disconnected <- struct{}{}
-}
+// PodDisconnected does nothing.
+func (c *Collector) PodDisconnected(context.Context, *server.ConnectedPod) {}
+
+// silent is a log.Logger that drops every record.
+type silent struct{}
+
+func (silent) Enabled(context.Context, log.Level) bool { return false }
+func (silent) Log(context.Context, log.Level, string)  {}
 
 // ReceivedCommand does nothing.
 func (c *Collector) ReceivedCommand(context.Context, protocol.Command, time.Duration, error) {}

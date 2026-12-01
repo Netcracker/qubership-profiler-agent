@@ -68,12 +68,13 @@ var surfaces = []surface{{
 	metrics:  "`profiler_tcp` metrics",
 	config:   profilertcp.NewFactory().CreateDefaultConfig(),
 	create: func(mp metric.MeterProvider) error {
-		d, err := tcp.NewDiscarder(0, 1, mp, zap.NewNop())
+		shared, err := telemetry.New(mp, tcp.Scope, string(rules.TCP))
 		if err != nil {
 			return err
 		}
+		d := tcp.NewDiscarder(0, 1, shared, zap.NewNop())
 		_, err = tcp.New(tcp.Config{MaxConnections: 1, CopyBufferSize: 1},
-			rules.NewPolicy(rules.Discard, nil, false, func() {}), d, mp, zap.NewNop())
+			rules.NewPolicy(rules.Discard, nil, false, func() {}), d, shared, mp, zap.NewNop())
 		return err
 	},
 	labels: map[string]map[string][]string{

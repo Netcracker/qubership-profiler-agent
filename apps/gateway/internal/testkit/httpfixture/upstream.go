@@ -100,9 +100,6 @@ func (u *Upstream) Conns() int64 { return u.conns.Load() }
 // stalls the TLS handshake.
 func (u *Upstream) TLSURL() *url.URL { return &url.URL{Scheme: "https", Host: u.URL.Host} }
 
-// Done is closed when the test ends.
-func (u *Upstream) Done() <-chan struct{} { return u.done }
-
 // Conn is one accepted upstream connection.
 type Conn struct {
 	net.Conn

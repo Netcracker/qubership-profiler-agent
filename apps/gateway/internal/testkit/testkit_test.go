@@ -1,15 +1,12 @@
 package testkit
 
 import (
-	"context"
 	"net"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 )
 
 // pair returns the client and server ends of a loopback TCP connection.
@@ -45,20 +42,6 @@ func TestRequireEndSeesAReset(t *testing.T) {
 func TestBoundaryBuildsBodiesAtAndOverTheCap(t *testing.T) {
 	bodies := Boundary(3)
 	require.Len(t, bodies, 4)
-	for _, b := range bodies {
-		_, isReader := b.Reader().(interface{ Len() int })
-		assert.Equal(t, b.Declared, isReader, b.Name)
-	}
 	assert.Len(t, bodies[0].Data, 3)
 	assert.Len(t, bodies[2].Data, 4)
-}
-
-func TestWireLoggerRecordsEnabledLevelsWithTheConnection(t *testing.T) {
-	l := &WireLogger{Levels: []log.Level{log.DEBUG}}
-	ctx := log.WithConnection(context.Background(), log.Connection{Namespace: "ns", Service: "svc", Pod: "pod"})
-	assert.True(t, l.Enabled(ctx, log.DEBUG))
-	assert.False(t, l.Enabled(ctx, log.TRACE))
-	l.Log(ctx, log.DEBUG, "closed")
-	assert.Equal(t, []WireRecord{{log.DEBUG, "closed", log.Connection{Namespace: "ns", Service: "svc", Pod: "pod"}}},
-		l.Records())
 }

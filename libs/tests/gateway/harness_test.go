@@ -178,8 +178,8 @@ func writeRules(t *testing.T, dir, rules string) {
 
 // family is one metric family of a scrape.
 type family struct {
-	typ, help string
-	series    []series
+	typ    string
+	series []series
 }
 
 type series struct {
@@ -212,7 +212,7 @@ func tryScrape(addr string) (metrics, error) {
 	}
 	m := metrics{}
 	for name, mf := range mfs {
-		f := family{typ: mf.GetType().String(), help: mf.GetHelp()}
+		f := family{typ: mf.GetType().String()}
 		for _, s := range mf.GetMetric() {
 			labels := map[string]string{}
 			for _, l := range s.GetLabel() {

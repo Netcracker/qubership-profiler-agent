@@ -29,11 +29,7 @@ const pod = "pod-1_1700000000000"
 // discarding replaces the harness discarder with the real one.
 func (h *harness) discarding() *harness {
 	h.t.Helper()
-	d, err := NewDiscarder(0, server.DefaultRequiredRotationSize, h.mp, h.logger)
-	if err != nil {
-		h.t.Fatalf("new discarder: %v", err)
-	}
-	h.srv.discarder = d
+	h.srv.discarder = NewDiscarder(0, server.DefaultRequiredRotationSize, h.shared, h.logger)
 	return h
 }
 

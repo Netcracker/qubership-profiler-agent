@@ -115,8 +115,8 @@ type Server struct {
 
 // New returns a server that has not started accepting. discarder is
 // required, because a rules file loaded later can discard any session.
-func New(cfg Config, policy *rules.Policy, discarder Discarder, mp metric.MeterProvider,
-	logger *zap.Logger) (*Server, error) {
+func New(cfg Config, policy *rules.Policy, discarder Discarder, shared *telemetry.Shared,
+	mp metric.MeterProvider, logger *zap.Logger) (*Server, error) {
 	switch {
 	case policy == nil || discarder == nil:
 		return nil, errors.New("tcp: the policy and the discarder are required")
@@ -125,10 +125,6 @@ func New(cfg Config, policy *rules.Policy, discarder Discarder, mp metric.MeterP
 	case cfg.MaxConnections <= 0 || cfg.CopyBufferSize <= 0:
 		return nil, fmt.Errorf("tcp: max connections %d and copy buffer size %d must be positive",
 			cfg.MaxConnections, cfg.CopyBufferSize)
-	}
-	shared, err := telemetry.New(mp, Scope, string(rules.TCP))
-	if err != nil {
-		return nil, err
 	}
 	m := mp.Meter(Scope)
 	var errs [3]error

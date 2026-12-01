@@ -33,17 +33,18 @@ func NewFactory() extension.Factory {
 // goroutine; Start does both.
 func create(_ context.Context, set extension.Settings, cfg component.Config) (extension.Extension, error) {
 	c := cfg.(*Config)
-	d, err := tcp.NewDiscarder(c.Discard.RotationPeriod, uint64(c.Discard.RequiredRotationSize), set.MeterProvider,
-		set.Logger)
+	shared, err := telemetry.New(set.MeterProvider, tcp.Scope, string(rules.TCP))
 	if err != nil {
 		return nil, err
 	}
-	return &tcpExtension{cfg: c, set: set, discarder: d}, nil
+	d := tcp.NewDiscarder(c.Discard.RotationPeriod, uint64(c.Discard.RequiredRotationSize), shared, set.Logger)
+	return &tcpExtension{cfg: c, set: set, shared: shared, discarder: d}, nil
 }
 
 type tcpExtension struct {
 	cfg       *Config
 	set       extension.Settings
+	shared    *telemetry.Shared
 	discarder *server.Service
 	watcher   *rules.Watcher
 	srv       *tcp.Server
@@ -53,11 +54,7 @@ type tcpExtension struct {
 // background. Only a bind failure or an unwatchable rules directory fails
 // Start; a rules file that fails to load reports a recoverable error status.
 func (e *tcpExtension) Start(_ context.Context, host component.Host) error {
-	cfg, logger, mp := e.cfg, e.set.Logger, e.set.MeterProvider
-	shared, err := telemetry.New(mp, tcp.Scope, string(rules.TCP))
-	if err != nil {
-		return err
-	}
+	cfg, logger, shared := e.cfg, e.set.Logger, e.shared
 	inline, err := rules.Inline(cfg.Rules, rules.TCP)
 	if err != nil {
 		return err
@@ -75,7 +72,7 @@ func (e *tcpExtension) Start(_ context.Context, host component.Host) error {
 		HalfCloseTimeout:     cfg.HalfCloseTimeout,
 		MaxConnections:       cfg.MaxConnections,
 		CopyBufferSize:       int(cfg.CopyBufferSize),
-	}, policy, e.discarder, mp, logger)
+	}, policy, e.discarder, shared, e.set.MeterProvider, logger)
 	if err != nil {
 		return err
 	}
@@ -90,6 +87,10 @@ func (e *tcpExtension) Start(_ context.Context, host component.Host) error {
 	}
 	ln, err := net.Listen("tcp", cfg.Endpoint)
 	if err != nil {
+		if e.watcher != nil {
+			err = errors.Join(err, e.watcher.Close())
+			e.watcher = nil
+		}
 		return err
 	}
 	e.srv = srv

@@ -2,6 +2,7 @@ package profilertcp
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -280,4 +281,26 @@ func TestRulesEditMovesAConnectedAgentToDiscardAndBack(t *testing.T) {
 	}
 	testkit.RequireMetric(t, s.reader, tcp.ConnectionsTotal, map[string]string{"mode": "passthrough"}, 2)
 	testkit.RequireMetric(t, s.reader, tcp.ConnectionsTotal, map[string]string{"mode": "discard"}, 1)
+}
+
+func TestBindFailureStopsTheRulesWatcher(t *testing.T) {
+	cfg := validConfig()
+	cfg.Endpoint = tcpfixture.ClosedAddr(t)
+	ln, err := net.Listen("tcp", cfg.Endpoint)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	cfg.RulesFile = filepath.Join(t.TempDir(), "rules.yaml")
+	writeRules(t, cfg.RulesFile, "rules: [{match: {namespace: ns}, mode: discard}]")
+	set := extensiontest.NewNopSettings(componentType)
+	var logs *observer.ObservedLogs
+	set.Logger, logs = testkit.NewLogger(zapcore.DebugLevel)
+	ext, err := NewFactory().Create(context.Background(), set, cfg)
+	require.NoError(t, err)
+
+	assert.ErrorContains(t, ext.Start(context.Background(), componenttest.NewNopHost()), "address already in use")
+	require.Equal(t, 1, logs.FilterMessage("Loaded the rules file").Len())
+	writeRules(t, cfg.RulesFile, "rules: [{match: {namespace: other}, mode: discard}]")
+	assert.Never(t, func() bool { return logs.FilterMessage("Loaded the rules file").Len() > 1 },
+		300*time.Millisecond, 10*time.Millisecond, "the rules watcher still runs after the failed Start")
+	assert.NoError(t, ext.Shutdown(context.Background()))
 }

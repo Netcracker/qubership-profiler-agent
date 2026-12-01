@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
@@ -13,7 +12,6 @@ import (
 	protocol "github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol"
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/server"
 
-	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/rules"
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/telemetry"
 )
 
@@ -24,18 +22,14 @@ import (
 // adds to the discarded bytes. rotationPeriod and rotationSize go to the
 // agent in the INIT_STREAM_V2 reply; rotationPeriod is cut to whole
 // milliseconds. The server's records go to logger at their own level.
-func NewDiscarder(rotationPeriod time.Duration, rotationSize uint64, mp metric.MeterProvider,
-	logger *zap.Logger) (*server.Service, error) {
-	shared, err := telemetry.New(mp, Scope, string(rules.TCP))
-	if err != nil {
-		return nil, err
-	}
+func NewDiscarder(rotationPeriod time.Duration, rotationSize uint64, shared *telemetry.Shared,
+	logger *zap.Logger) *server.Service {
 	return server.PrepareServer(context.Background(), server.ConnectionOpts{
 		Timeout:              server.DefaultAgentTimeout,
 		RotationPeriod:       uint64(rotationPeriod.Milliseconds()),
 		RequiredRotationSize: rotationSize,
 		Logger:               zapLogger{logger},
-	}, discardListener{shared}), nil
+	}, discardListener{shared})
 }
 
 // discardListener is a server.Listener that keeps nothing and counts every

@@ -34,8 +34,8 @@ const (
 // DefaultAgentTimeout holds the agent-socket deadlines of the collector. The
 // read timeout exceeds the agent's keep-alive cadence, so an idle but healthy
 // connection is not dropped. The server applies ReadTimeout to every read and
-// WriteTimeout to every write; ConnectTimeout and SessionTimeout are used by
-// the emulator's dial.
+// WriteTimeout to every write. ConnectTimeout and SessionTimeout stay in the
+// set for callers that dial with it, such as the emulator's ConnectionOpts.
 var DefaultAgentTimeout = io.TcpTimeout{
 	ConnectTimeout: 10 * time.Second,
 	SessionTimeout: 60 * time.Second,

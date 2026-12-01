@@ -11,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -21,6 +19,7 @@ import (
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/dumps"
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/rules"
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/telemetry"
+	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/testkit"
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/testkit/httpfixture"
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/units"
 )
@@ -130,30 +129,8 @@ func (g *gateway) decided(t *testing.T, d time.Duration, outcome string) map[str
 // sum returns the value of the int64 sum name with exactly labels, or 0.
 func (g *gateway) sum(t *testing.T, name string, labels map[string]string) int64 {
 	t.Helper()
-	var rm metricdata.ResourceMetrics
-	if err := g.reader.Collect(context.Background(), &rm); err != nil {
-		t.Fatal(err)
-	}
-	var kvs []attribute.KeyValue
-	for k, v := range labels {
-		kvs = append(kvs, attribute.String(k, v))
-	}
-	want := attribute.NewSet(kvs...)
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name != name {
-				continue
-			}
-			if s, ok := m.Data.(metricdata.Sum[int64]); ok {
-				for _, dp := range s.DataPoints {
-					if dp.Attributes.Equals(&want) {
-						return dp.Value
-					}
-				}
-			}
-		}
-	}
-	return 0
+	v, _ := testkit.Sum(t, g.reader, name, labels)
+	return v
 }
 
 var dumpsSurface = map[string]string{"surface": "dumps"}

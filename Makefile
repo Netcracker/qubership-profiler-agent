@@ -544,14 +544,12 @@ GO_MODULES := . libs/wire apps/gateway
 # keeps those tests compiling.
 GO_VET_TAGS := smoke,smoke_realagent,smoke_realagent_v313,adversarial,integration,smoke_gateway,load
 
-.PHONY: go-modules test-go test-go-race vet-go go-modules-check
-go-modules:
-	@echo $(GO_MODULES)
-
+.PHONY: test-go test-go-race vet-go go-modules-check
 test-go:
 	@set -e; for m in $(GO_MODULES); do echo "==> go test $$m"; (cd $$m && go test ./...); done
 
-# -race needs cgo, so CI runs this target and a local build may not.
+# The local equivalent of the CI race runs. -race needs cgo, which a local
+# build may lack.
 test-go-race:
 	@set -e; for m in $(GO_MODULES); do echo "==> go test -race $$m"; (cd $$m && go test -race ./...); done
 

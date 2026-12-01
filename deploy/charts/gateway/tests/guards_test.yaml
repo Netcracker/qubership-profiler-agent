@@ -109,7 +109,7 @@ tests:
       dumps.mode: drop
     asserts:
       - failedTemplate:
-          errorPattern: 'dumps.mode is "drop"; use passthrough or discard'
+          errorPattern: 'profiler_dumps mode is "drop"; use passthrough or discard'
 
   - it: accepts the discard dumps mode
     template: templates/deployment.yaml
@@ -258,7 +258,7 @@ tests:
       tcp.mode: reject
     asserts:
       - failedTemplate:
-          errorPattern: 'tcp.mode is "reject"; use passthrough or discard'
+          errorPattern: 'profiler_tcp mode is "reject"; use passthrough or discard'
 
   - it: accepts the discard tcp mode
     template: templates/deployment.yaml

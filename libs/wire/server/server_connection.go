@@ -483,11 +483,7 @@ func (sc *ConnectionHandler) Close() (err error) {
 
 // logf formats a record only when the logger accepts its level.
 func (sc *ConnectionHandler) logf(ctx context.Context, level log.Level, format string, a ...any) {
-	logger := sc.opts.Logger
-	if logger == nil {
-		logger = log.Stdout
-	}
-	if logger.Enabled(ctx, level) {
+	if logger := sc.opts.Logger; logger.Enabled(ctx, level) {
 		logger.Log(ctx, level, fmt.Sprintf(format, a...))
 	}
 }

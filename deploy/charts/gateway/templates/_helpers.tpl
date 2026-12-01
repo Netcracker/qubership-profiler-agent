@@ -244,9 +244,6 @@ otlp_grpc/upstream exporters are declared only when a pipeline uses them.
 {{- $serviceExtensions := list "health_check" -}}
 {{- $dumps := .Values.dumps -}}
 {{- if $dumps.enabled -}}
-{{- if not (has (toString $dumps.mode) (list "passthrough" "discard")) -}}
-{{- fail (printf "dumps.mode is %q; use passthrough or discard" (toString $dumps.mode)) -}}
-{{- end -}}
 {{- $d := dict
   "endpoint" "0.0.0.0:8080"
   "mode" $dumps.mode
@@ -263,9 +260,6 @@ otlp_grpc/upstream exporters are declared only when a pipeline uses them.
 {{- end -}}
 {{- $tcp := .Values.tcp -}}
 {{- if $tcp.enabled -}}
-{{- if not (has (toString $tcp.mode) (list "passthrough" "discard")) -}}
-{{- fail (printf "tcp.mode is %q; use passthrough or discard" (toString $tcp.mode)) -}}
-{{- end -}}
 {{- $t := dict
   "endpoint" "0.0.0.0:1715"
   "mode" $tcp.mode

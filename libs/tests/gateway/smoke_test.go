@@ -361,12 +361,7 @@ func startCollector(t *testing.T) (*upstreamCollector, int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	u := &upstreamCollector{MockServerListener: integration.CreateMockServerListener()}
-	sc := server.PrepareServer(ctx, server.ConnectionOpts{Timeout: wireio.TcpTimeout{
-		ConnectTimeout: 10 * time.Second,
-		SessionTimeout: 60 * time.Second,
-		ReadTimeout:    40 * time.Second,
-		WriteTimeout:   2 * time.Second,
-	}}, u)
+	sc := server.PrepareServer(ctx, server.ConnectionOpts{Timeout: server.DefaultAgentTimeout}, u)
 	go func() { _ = sc.Start(ctx) }()
 	t.Cleanup(sc.Stop)
 	require.Eventually(t, func() bool { return sc.Addr() != nil }, 10*time.Second, 10*time.Millisecond)

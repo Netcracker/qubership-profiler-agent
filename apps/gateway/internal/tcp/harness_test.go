@@ -8,7 +8,6 @@ import (
 	"time"
 
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -36,7 +35,7 @@ type harness struct {
 	addr   string
 	ups    <-chan *net.TCPConn
 	reader *sdkmetric.ManualReader
-	mp     *sdkmetric.MeterProvider
+	shared *telemetry.Shared
 	logger *zap.Logger
 	policy *rules.Policy
 	logs   *observer.ObservedLogs
@@ -67,11 +66,15 @@ func newHarness(t testing.TB, cfg func(*Config)) *harness {
 	logger, logs := testkit.NewLogger(zapcore.DebugLevel)
 	policy := rules.NewPolicy(rules.Passthrough, nil, true, func() {})
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	srv, err := New(c, policy, failDiscarder{t}, mp, logger)
+	shared, err := telemetry.New(mp, Scope, string(rules.TCP))
+	if err != nil {
+		t.Fatalf("new shared metrics: %v", err)
+	}
+	srv, err := New(c, policy, failDiscarder{t}, shared, mp, logger)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	h := &harness{t: t, srv: srv, ups: ups, reader: reader, mp: mp, logger: logger, policy: policy, logs: logs,
+	h := &harness{t: t, srv: srv, ups: ups, reader: reader, shared: shared, logger: logger, policy: policy, logs: logs,
 		ends: make(chan string, 64)}
 	srv.onEnd = func(reason string) { h.ends <- reason }
 	return h
@@ -192,22 +195,9 @@ func (h *harness) requireEnded(reason string, st state, upstreamErrors int64, le
 // recorded counts as 0.
 func requireCount(t testing.TB, reader *sdkmetric.ManualReader, name string, labels map[string]string, want int64) {
 	t.Helper()
-	if want == 0 {
-		var rm metricdata.ResourceMetrics
-		if err := reader.Collect(context.Background(), &rm); err != nil {
-			t.Fatalf("collect metrics: %v", err)
-		}
-		found := false
-		for _, sm := range rm.ScopeMetrics {
-			for _, m := range sm.Metrics {
-				found = found || m.Name == name
-			}
-		}
-		if !found {
-			return
-		}
+	if got, _ := testkit.Sum(t, reader, name, labels); got != want {
+		t.Fatalf("metric %s%v = %d; want %d", name, labels, got, want)
 	}
-	testkit.RequireMetric(t, reader, name, labels, want)
 }
 
 func write(t testing.TB, c net.Conn, b []byte) {
