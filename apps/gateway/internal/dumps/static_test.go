@@ -1,11 +1,14 @@
 package dumps_test
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,5 +152,53 @@ func TestStaticRejects(t *testing.T) {
 			}
 			requireStatus(t, c, long, tc.status)
 		})
+	}
+}
+
+func TestStaticRejectsARequestWithABody(t *testing.T) {
+	var hits atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "hello")
+	}))
+	t.Cleanup(up.Close)
+	base, _ := url.Parse(up.URL)
+	g := start(t, config(base))
+
+	for name, length := range map[string]int64{"declared body never sent": 10, "chunked body": -1} {
+		t.Run(name, func(t *testing.T) {
+			c := httpfixture.Dial(t, g.addr)
+			if err := c.Headers(http.MethodGet, download, nil, length); err != nil {
+				t.Fatal(err)
+			}
+			if length < 0 {
+				if err := c.Body([]byte("x")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resp, _ := requireStatus(t, c, budget+margin, http.StatusBadRequest)
+			if !resp.Close {
+				t.Fatal("the answer does not close the connection")
+			}
+			// The server closes the connection once the read deadline ends the
+			// body discard, so no goroutine is left serving it.
+			if err := c.SetReadDeadline(time.Now().Add(budget + margin)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.R.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("the connection is still open: %v", err)
+			}
+		})
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the upstream got %d requests; want none", n)
+	}
+
+	c := httpfixture.Dial(t, g.addr)
+	if err := c.Headers(http.MethodGet, download, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := requireStatus(t, c, long, http.StatusOK); string(body) != "hello" {
+		t.Fatalf("a GET without a body got %q; want the upstream answer", body)
 	}
 }

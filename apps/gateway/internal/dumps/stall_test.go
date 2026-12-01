@@ -448,7 +448,9 @@ func TestSlowButMovingUploadsAreForwarded(t *testing.T) {
 				_ = c.Raw("x")
 			}
 		})
-		g := start(t, config(u.URL))
+		cfg := config(u.URL)
+		cfg.ResponseHeaderTimeout = long // this row times the response body, not the header wait
+		g := start(t, cfg)
 		c := httpfixture.Dial(t, g.addr)
 		if err := c.Send(http.MethodPut, tdPath, nil, []byte("a"), false); err != nil {
 			t.Fatal(err)

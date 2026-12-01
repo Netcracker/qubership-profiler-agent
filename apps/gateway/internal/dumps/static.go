@@ -11,8 +11,14 @@ import (
 type exchangeKey struct{}
 
 // serveStatic proxies a GET or HEAD download to the upstream. It takes no
-// slot, runs no rules, and reads no response body ahead.
+// slot, runs no rules, and reads no response body ahead. A request with a
+// body, declared or chunked, gets 400: the transport would read that body
+// with no budget.
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength != 0 {
+		s.reject(w, http.StatusBadRequest)
+		return
+	}
 	if s.cfg.Upstream == nil {
 		s.reject(w, http.StatusNotFound)
 		return

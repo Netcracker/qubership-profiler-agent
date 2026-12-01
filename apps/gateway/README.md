@@ -196,6 +196,7 @@ the body, and for each write to the client.
 
 | Condition | Answer | `upstream_errors_total{surface="dumps"}` | Log |
 |---|---|---|---|
+| The request has a body, declared or chunked | 400 through the reject path, with `Connection: close`; the upstream sees nothing | no | none |
 | Upstream status S | S, body streamed | no | debug |
 | Upstream fault before the headers | 502 | +1 | warn |
 | Upstream fault after the headers were sent | abort: the client sees a cut response, never a complete one | +1 | warn |
