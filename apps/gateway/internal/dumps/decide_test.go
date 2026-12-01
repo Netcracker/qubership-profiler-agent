@@ -302,6 +302,10 @@ func TestIdentityNeedsNineSegments(t *testing.T) {
 	if id != want || typ != "hprof" {
 		t.Fatalf("got %+v %s", id, typ)
 	}
+	if id, typ := identify("/diagnostic/ns/2026/11/30/10/00/00/pod-1_1732924800000/heap.hprof.zip/",
+		"/diagnostic"); id != want || typ != "hprof" {
+		t.Fatalf("a trailing slash: got %+v %s", id, typ)
+	}
 	id, _ = identify("/diagnostic/ns/2026/11/30/10/00/pod/gc.log", "/diagnostic")
 	if id.Namespace.Present || id.Pod.Present || id.DumpType != rules.Some("gc") {
 		t.Fatalf("eight segments: got %+v", id)

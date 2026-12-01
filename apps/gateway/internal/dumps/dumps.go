@@ -223,9 +223,10 @@ func (s *Server) target(in *url.URL) string {
 const dumpPathSegments = 9
 
 // identify returns the identity and dump type of an upload path below
-// prefix. Namespace and pod are absent unless the path has nine segments.
+// prefix. One trailing slash is ignored. Namespace and pod are absent unless
+// the path has nine segments.
 func identify(p, prefix string) (rules.Identity, string) {
-	seg := strings.Split(strings.TrimPrefix(p[len(prefix):], "/"), "/")
+	seg := strings.Split(strings.TrimSuffix(strings.TrimPrefix(p[len(prefix):], "/"), "/"), "/")
 	t := dumpType(seg[len(seg)-1])
 	id := rules.Identity{DumpType: rules.Some(t)}
 	if len(seg) == dumpPathSegments {

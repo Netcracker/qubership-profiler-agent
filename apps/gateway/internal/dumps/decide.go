@@ -34,6 +34,10 @@ const (
 	phaseResponseBody    = "response_body"
 	phaseDrain           = "drain"
 	phaseRespond         = "respond"
+	// phaseSlotWait has no leg: a local timer in the slot wait owns its
+	// budget. It names a client fault only, for a client that left during
+	// the wait.
+	phaseSlotWait = "slot_wait"
 )
 
 // drop is why the gateway chose not to forward an upload.

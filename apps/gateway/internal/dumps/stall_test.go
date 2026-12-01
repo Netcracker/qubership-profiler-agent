@@ -94,7 +94,10 @@ func TestClientStallMidBodyFreesTheSlot(t *testing.T) {
 	g.requireForwarded(t, u)
 }
 
-func TestClientThatStopsReadingTheResponseFreesTheSlot(t *testing.T) {
+// An upload answer is at most 64 KiB and fits the loopback socket buffers, so
+// the respond phase never blocks here; the static route's "client stops
+// reading" row covers that phase.
+func TestUploadIsForwardedWhenTheClientDoesNotReadTheAnswer(t *testing.T) {
 	u := httpfixture.StartUpstream(t, answer201)
 	g := start(t, config(u.URL))
 	c := httpfixture.Dial(t, g.addr)
@@ -269,7 +272,7 @@ func TestEarlyAnswersComeAfterTheDrain(t *testing.T) {
 
 func TestOverConcurrency(t *testing.T) {
 	const wait = 200 * time.Millisecond
-	setup := func(t *testing.T) (*gateway, *httpfixture.Upstream, chan struct{}) {
+	setup := func(t *testing.T, slotWait time.Duration) (*gateway, *httpfixture.Upstream, chan struct{}) {
 		release := make(chan struct{})
 		u := httpfixture.StartUpstream(t, sequence(func(c *httpfixture.Conn) {
 			if _, err := c.Receive(); err == nil {
@@ -281,7 +284,7 @@ func TestOverConcurrency(t *testing.T) {
 			}
 		}, answer201))
 		cfg := config(u.URL)
-		cfg.SlotWaitTimeout = wait
+		cfg.SlotWaitTimeout = slotWait
 		cfg.ResponseHeaderTimeout = long
 		g := start(t, cfg)
 		holder := httpfixture.Dial(t, g.addr)
@@ -293,7 +296,7 @@ func TestOverConcurrency(t *testing.T) {
 	}
 
 	t.Run("a slot frees during the wait", func(t *testing.T) {
-		g, u, release := setup(t)
+		g, u, release := setup(t, wait)
 		c := httpfixture.Dial(t, g.addr)
 		if err := c.Send(http.MethodPut, tdPath, nil, []byte("second"), false); err != nil {
 			t.Fatal(err)
@@ -303,7 +306,7 @@ func TestOverConcurrency(t *testing.T) {
 		requireReceived(t, u, "second")
 	})
 	t.Run("no slot frees for a thread dump", func(t *testing.T) {
-		g, u, _ := setup(t)
+		g, u, _ := setup(t, wait)
 		c := httpfixture.Dial(t, g.addr)
 		body := []byte("thread dump")
 		if err := c.Headers(http.MethodPut, tdPath, nil, int64(len(body))); err != nil {
@@ -318,7 +321,7 @@ func TestOverConcurrency(t *testing.T) {
 		}
 	})
 	t.Run("no slot frees for a heap dump", func(t *testing.T) {
-		g, u, _ := setup(t)
+		g, u, _ := setup(t, wait)
 		c := httpfixture.Dial(t, g.addr)
 		if err := c.Headers(http.MethodPut, dumpPath("ns", "heap.hprof"), nil, 1000); err != nil {
 			t.Fatal(err)
@@ -335,7 +338,7 @@ func TestOverConcurrency(t *testing.T) {
 		}
 	})
 	t.Run("a drain whose client stalls", func(t *testing.T) {
-		g, _, _ := setup(t)
+		g, _, _ := setup(t, wait)
 		c := httpfixture.Dial(t, g.addr)
 		if err := c.Headers(http.MethodPut, tdPath, nil, 100); err != nil {
 			t.Fatal(err)
@@ -348,6 +351,23 @@ func TestOverConcurrency(t *testing.T) {
 			t.Fatalf("phase %v", f["phase"])
 		}
 		requireNoAnswer(t, c)
+	})
+	t.Run("a client that leaves during the wait", func(t *testing.T) {
+		g, u, _ := setup(t, long)
+		c := httpfixture.Dial(t, g.addr)
+		// The server notices a closed connection only after the body ends,
+		// so the upload has an empty body.
+		if err := c.Headers(http.MethodPut, tdPath, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		<-time.After(budget) // the upload waits for the slot
+		_ = c.Close()
+		if f := g.decided(t, margin, "client_aborted"); f["phase"] != "slot_wait" {
+			t.Fatalf("phase %v", f["phase"])
+		}
+		if u.Conns() != 1 {
+			t.Fatalf("%d upstream connections; want only the holder's", u.Conns())
+		}
 	})
 }
 

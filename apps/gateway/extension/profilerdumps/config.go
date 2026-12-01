@@ -143,23 +143,20 @@ func (c *Config) Validate() error {
 }
 
 // checkUpstream reports why raw is not a usable upstream URL. Its messages
-// carry no part of raw that may hold credentials.
+// carry no part of raw, which may hold a credential in its userinfo or its
+// query. The parse error is dropped for the same reason: it quotes raw.
 func checkUpstream(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return fmt.Errorf("upstream is not a valid URL: %w", err)
+		return errors.New("upstream is not a valid URL")
 	}
 	switch {
 	case u.User != nil:
 		return errors.New("upstream must not carry userinfo; the URL would reach the logs")
-	case u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
-		return fmt.Errorf("upstream %q must be an http or https URL with a host", u.Redacted())
+	case u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "":
+		return errors.New("upstream must be an http or https URL with a host")
 	case strings.ContainsAny(raw, "?#"):
-		return fmt.Errorf("upstream %q must not carry a query or a fragment", u.Redacted())
+		return errors.New("upstream must not carry a query or a fragment")
 	}
 	return nil
 }

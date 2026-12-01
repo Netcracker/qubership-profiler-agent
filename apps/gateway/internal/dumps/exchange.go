@@ -169,7 +169,13 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		s.forward(x, r, math.MaxInt64)
 	case r.ContentLength > limit:
 		d = dropCapDeclared
-	case !s.acquire():
+	case !s.acquire(r.Context()):
+		if r.Context().Err() != nil {
+			x.mu.Lock()
+			x.rec.clientFault = phaseSlotWait
+			x.mu.Unlock()
+			break
+		}
 		d = dropConcurrency
 	default:
 		func() {
@@ -187,8 +193,8 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 }
 
 // acquire takes a slot, waiting up to SlotWaitTimeout without reading the
-// client.
-func (s *Server) acquire() bool {
+// client. The wait also ends when ctx ends.
+func (s *Server) acquire(ctx context.Context) bool {
 	select {
 	case s.slots <- struct{}{}:
 	default:
@@ -200,6 +206,8 @@ func (s *Server) acquire() bool {
 		select {
 		case s.slots <- struct{}{}:
 		case <-t.C:
+			return false
+		case <-ctx.Done():
 			return false
 		}
 	}
