@@ -483,7 +483,11 @@ same way by both extensions (N3). Errors name the rule by its 1-based position. 
 - a rule's `mode` is not `passthrough` or `discard`;
 - a glob is invalid (`path.Match(p, "")` returns an error);
 - `dump_type` is an explicit empty list (it would otherwise match every type, TH103), or names an unknown type;
+- a key has a YAML null value, such as `namespace:` with nothing after it (it would otherwise match anything); the error
+  names the rule and the key;
 - no single surface evaluates all of the rule's keys (`service` together with `dump_type`, K-T5).
+
+A rule with no `match` keys is not a failure: it matches every identity on both surfaces.
 
 An omitted `dump_type` is normalized to "any" at load. Evaluation then never meets an empty list, and the "empty means
 any" meaning exists in one place (B-F83). An empty file means no rules.
@@ -856,18 +860,19 @@ own read and write deadlines and ends the session itself.
 ### 8.4 Session watchdog and budgets
 
 Each session has one watchdog and one timer. Both copy loops record a completed read or write as progress, and each
-marks whether it is blocked in a write. The dial runs under the session context with no dialer timeout of its own, so a
-close or an expiry cancels a pending dial (TH49). On expiry the watchdog claims the close with reason `expired` and the
-current state, which resets the agent leg and closes the upstream leg. That unblocks every pending read and write on
-both legs, including a write to an agent that stopped reading (K-T4) and a blocked relay write (TH77).
+records when its pending write started. A pending write expires its budget after the write started, whatever the other
+leg does. The dial runs under the session context with no dialer timeout of its own, so a close or an expiry cancels a
+pending dial (TH49). On expiry the watchdog claims the close with reason `expired` and the current state, which resets
+the agent leg and closes the upstream leg. That unblocks every pending read and write on both legs, including a write to
+an agent that stopped reading (K-T4) and a blocked relay write (TH77).
 
 | State | Budget key | Default | Kind | Why a healthy peer never reaches it |
 |---|---|---|---|---|
 | `handshake` | `handshake_timeout` | 10s | absolute | The agent writes the handshake in its constructor right after the connect. The collector would wait one 40 s read deadline; 10 s still leaves a healthy agent orders of magnitude of margin. |
 | `dial` | `connect_timeout` | 5s | absolute | Covers DNS, which Go resolves on every dial, with one 5 s resolver attempt to spare (D20). |
 | `upstream_reply` | `upstream_reply_timeout` | 30s | absolute | The agent's version read times out at 30 s, after which the agent abandons the socket (K-T3). |
-| `relay`, the agent-to-upstream copy blocked writing to the upstream | `upstream_write_timeout` | 10m | no progress | The collector stopped reading, for example under overload. Neither peer has a write timeout, so only the gateway bounds this. 10 minutes is nginx's default `proxy_timeout`; whether diag-proxy overrides it is unverified. |
-| `relay`, otherwise | `idle_timeout` | 60s | no progress | With both copies blocked in reads, a live Go collector ends a silent agent at its 40 s read deadline first. Past 60 s the collector is frozen or lacks that deadline. With the upstream-to-agent copy blocked writing, the agent stopped reading, and its own 30 s read timeout has long passed. |
+| `relay`, the agent-to-upstream copy blocked writing to the upstream | `upstream_write_timeout` | 10m | from the start of the pending write, whatever the other leg does | The collector stopped reading, for example under overload. Neither peer has a write timeout, so only the gateway bounds this. 10 minutes is nginx's default `proxy_timeout`; whether diag-proxy overrides it is unverified. |
+| `relay`, otherwise | `idle_timeout` | 60s | no progress; with the upstream-to-agent copy blocked writing, from the start of the pending write, whatever the other leg does | With both copies blocked in reads, a live Go collector ends a silent agent at its 40 s read deadline first. Past 60 s the collector is frozen or lacks that deadline. With the upstream-to-agent copy blocked writing, the agent stopped reading, and its own 30 s read timeout has long passed. |
 | `half_close` | `half_close_timeout` | 30s | absolute | The agent never half-closes (§2.4); a peer that does waits for the collector's answer within its own read timeout. Renames PR #1075's `finalAnswerTimeout` (TH124). |
 | `discard` | none | n/a | n/a | `libs/wire/server` applies `DefaultAgentTimeout`. |
 

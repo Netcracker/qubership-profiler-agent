@@ -25,7 +25,8 @@ rules:
 - `namespace`, `service`, and `pod` are globs in Go [`path.Match`](https://pkg.go.dev/path#Match) syntax.
   `dump_type` is a list of `hprof`, `td`, `gc`, and `other`.
 - `mode` is `passthrough` or `discard`.
-- The keys of one rule combine with AND. An omitted key matches anything.
+- The keys of one rule combine with AND. An omitted key matches anything, so a rule with no `match` keys matches
+  every identity on both extensions.
 - A rule never matches a key the source does not have, whatever its glob: `namespace: "*"` does not match an upload
   whose path carries no namespace.
 - The first matching rule of the file wins, then the first matching inline rule, then the extension's `mode`.
@@ -37,8 +38,9 @@ rules:
 
 The file holds one YAML document whose only key is `rules`. The gateway rejects the whole file when it has a second
 document or an unknown key, when a `mode` is not `passthrough` or `discard`, when a glob is invalid, when `dump_type` is
-an empty list or names an unknown type, or when one rule combines `service` with `dump_type`: no extension evaluates
-both. An empty file means no rules. Errors name a rule by its position, starting at 1.
+an empty list or names an unknown type, when a key has no value (`namespace:` with nothing after it), or when one rule
+combines `service` with `dump_type`: no extension evaluates both. An empty file means no rules. Errors name a rule by its
+position, starting at 1.
 
 Both extensions accept or reject a shared file the same way. Each then skips the rules with a key it does not evaluate:
 `profiler_dumps` skips rules with `service`, and `profiler_tcp` skips rules with `dump_type`. Inline rules are never

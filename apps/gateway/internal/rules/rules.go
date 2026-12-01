@@ -131,7 +131,56 @@ func Load(data []byte) (*File, error) {
 		}
 		return nil, err
 	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, err
+	}
+	if err := rejectNulls(&root); err != nil {
+		return nil, err
+	}
 	return New(doc.Rules)
+}
+
+// rejectNulls returns an error for a rule key or a match key with a null
+// value. The struct decoder turns a null into an omitted key, and an omitted
+// match key matches anything.
+func rejectNulls(root *yaml.Node) error {
+	if len(root.Content) == 0 || root.Content[0].Kind != yaml.MappingNode {
+		return nil
+	}
+	doc := root.Content[0].Content
+	for i := 0; i+1 < len(doc); i += 2 {
+		if doc[i].Value != "rules" || doc[i+1].Kind != yaml.SequenceNode {
+			continue
+		}
+		for pos, r := range doc[i+1].Content {
+			if k := nullKey(r); k != "" {
+				return fmt.Errorf("rule %d: %s has no value; set one or remove the key", pos+1, k)
+			}
+			for j := 0; j+1 < len(r.Content); j += 2 {
+				if r.Content[j].Value != "match" {
+					continue
+				}
+				if k := nullKey(r.Content[j+1]); k != "" {
+					return fmt.Errorf("rule %d: %s has no value; set one or remove the key", pos+1, k)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// nullKey returns the first key of mapping m whose value is null, or "".
+func nullKey(m *yaml.Node) string {
+	if m.Kind != yaml.MappingNode {
+		return ""
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if v := m.Content[i+1]; v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
+			return m.Content[i].Value
+		}
+	}
+	return ""
 }
 
 // New validates rules the same way Load does.

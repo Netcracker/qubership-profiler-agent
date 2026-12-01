@@ -52,11 +52,11 @@ type Config struct {
 	// UpstreamReplyTimeout bounds the upstream_reply state, from the replay
 	// of the handshake to the first upstream byte.
 	UpstreamReplyTimeout time.Duration
-	// IdleTimeout bounds the relay state without progress, unless the
-	// agent-to-upstream copy is blocked writing to the upstream.
+	// IdleTimeout bounds a write to the agent in the relay state from its
+	// start, and the relay state without progress while no write is pending.
 	IdleTimeout time.Duration
-	// UpstreamWriteTimeout bounds the relay state without progress while the
-	// agent-to-upstream copy is blocked writing to the upstream.
+	// UpstreamWriteTimeout bounds a write to the upstream in the relay state
+	// from its start.
 	UpstreamWriteTimeout time.Duration
 	// HalfCloseTimeout bounds the half_close state, from the agent's EOF to
 	// the upstream's.
@@ -230,16 +230,16 @@ func (s *Server) admit(c net.Conn) {
 			zap.Stringer("remote", c.RemoteAddr()), zap.Int("max_connections", s.cfg.MaxConnections))
 		return
 	}
-	ss := newSession(s, c)
+	// The shutdown check comes before newSession arms the watchdog, so an
+	// expiry never releases the slot this branch releases.
 	s.mu.Lock()
 	if s.shutdown {
 		s.mu.Unlock()
 		<-s.sem
-		ss.cancel()
-		ss.timer.Stop()
 		s.closedOnAccept(c, reasonShutdown)
 		return
 	}
+	ss := newSession(s, c)
 	s.sessions[ss] = struct{}{}
 	s.wg.Add(1)
 	s.mu.Unlock()

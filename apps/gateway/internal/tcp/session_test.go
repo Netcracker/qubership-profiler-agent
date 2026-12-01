@@ -264,6 +264,32 @@ func TestSessionEnds(t *testing.T) {
 			reason: reasonExpired, state: relay, level: zapcore.InfoLevel,
 		},
 		{
+			name: "a write to an agent that stopped reading expires at idle_timeout while the agent sends",
+			cfg:  func(c *Config) { c.IdleTimeout = budget },
+			run: func(h *harness) {
+				a, up := h.relay()
+				tcpfixture.Flood(up)
+				sent := trickle(a)
+				h.awaitEnd(2 * budget)
+				// Nothing reads the agent socket, so the reset fails its next write.
+				requireWriteReset(h.t, sent)
+			},
+			reason: reasonExpired, state: relay, level: zapcore.InfoLevel,
+		},
+		{
+			name: "a write to an upstream that stopped reading expires at upstream_write_timeout while it sends",
+			cfg:  func(c *Config) { c.UpstreamWriteTimeout = budget },
+			run: func(h *harness) {
+				a, up := h.relay()
+				flood := tcpfixture.Flood(a)
+				trickle(up)
+				h.awaitEnd(2 * budget)
+				// The agent is blocked writing, so the reset fails its write.
+				requireWriteReset(h.t, flood)
+			},
+			reason: reasonExpired, state: relay, upErrs: 1, level: zapcore.WarnLevel,
+		},
+		{
 			name: "an upstream that keeps its side open after the agent EOF expires",
 			cfg:  func(c *Config) { c.HalfCloseTimeout = budget },
 			run: func(h *harness) {
@@ -332,6 +358,37 @@ func TestSessionEnds(t *testing.T) {
 			row.run(h)
 			h.requireEnded(row.reason, row.state, row.upErrs, row.level)
 		})
+	}
+}
+
+// trickle writes one byte to c every 50 ms, so the session sees progress on
+// that leg, until a write fails. It sends the write error on the returned
+// channel.
+func trickle(c net.Conn) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := c.Write([]byte{0}); err != nil {
+				done <- err
+				return
+			}
+			<-time.After(50 * time.Millisecond)
+		}
+	}()
+	return done
+}
+
+// requireWriteReset fails the test unless the write that sends on failed
+// ends with a reset within the wait.
+func requireWriteReset(t testing.TB, failed <-chan error) {
+	t.Helper()
+	select {
+	case err := <-failed:
+		if !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("the agent write failed with %v; want a reset", err)
+		}
+	case <-time.After(wait):
+		t.Fatalf("the agent write did not fail within %v", wait)
 	}
 }
 

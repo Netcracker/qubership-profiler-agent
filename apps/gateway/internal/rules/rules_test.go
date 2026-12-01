@@ -47,12 +47,18 @@ func TestRulesGoldenAcceptance(t *testing.T) {
 		{"unknown match key", "rules: [{match: {container: a}, mode: discard}]", "field container not found"},
 		{"unknown top-level key", "rule: []", "field rule not found"},
 		{"second YAML document", "rules: []\n---\nrules: []\n", "the file holds more than one YAML document"},
+		{"null namespace", "rules:\n  - match:\n      namespace:\n    mode: discard\n",
+			"rule 1: namespace has no value; set one or remove the key"},
+		{"null dump_type", "rules: [{match: {namespace: a}, mode: discard}, {match: {dump_type: null}, mode: discard}]",
+			"rule 2: dump_type has no value; set one or remove the key"},
+		{"null match", "rules:\n  - match:\n    mode: discard\n", "rule 1: match has no value; set one or remove the key"},
 		{"not YAML", "rules: [", "yaml"},
 		{"empty file", "", ""},
 		{"no rules", "rules: []", ""},
 		{"comments only", "# no rules yet\n", ""},
 		{"shared file", readmeExample, ""},
 		{"passthrough rule", "rules: [{match: {namespace: a}, mode: passthrough}]", ""},
+		{"no match keys", "rules: [{match: {}, mode: discard}, {mode: discard}]", ""},
 	} {
 		passthrough := tc.name == "passthrough rule"
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,6 +156,15 @@ func TestRuleNeverMatchesAnAbsentKey(t *testing.T) {
 	assert.Equal(t, Passthrough, p.Eval(Identity{DumpType: Some("td")}))
 	// The empty string is a present value, and "*" matches it.
 	assert.Equal(t, Discard, p.Eval(Identity{Namespace: Some(""), DumpType: Some("td")}))
+}
+
+func TestRuleWithNoMatchKeysMatchesEveryIdentity(t *testing.T) {
+	for _, file := range []string{"rules: [{match: {}, mode: discard}]", "rules: [{mode: discard}]"} {
+		assert.Equal(t, Discard, policy(t, TCP, file).Eval(tcpID("ns", "svc", "pod_1")), file)
+		assert.Equal(t, Discard, policy(t, TCP, file).Eval(Identity{}), file)
+		assert.Equal(t, Discard, policy(t, Dumps, file).Eval(dumpsID("ns", "pod_1", "hprof")), file)
+		assert.Equal(t, Discard, policy(t, Dumps, file).Eval(Identity{DumpType: Some("td")}), file)
+	}
 }
 
 func TestDumpTypeMatchesOnlyTheListedTypes(t *testing.T) {

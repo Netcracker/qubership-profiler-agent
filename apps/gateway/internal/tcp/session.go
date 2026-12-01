@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -87,8 +88,9 @@ type session struct {
 	// leg, and agentSent the time of the last byte read from the agent. Both
 	// are offsets from start, so they use the monotonic clock.
 	progress, agentSent atomic.Int64
-	// upWriting and agentWriting mark a copy blocked writing to that leg.
-	upWriting, agentWriting atomic.Bool
+	// upWriteStart and agentWriteStart are the start of the pending write to
+	// that leg, as an offset from start, or -1 while no write is pending.
+	upWriteStart, agentWriteStart atomic.Int64
 	// replied is set by the first byte read from the upstream.
 	replied   atomic.Bool
 	forwarded atomic.Int64
@@ -112,6 +114,8 @@ type session struct {
 func newSession(s *Server, c net.Conn) *session {
 	ss := &session{srv: s, agent: c, start: time.Now(), state: handshake}
 	ss.ctx, ss.cancel = context.WithCancel(context.Background())
+	ss.upWriteStart.Store(-1)
+	ss.agentWriteStart.Store(-1)
 	ss.mu.Lock()
 	ss.timer = time.AfterFunc(s.cfg.HandshakeTimeout, ss.expire)
 	ss.mu.Unlock()
@@ -140,7 +144,8 @@ func (ss *session) end(decide func(st state) (ending, bool)) {
 	ss.timer.Stop()
 	ss.cancel()
 	// The record comes before the close, so a peer that sees the close also
-	// sees the counters.
+	// sees the counters. discard_ended is the exception: ServeConn has already
+	// closed the agent socket when the record runs.
 	ss.record(st, e)
 	if ss.up != nil {
 		_ = ss.up.Close()
@@ -233,11 +238,12 @@ func (ss *session) enter(st state) {
 // expire runs when the watchdog fires. A budget that has not run out re-arms
 // the timer; one that has ends the session with reason expired.
 //
-// In relay the budget runs from the last progress, and it is the
-// upstream_write_timeout while the agent-to-upstream copy is blocked writing
-// and the idle_timeout otherwise. Each switch between the two follows a
-// completed read or write, so re-arming at most the shorter budget ahead
-// never fires late.
+// In relay a pending write expires its budget after the write started,
+// whatever the other leg does: the upstream_write_timeout for a write to the
+// upstream, and the idle_timeout for a write to the agent. With no write
+// pending, the idle_timeout runs from the last progress. A write starts after
+// the timer was armed, and its budget is at least the shorter of the two, so
+// re-arming at most the shorter budget ahead never fires late.
 func (ss *session) expire() {
 	ss.end(func(st state) (ending, bool) {
 		cfg := &ss.srv.cfg
@@ -253,15 +259,23 @@ func (ss *session) expire() {
 		case halfClose:
 			due = ss.entered + cfg.HalfCloseTimeout
 		case relay:
-			budget := cfg.IdleTimeout
-			switch {
-			case ss.upWriting.Load():
-				budget = cfg.UpstreamWriteTimeout
-			case ss.agentWriting.Load():
-				// The agent stopped reading; the upstream is not to blame.
-				upstreamErr = false
+			const none = time.Duration(math.MaxInt64)
+			upDue, agentDue := none, none
+			if s := ss.upWriteStart.Load(); s >= 0 {
+				upDue = time.Duration(s) + cfg.UpstreamWriteTimeout
 			}
-			due = time.Duration(ss.progress.Load()) + budget
+			if s := ss.agentWriteStart.Load(); s >= 0 {
+				agentDue = time.Duration(s) + cfg.IdleTimeout
+			}
+			switch {
+			case agentDue < upDue:
+				// The agent stopped reading; the upstream is not to blame.
+				due, upstreamErr = agentDue, false
+			case upDue < none:
+				due = upDue
+			default:
+				due = time.Duration(ss.progress.Load()) + cfg.IdleTimeout
+			}
 			step = min(cfg.IdleTimeout, cfg.UpstreamWriteTimeout)
 		default:
 			return ending{}, false
@@ -380,7 +394,7 @@ func (s *Server) passthrough(ss *session, replay []byte) {
 }
 
 func (ss *session) agentToUpstream(up net.Conn, replay []byte) {
-	w := &legWriter{ss: ss, c: up, writing: &ss.upWriting, forward: true}
+	w := &legWriter{ss: ss, c: up, writeStart: &ss.upWriteStart, forward: true}
 	if _, err := w.Write(replay); err != nil {
 		ss.upstreamEnded(err)
 		return
@@ -398,7 +412,7 @@ func (ss *session) agentToUpstream(up net.Conn, replay []byte) {
 }
 
 func (ss *session) upstreamToAgent(up net.Conn) {
-	w := &legWriter{ss: ss, c: ss.agent, writing: &ss.agentWriting}
+	w := &legWriter{ss: ss, c: ss.agent, writeStart: &ss.agentWriteStart}
 	r := &legReader{ss: ss, c: up}
 	err := ss.srv.copy(w, r)
 	if w.err != nil {
@@ -487,21 +501,21 @@ func (r *legReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// legWriter writes one leg, marks the write pending while it blocks, and
-// records progress. forward counts the bytes as forwarded upstream. err
-// keeps the write error.
+// legWriter writes one leg, stores the start of the write in writeStart while
+// it blocks, and records progress. forward counts the bytes as forwarded
+// upstream. err keeps the write error.
 type legWriter struct {
-	ss      *session
-	c       net.Conn
-	writing *atomic.Bool
-	forward bool
-	err     error
+	ss         *session
+	c          net.Conn
+	writeStart *atomic.Int64
+	forward    bool
+	err        error
 }
 
 func (w *legWriter) Write(p []byte) (int, error) {
-	w.writing.Store(true)
+	w.writeStart.Store(int64(w.ss.now()))
 	n, err := w.c.Write(p)
-	w.writing.Store(false)
+	w.writeStart.Store(-1)
 	w.ss.progress.Store(int64(w.ss.now()))
 	if w.forward && n > 0 {
 		w.ss.forwarded.Add(int64(n))
