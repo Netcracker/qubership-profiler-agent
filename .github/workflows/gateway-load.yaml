@@ -6,7 +6,7 @@ name: Gateway Load
 # must finish within 5 minutes, and each concurrent upload must add less
 # than 128 KiB of RSS.
 on:
-  workflow_dispatch:
+  workflow_dispatch: {}
 
 concurrency:
   group: gateway-load-${{ github.ref }}

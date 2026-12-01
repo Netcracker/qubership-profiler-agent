@@ -1,4 +1,4 @@
-profiler_dumps:
+profiler_dumps: {}
 profiler_dumps/custom:
   endpoint: 127.0.0.1:9080
   upstream: https://dumps-collector.profiler.svc.cluster.local.:8080/store
@@ -18,9 +18,9 @@ profiler_dumps/custom:
     td: 64MiB
   max_concurrent_uploads: 4
   rules:
-    - match: {namespace: "load-test-*", dump_type: [hprof]}
+    - match: { namespace: "load-test-*", dump_type: [hprof] }
       mode: discard
-    - match: {pod: "billing-*"}
+    - match: { pod: "billing-*" }
       mode: passthrough
   rules_file: /etc/gateway/rules/rules.yaml
 profiler_dumps/unknown_key:

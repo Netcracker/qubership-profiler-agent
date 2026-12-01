@@ -52,7 +52,7 @@ shared, so an inline rule with a key the extension does not evaluate is a config
 ### Where the keys come from
 
 | Key | `profiler_tcp` | `profiler_dumps` |
-|---|---|---|
+| --- | --- | --- |
 | `namespace` | The handshake's namespace: the agent's `CLOUD_NAMESPACE` JVM property or env var, then `NAMESPACE`, then the namespace file, else `unknown`. Always present. | URL segment 1 after the path prefix, which diagtools builds from `CLOUD_NAMESPACE`, then `NAMESPACE`, then the service-account file, else `unknown`. Absent when the path does not have nine segments. |
 | `service` | The handshake's service: `MICROSERVICE_NAME`, then `SERVICE_NAME`, then a name derived from the server name, else `unknown`. It is not necessarily the Kubernetes Service name. Always present. | Absent, so rules with `service` apply to `profiler_tcp` only. |
 | `pod` | The handshake's pod cut at the first `_`. Always present. | URL segment 8 cut at the first `_`. Absent when the path does not have nine segments. |
@@ -95,7 +95,7 @@ port 8080. Every other path gets 404.
 ### `profiler_dumps` settings
 
 | Key | Default | Unit | Phase or peer timeout | Validation |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `endpoint` | `0.0.0.0:8080` | host:port | | non-empty |
 | `upstream` | none | URL | | `http` or `https` with a host; no userinfo, query, or fragment; required when `mode` is `passthrough` |
 | `mode` | `passthrough` | | | `passthrough` or `discard` |
@@ -151,7 +151,7 @@ The gateway reads every upload it admits to its end before it answers. In order:
 Each leg of an exchange has one phase at a time, and the phase selects its budget:
 
 | Leg | Phase | Budget key | Default | Runs while | Progress | On expiry |
-|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- |
 | client | request headers | `read_header_timeout` | 10s | headers arrive | none (absolute) | the connection is closed |
 | client | keep-alive idle between requests | `idle_timeout` | 60s | no request in progress | none | the connection is closed |
 | client | rejected request (400, 404, 405, 503) | `read_header_timeout`, then `Connection: close` | 10s | the server discards the unread body | none (absolute) | the connection is closed |
@@ -174,7 +174,7 @@ The first matching row decides the answer, the `outcome` label of `profiler_gate
 level:
 
 | # | Condition | Answer | Outcome | `upstream_errors_total` | Log |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | 1 | Body incomplete, or a client fault | abort, no status | `client_aborted` | +1 only if the upstream also failed | info |
 | 2 | Discarded by mode or rule, or by a passthrough rule without an upstream | 204 | `discarded` | no | debug |
 | 3 | No slot within `slot_wait_timeout` | 503 for `hprof`, else 204 | `over_concurrency` | no | warn, names `max_concurrent_uploads` and `slot_wait_timeout` |
@@ -195,7 +195,7 @@ The static route takes no slot, runs no rules, applies no cap, and streams the r
 the body, and for each write to the client.
 
 | Condition | Answer | `upstream_errors_total{surface="dumps"}` | Log |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | The request has a body, declared or chunked | 400 through the reject path, with `Connection: close`; the upstream sees nothing | no | none |
 | Upstream status S | S, body streamed | no | debug |
 | Upstream fault before the headers | 502 | +1 | warn |
@@ -211,7 +211,7 @@ with a discard collector that stores nothing.
 ### `profiler_tcp` settings
 
 | Key | Default | Unit | State or peer timeout | Validation |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `endpoint` | `0.0.0.0:1715` | host:port | | non-empty |
 | `upstream` | none | host:port | | `host:port` with a host and a port from 1 to 65535; required when `mode` is `passthrough` |
 | `mode` | `passthrough` | | | `passthrough` or `discard` |
@@ -242,7 +242,7 @@ collector's own deadlines: a 40 s read timeout and a 2 s write timeout.
 ### `profiler_tcp` modes
 
 | Mode | Backend load | Agent log | Dumper status | UI commands | Reversible |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | `passthrough` | full | quiet | alive | work | n/a |
 | `discard` | none | quiet | alive | lost | yes, on reconnect after a rules change |
 | refused or reset by the gateway | none | one warning until the next connect | dead, retries after 10 s | lost | yes, after the restart interval |
@@ -263,7 +263,7 @@ session was in. A reset makes the agent retry after its 10-second restart interv
 30-second read timeout first.
 
 | Reason | When | Agent leg | Upstream leg | `upstream_errors_total{surface="tcp"}` | Log |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | `refused` | over `max_connections` | reset | none | no | debug |
 | `bad_handshake` | bad or missing handshake | reset | none | no | debug for zero bytes, else info, at most once per minute |
 | `expired` | a state's budget ran out | reset | close | +1 in `dial`, `upstream_reply`, and `half_close`, and in `relay` unless the agent stopped reading; none in `handshake` | warn when it adds an upstream error, else info |
@@ -298,7 +298,7 @@ Counters carry `_total` in their names and set no unit.
 ### Shared metrics
 
 | Name | Instrument | Help text | Labels and values |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `profiler_gateway_bytes_forwarded_total` | counter | Bytes handed to the upstream: request bodies on dumps, agent-to-collector bytes on tcp. | `surface` = `dumps`, `tcp` |
 | `profiler_gateway_bytes_discarded_total` | counter | Bytes received and not handed to the upstream: discarded by mode or rule, over the size cap, over the concurrency cap, or drained after an upstream fault or an early answer. | `surface` = `dumps`, `tcp` |
 | `profiler_gateway_upstream_errors_total` | counter | Upstream failures: dial, TLS, timeouts, transport errors, an early 2xx on dumps, and an upstream that ends an agent session on tcp. | `surface` = `dumps`, `tcp` |
@@ -308,7 +308,7 @@ Counters carry `_total` in their names and set no unit.
 ### `profiler_dumps` metrics
 
 | Name | Instrument | Help text | Labels and values |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `profiler_gateway_uploads_in_flight` | up-down counter | Uploads that hold one of the max_concurrent_uploads slots now. | none |
 | `profiler_gateway_upload_bytes_total` | counter | Bytes of dump uploads received from clients, by dump type and outcome. | `dump_type` = `hprof`, `td`, `gc`, `other`; `outcome` = `forwarded`, `upstream_rejected`, `upstream_error`, `discarded`, `over_cap`, `over_concurrency`, `client_aborted` |
 
@@ -321,7 +321,7 @@ Counters carry `_total` in their names and set no unit.
 ### `profiler_tcp` metrics
 
 | Name | Instrument | Help text | Labels and values |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `profiler_gateway_connections_active` | up-down counter | Agent sessions open now, by mode. | `mode` = `passthrough`, `discard` |
 | `profiler_gateway_connections_total` | counter | Agent sessions started, by mode. A discard session starts after a valid handshake, a passthrough session after a successful dial. | `mode` = `passthrough`, `discard` |
 | `profiler_gateway_connections_closed_total` | counter | Agent connections ended, by reason and by the state they ended in. | `reason` = `refused`, `bad_handshake`, `expired`, `dial_failed`, `upstream_closed`, `upstream_error`, `agent_silent`, `agent_error`, `agent_closed`, `reload`, `shutdown`, `discard_ended`; `state` = `admission`, `handshake`, `dial`, `upstream_reply`, `relay`, `half_close`, `discard` |

@@ -53,31 +53,22 @@ jobs:
             base="$PUSH_BEFORE"
           fi
           # A new branch or an unknown base runs every gate.
-          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            echo "chart=true" >> "$GITHUB_OUTPUT"
-            echo "gomod=true" >> "$GITHUB_OUTPUT"
-            echo "smoke=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          chart=true gomod=true smoke=true
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            changed=$(git diff --name-only --no-renames "$base" HEAD)
+            match() { grep -qE "$1" <<< "$changed" && echo true || echo false; }
+            chart=$(match '^(deploy/charts/(gateway|profiler-backend)/|Makefile$|\.github/workflows/gateway-gates\.yaml$)')
+            gomod=$(match '^(apps/gateway/|libs/wire/|Makefile$|scripts/go-modules-check\.sh$|\.github/workflows/gateway-gates\.yaml$)')
+            # The smoke runs the test Collector, the dumps-collector image, and
+            # diagtools against the chart's renders. The dumps-collector image
+            # copies all of libs/.
+            smoke=$(match '^(apps/gateway/|libs/|deploy/charts/gateway/|apps/dumps-collector/|apps/agent/diagtools/|go\.(mod|sum)$|Makefile$|\.github/workflows/gateway-gates\.yaml$)')
           fi
-          changed=$(git diff --name-only --no-renames "$base" HEAD)
-          if grep -qE '^(deploy/charts/(gateway|profiler-backend)/|Makefile$|\.github/workflows/gateway-gates\.yaml$)' <<< "$changed"; then
-            echo "chart=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "chart=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -qE '^(apps/gateway/|libs/wire/|Makefile$|scripts/go-modules-check\.sh$|\.github/workflows/gateway-gates\.yaml$)' <<< "$changed"; then
-            echo "gomod=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "gomod=false" >> "$GITHUB_OUTPUT"
-          fi
-          # The smoke runs the test Collector, the dumps-collector image, and
-          # diagtools against the chart's renders. The dumps-collector image
-          # copies all of libs/.
-          if grep -qE '^(apps/gateway/|libs/|deploy/charts/gateway/|apps/dumps-collector/|apps/agent/diagtools/|go\.(mod|sum)$|Makefile$|\.github/workflows/gateway-gates\.yaml$)' <<< "$changed"; then
-            echo "smoke=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "smoke=false" >> "$GITHUB_OUTPUT"
-          fi
+          {
+            echo "chart=$chart"
+            echo "gomod=$gomod"
+            echo "smoke=$smoke"
+          } >> "$GITHUB_OUTPUT"
 
   chart:
     name: Gateway chart tests and lint

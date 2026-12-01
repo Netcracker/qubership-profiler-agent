@@ -82,6 +82,8 @@ ignore:
   - "apps/agent/profiler-ui/**"
   - "apps/agent/sample-apps/**"
   - "apps/agent/test-app/**"
+  # Test helpers that only tests import; they are not shipped code.
+  - "apps/gateway/internal/testkit/**"
 
 comment:
   layout: "header, diff, flags, components"
