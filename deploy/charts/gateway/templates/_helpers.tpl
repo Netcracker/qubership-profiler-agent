@@ -106,6 +106,9 @@ zipkin:
 {{/* Guards on the merged profiler_tcp config. */}}
 {{- define "gateway.tcpGuards" -}}
 {{- $c := .config -}}
+{{- if not (has (toString $c.mode) (list "passthrough" "discard")) -}}
+{{- fail (printf "profiler_tcp mode is %q; use passthrough or discard in tcp.mode or config:" (toString $c.mode)) -}}
+{{- end -}}
 {{- if and (eq (toString $c.mode) "passthrough") (not $c.upstream) -}}
 {{- fail "tcp.mode is passthrough and tcp.upstream is empty; set tcp.upstream to host:port, such as profiler-profiler-backend-collector-agent.profiler.svc:1715, or use mode: discard" -}}
 {{- end -}}
@@ -130,6 +133,9 @@ period guard accepts only an integer followed by s, m, or h.
 */}}
 {{- define "gateway.dumpsGuards" -}}
 {{- $c := .config -}}
+{{- if not (has (toString $c.mode) (list "passthrough" "discard")) -}}
+{{- fail (printf "profiler_dumps mode is %q; use passthrough or discard in dumps.mode or config:" (toString $c.mode)) -}}
+{{- end -}}
 {{- $drain := toString (dig "drain_timeout" "30s" $c) -}}
 {{- if not (regexMatch "^[0-9]+[smh]$" $drain) -}}
 {{- fail (printf "profiler_dumps drain_timeout is %q; the chart accepts an integer followed by s, m, or h, such as 30s, 2m, or 1h" $drain) -}}
@@ -259,6 +265,12 @@ otlp_grpc/upstream exporters are declared only when a pipeline uses them.
     "pipelines" $pipelines)
 -}}
 {{- $merged := mergeOverwrite $config (deepCopy .Values.config) -}}
+{{- $enabledExtensions := dig "service" "extensions" list $merged -}}
+{{- range $key, $name := dict "dumps" "profiler_dumps" "tcp" "profiler_tcp" -}}
+{{- if and (index $.Values $key "enabled") (not (has $name $enabledExtensions)) -}}
+{{- fail (printf "%s.enabled is true, and service.extensions in config: does not list %s; add %s to that list or remove the list from config:" $key $name $name) -}}
+{{- end -}}
+{{- end -}}
 {{- if $dumps.enabled -}}
 {{- $_ := include "gateway.dumpsGuards" (dict "config" $merged.extensions.profiler_dumps "grace" .Values.terminationGracePeriodSeconds) -}}
 {{- end -}}

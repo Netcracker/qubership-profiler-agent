@@ -320,3 +320,91 @@ tests:
       config.extensions.profiler_tcp.discard.required_rotation_size: "4194304"
     asserts:
       - notFailedTemplate: {}
+
+  - it: fails on an unknown profiler_dumps mode set through config
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config:
+        extensions:
+          profiler_dumps:
+            mode: drop
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps mode is "drop"; use passthrough or discard'
+
+  - it: accepts a profiler_dumps mode set through config
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config:
+        extensions:
+          profiler_dumps:
+            mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on an unknown profiler_tcp mode set through config
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config:
+        extensions:
+          profiler_tcp:
+            mode: drop
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_tcp mode is "drop"; use passthrough or discard'
+
+  - it: accepts a profiler_tcp mode set through config
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config:
+        extensions:
+          profiler_tcp:
+            mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails when config replaces service.extensions without profiler_dumps
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config:
+        service:
+          extensions: [health_check]
+    asserts:
+      - failedTemplate:
+          errorPattern: "dumps.enabled is true, and service.extensions in config: does not list profiler_dumps"
+
+  - it: accepts a service.extensions list in config that names profiler_dumps
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config:
+        service:
+          extensions: [health_check, profiler_dumps]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails when config replaces service.extensions without profiler_tcp
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config:
+        service:
+          extensions: [health_check]
+    asserts:
+      - failedTemplate:
+          errorPattern: "tcp.enabled is true, and service.extensions in config: does not list profiler_tcp"
+
+  - it: accepts a service.extensions list in config that names profiler_tcp
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config:
+        service:
+          extensions: [health_check, profiler_tcp]
+    asserts:
+      - notFailedTemplate: {}

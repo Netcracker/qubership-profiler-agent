@@ -157,10 +157,15 @@ func TestGatewaySmoke(t *testing.T) {
 	})
 
 	t.Run("a rules edit moves every agent to discard", func(t *testing.T) {
+		// The watcher can coalesce or split the events of one write, so each
+		// surface reloads at least once more than before it.
+		before := scrape(t, gwMetrics)
+		tcpBefore := before.value("profiler_gateway_rules_reload_total", "surface", "tcp", "result", "success")
+		dumpsBefore := before.value("profiler_gateway_rules_reload_total", "surface", "dumps", "result", "success")
 		writeRules(t, rulesDir, discardAll)
 		eventually(t, gwMetrics, "the rules edit never reloaded", func(m metrics) bool {
-			return m.value("profiler_gateway_rules_reload_total", "surface", "tcp", "result", "success") == 2 &&
-				m.value("profiler_gateway_rules_reload_total", "surface", "dumps", "result", "success") == 2
+			return m.value("profiler_gateway_rules_reload_total", "surface", "tcp", "result", "success") >= tcpBefore+1 &&
+				m.value("profiler_gateway_rules_reload_total", "surface", "dumps", "result", "success") >= dumpsBefore+1
 		})
 		for i, ac := range agents {
 			// The gateway resets the session; the agent notices on its next exchange.
@@ -192,9 +197,12 @@ func TestGatewaySmoke(t *testing.T) {
 	})
 
 	t.Run("a stopped dumps collector gets 502", func(t *testing.T) {
+		dumpsBefore := scrape(t, gwMetrics).value("profiler_gateway_rules_reload_total", "surface", "dumps",
+			"result", "success")
 		writeRules(t, rulesDir, "")
 		eventually(t, gwMetrics, "the rules edit never reloaded", func(m metrics) bool {
-			return m.value("profiler_gateway_rules_reload_total", "surface", "dumps", "result", "success") == 3
+			return m.value("profiler_gateway_rules_reload_total", "surface", "dumps", "result", "success") >=
+				dumpsBefore+1
 		})
 		s.stop("dc")
 		req, err := http.NewRequest(http.MethodPut, "http://"+s.addr("gw", "8080")+
