@@ -34,7 +34,10 @@ Every command the agent can send, what the collector reads, what it writes back,
 
 After the handshake, the collector must reject any other command byte: log it, write `ACK_ERROR_MAGIC`, and close (§6). A silent skip corrupts stream framing, because the next byte is a field of the unknown command, not a new command.
 
-There is **no `0x00` command.** `ProtocolConst.java` defines no `COMMAND_SKIP`, and no agent emits a `0x00` byte, so the collector treats a leading `0x00` as an unknown command — `ACK_ERROR_MAGIC` + close — rather than swallowing it. Swallowing it would desynchronise the framing exactly as any other silent skip does.
+There is **no `0x00` command.** `ProtocolConst.java` defines no `COMMAND_SKIP`, and no agent emits a `0x00` byte, so
+after the handshake the collector treats a `0x00` command byte as an unknown command (`ACK_ERROR_MAGIC`, then close)
+rather than swallowing it. Swallowing it would desynchronise the framing exactly as any other silent skip does. As the
+first byte of a connection, `0x00` is not a handshake, so the collector closes the connection with no reply (§6).
 
 ## 3. Handshake — respond `PROTOCOL_VERSION_V2`, never `V3`
 

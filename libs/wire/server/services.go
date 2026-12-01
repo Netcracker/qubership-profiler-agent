@@ -1,3 +1,9 @@
+// Package server serves agent connections for the collector and the gateway.
+// Start accepts connections, and ServeConn serves one connection accepted
+// elsewhere and returns when it ends. Stop closes the listener and every served
+// connection, and returns after each handler, PodDisconnected included, has
+// finished, so no listener or logger call follows it. The full lifecycle table
+// is in docs/design/06-wire-protocol-server.md §6.1.
 package server
 
 import (

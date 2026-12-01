@@ -453,3 +453,89 @@ func TestStopLeavesNoConnectionOpen(t *testing.T) {
 		}
 	}
 }
+
+func TestHandshakeArrivingOneByteAtATimeReportsItsOp(t *testing.T) {
+	listener := &commandListener{}
+	ss := PrepareServer(context.Background(), testOpts(&recordingLogger{}), listener)
+	client, server := net.Pipe()
+	served := make(chan struct{})
+	go func() { ss.ServeConn(context.Background(), server); close(served) }()
+
+	// Each one-byte write reaches the reader as its own fill, so the buffer
+	// slot that held the op is overwritten before the handshake completes.
+	for _, b := range handshakeBytes(t, "pod-a_1700000000000", "svc", "ns") {
+		_, err := client.Write([]byte{b})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, model.PROTOCOL_VERSION_V2, readVersion(t, client))
+	require.NoError(t, client.Close())
+	<-served
+
+	listener.mu.Lock()
+	defer listener.mu.Unlock()
+	assert.Equal(t, []model.Command{model.COMMAND_GET_PROTOCOL_VERSION_V2}, listener.commands)
+}
+
+// stalledAckConn blocks every one-byte write, which only an ack flush
+// produces, until the test closes release.
+type stalledAckConn struct {
+	net.Conn
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *stalledAckConn) Write(p []byte) (int, error) {
+	if len(p) == 1 {
+		c.entered <- struct{}{}
+		<-c.release
+	}
+	return c.Conn.Write(p)
+}
+
+func TestServeConnReturnsOnlyAfterThePeriodicFlushExits(t *testing.T) {
+	ss := PrepareServer(context.Background(), testOpts(&recordingLogger{}), &podListener{})
+	client, server := net.Pipe()
+	conn := &stalledAckConn{Conn: server, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	served := make(chan struct{})
+	go func() { ss.ServeConn(context.Background(), conn); close(served) }()
+
+	_, err := client.Write(handshakeBytes(t, "pod-a_1700000000000", "svc", "ns"))
+	require.NoError(t, err)
+	assert.Equal(t, model.PROTOCOL_VERSION_V2, readVersion(t, client))
+
+	var buf bytes.Buffer
+	w := profio.PrepareTcpWriter(&buf)
+	ctx := context.Background()
+	require.NoError(t, w.WriteFixedByte(ctx, byte(model.COMMAND_INIT_STREAM_V2)))
+	require.NoError(t, w.WriteFixedString(ctx, model.StreamTrace))
+	require.NoError(t, w.WriteFixedInt(ctx, 0))
+	require.NoError(t, w.WriteFixedInt(ctx, 0))
+	require.NoError(t, w.Flush())
+	_, err = client.Write(buf.Bytes())
+	require.NoError(t, err)
+	reply := make([]byte, 16+8+8+4)
+	_, err = io.ReadFull(client, reply)
+	require.NoError(t, err)
+
+	// RCV_DATA leaves one ack buffered for the periodic flush.
+	buf.Reset()
+	require.NoError(t, w.WriteFixedByte(ctx, byte(model.COMMAND_RCV_DATA)))
+	require.NoError(t, w.Flush())
+	buf.Write(reply[:16]) // the stream handle
+	require.NoError(t, w.WriteFixedString(ctx, "x"))
+	require.NoError(t, w.Flush())
+	_, err = client.Write(buf.Bytes())
+	require.NoError(t, err)
+
+	<-conn.entered // the flusher is now blocked inside the socket write
+	require.NoError(t, client.Close())
+	returnedEarly := false
+	select {
+	case <-served:
+		returnedEarly = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(conn.release)
+	<-served
+	assert.False(t, returnedEarly, "ServeConn returned while the periodic flush was still writing")
+}

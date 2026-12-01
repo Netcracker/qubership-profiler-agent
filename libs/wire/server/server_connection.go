@@ -99,9 +99,19 @@ func (sc *ConnectionHandler) Handle() {
 	// buffered would sit in the write buffer until the next flushing command. The
 	// agent drains all pending acks before every stream rotation (06 §5), so
 	// flush them on a fixed cadence instead of waiting for a command to do it.
+	// Handle waits for the flusher to exit before the deferred Close and
+	// PodDisconnected run, so the flusher never writes or logs after Stop
+	// returns. A flush blocked on a stalled peer ends within WriteTimeout.
 	stopFlusher := make(chan struct{})
-	go sc.periodicFlush(stopFlusher)
-	defer close(stopFlusher)
+	flusherDone := make(chan struct{})
+	go func() {
+		defer close(flusherDone)
+		sc.periodicFlush(stopFlusher)
+	}()
+	defer func() {
+		close(stopFlusher)
+		<-flusherDone
+	}()
 
 	for {
 		err := sc.HandleCommand(sc.ctx)
@@ -197,9 +207,12 @@ func (sc *ConnectionHandler) handshake(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	// The peeked slice aliases the read buffer, which the next fill
+	// overwrites, so copy the op before ReadHandshake reads further.
+	op := model.Command(first[0])
 	defer func() {
 		if sc.listener != nil {
-			sc.listener.ReceivedCommand(ctx, model.Command(first[0]), time.Since(startTime), err)
+			sc.listener.ReceivedCommand(ctx, op, time.Since(startTime), err)
 		}
 	}()
 	h, err := model.ReadHandshake(ctx, sc.socketReader)
