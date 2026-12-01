@@ -170,7 +170,7 @@ decision comes from.
 | Second handshake | A second `GET_PROTOCOL_VERSION_V2` on one connection closes it with no reply, in `libs/wire/server`. The passthrough path does not police it. | The gateway routed the connection by the first handshake. In passthrough, the upstream collector applies the same rule (TH41). | `608f1f57`, TH41, D23 |
 | Rules files | A separate mounted file, watched with `fsnotify` on its directory. A mode change closes the affected TCP sessions. | A Collector config change restarts every component and drops every agent connection. A rule that applied only to new connections would never take effect on a pod-lifetime connection. | old §8.2 |
 | Sizes | Plain bytes or IEC suffixes only (`KiB`, `MiB`, `GiB`, `TiB`). | profiler-backend reads `MB` as a power of 1024 and diagtools reads `M` as a power of 1000. | `ef17dd3b`, V-F14 |
-| Metric names | Counters carry `_total` in the name and set no OpenTelemetry unit. | The Collector's Prometheus endpoint adds no suffix (unverified, confirm in G0/G6; the P12 exposition check confirms it). | PR #1075 |
+| Metric names | Counters carry `_total` in the name and set no OpenTelemetry unit. | The Collector's Prometheus endpoint adds no suffix; the P12 exposition check confirmed it at Collector v0.163.0. | PR #1075 |
 | No `service` label | No metric carries `service`. | Unbounded cardinality in central mode (TH88). | TH88 |
 | No `upstream_tls` | Not in v1 on either surface. | §2.2. | D7 |
 | Port 14267 | Dropped. | The `jaeger` receiver has no TChannel protocol. G6 checks for clients. | old §6.3, D7 |
@@ -352,8 +352,8 @@ stays out of the list. Every tool reads the list or is checked against it:
 - `codecov.yml` has one path fix per module (three modules share the `qubership-profiler-agent` prefix, so a bare-prefix
   rule maps `libs/wire` under `apps/agent/`).
 - `AGENTS.md` and `WORKFLOW.md` name the nested modules and their test commands.
-- `go vet` runs with `-tags smoke,smoke_realagent,smoke_realagent_v313,adversarial,integration` in the root module, so
-  build-tagged tests under `libs/tests` keep compiling.
+- `go vet` runs with `-tags smoke,smoke_realagent,smoke_realagent_v313,adversarial,integration,smoke_gateway,load` in
+  the root module, so build-tagged tests under `libs/tests` keep compiling.
 
 The CI target `go-modules-check` fails when `find . -name go.mod` (outside `apps/agent`) differs from `GO_MODULES`, or
 when `codecov.yml`, `AGENTS.md`, or `WORKFLOW.md` does not name a listed module.
@@ -1322,7 +1322,7 @@ optional manifest enabled, the ServiceMonitor included (TH113).
 | Trace-only config validated by hand | `deploy/charts/gateway/ci/otelcol-traces.yaml` builds a Collector with the trace components the chart uses (`otlp`, `jaeger`, `zipkin` receivers, `batch`, `memory_limiter`, `otlp_grpc` and `nop` exporters, `health_check`); CI runs `otelcol validate` on the default render, an all-discard render, and a mixed render | P4 | merge (D12) |
 | Collector built with `ocb` and both extensions, rendered config validated by hand | `apps/gateway/test/otelcol-builder.yaml` with local `replaces`; CI builds the test Collector and runs `otelcol validate` on the both-extensions render and the all-discard render | P12 | merge (D12) |
 | One span per trace protocol, discard and passthrough checked against an upstream | the smoke job starts the test Collector with the rendered config and sends a span on OTLP gRPC, OTLP HTTP, Jaeger gRPC, Jaeger Thrift HTTP, and Zipkin to a recording OTLP upstream | P12 | merge |
-| Metric names read from the PR description | the smoke job scrapes `:8889/metrics` and checks every name and label set from §11, `otel_scope_*` labels and `target_info` included, and that up-down counters keep their names | P12 | merge |
+| Metric names read from the PR description | the smoke job scrapes `:8889/metrics` and checks every name and exact label set from §11 and `target_info`, and that up-down counters keep their names; Collector v0.163.0 adds no `otel_scope_*` labels, so the exact label sets assert their absence | P12 | merge |
 | The real diagtools binary uploading heap, thread, and GC dumps in both modes | the smoke job builds `apps/agent/diagtools` and runs its upload command against the gateway and the dumps collector image; asserts stored bytes in passthrough and local deletion in discard | P12 | merge |
 | Load generator's virtual dumper, 10 agents, one rules edit closing all 10 | the smoke job runs 10 emulator agents through a passthrough gateway into a real collector, edits the rules file, and asserts that all 10 reconnect into a discarding gateway with every ack drained | P12 | merge |
 | About 49 MB idle RSS | the smoke job records the gateway's idle RSS in its summary; the P13 checklist compares it with §9.7 | P12 | report only |

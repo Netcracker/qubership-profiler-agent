@@ -350,6 +350,32 @@ adversarial:
 	@echo "==> Running the pure-Go adversarial decoder gate..."
 	go test -tags adversarial -count=1 -v ./libs/tests/adversarial/...
 
+# Collector smoke for the gateway (libs/tests/gateway): the test Collector
+# image with both extensions, the dumps-collector image, and the diagtools
+# binary, then the smoke test against them. Needs Docker, Helm, and cgo for
+# diagtools. The image build needs the agent installer, which the smoke never
+# downloads, so an empty file stands in when Gradle has not built it.
+GATEWAY_SMOKE_DUMPS_IMAGE ?= gateway-smoke/dumps-collector:dev
+GATEWAY_SMOKE_DIAGTOOLS ?= /tmp/gateway-smoke/diagtools
+INSTALLER_ZIP := apps/agent/installer/build/docker/installer.zip
+
+.PHONY: smoke-gateway smoke-gateway-build load-gateway
+smoke-gateway-build:
+	$(MAKE) -C apps/gateway otelcol-gateway-image
+	cd apps/agent/diagtools && go build -o $(GATEWAY_SMOKE_DIAGTOOLS) .
+	mkdir -p $(dir $(INSTALLER_ZIP))
+	test -f $(INSTALLER_ZIP) || : > $(INSTALLER_ZIP)
+	docker build -f apps/dumps-collector/Dockerfile -t $(GATEWAY_SMOKE_DUMPS_IMAGE) .
+
+smoke-gateway: smoke-gateway-build
+	GATEWAY_SMOKE_DUMPS_IMAGE=$(GATEWAY_SMOKE_DUMPS_IMAGE) GATEWAY_SMOKE_DIAGTOOLS=$(GATEWAY_SMOKE_DIAGTOOLS) \
+		go test -tags smoke_gateway -count=1 -timeout 20m -v ./libs/tests/gateway/...
+
+# The 10 GB upload test of the gateway, a release check (plan §14.5).
+load-gateway:
+	$(MAKE) -C apps/gateway otelcol-gateway-image
+	go test -tags load -count=1 -timeout 60m -v ./libs/tests/gateway/...
+
 # In-cluster smoke on kind (CI target). For OrbStack localdev:
 #   make kind-smoke KIND_CONTEXT=orbstack KIND_SKIP_LOAD=1
 .PHONY: kind-smoke
@@ -516,7 +542,7 @@ help-profiler-backend:
 GO_MODULES := . libs/wire apps/gateway
 # Build tags of the root module's tests under libs/tests. Vetting with them
 # keeps those tests compiling.
-GO_VET_TAGS := smoke,smoke_realagent,smoke_realagent_v313,adversarial,integration
+GO_VET_TAGS := smoke,smoke_realagent,smoke_realagent_v313,adversarial,integration,smoke_gateway,load
 
 .PHONY: go-modules test-go test-go-race vet-go go-modules-check
 go-modules:

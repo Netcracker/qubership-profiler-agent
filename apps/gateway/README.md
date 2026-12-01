@@ -327,3 +327,10 @@ Counters carry `_total` in their names and set no unit.
   `connections_closed_by_reload_total{mode="discard"}`. Any other state with `reason="reload"` was a passthrough
   session.
 - `connections_closed_total{reason="agent_silent"}` counts sessions the agent abandoned after a failure.
+
+## Smoke and load tests
+
+`make smoke-gateway` (root) builds a test Collector with both extensions from `test/otelcol-builder.yaml`, packs it
+into the `test/Dockerfile` image, and runs the `smoke_gateway`-tagged tests in `libs/tests/gateway` against it, the
+dumps collector image, and an in-process wire collector. `make load-gateway` runs the `load`-tagged 10 GiB upload test
+on the same image; the `gateway-load` workflow runs it on demand.

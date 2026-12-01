@@ -1,0 +1,42 @@
+---
+name: Gateway Load
+
+# The 10 GB upload test of the gateway, a release check run by hand: a
+# chunked upload through the test Collector in passthrough and in discard
+# must finish within 5 minutes, and each concurrent upload must add less
+# than 128 KiB of RSS.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: gateway-load-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  load:
+    name: 10 GB upload through the gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+
+      - name: Run the load test
+        # language=bash
+        run: make load-gateway

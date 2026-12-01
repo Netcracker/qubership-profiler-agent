@@ -29,6 +29,7 @@ jobs:
     outputs:
       chart: ${{ steps.diff.outputs.chart }}
       gomod: ${{ steps.diff.outputs.gomod }}
+      smoke: ${{ steps.diff.outputs.smoke }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +55,7 @@ jobs:
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "chart=true" >> "$GITHUB_OUTPUT"
             echo "gomod=true" >> "$GITHUB_OUTPUT"
+            echo "smoke=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=$(git diff --name-only "$base" HEAD)
@@ -66,6 +68,13 @@ jobs:
             echo "gomod=true" >> "$GITHUB_OUTPUT"
           else
             echo "gomod=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The smoke runs the test Collector, the dumps-collector image, and
+          # diagtools against the chart's renders.
+          if grep -qE '^(apps/gateway/|libs/wire/|libs/tests/(gateway|integration)/|deploy/charts/gateway/|apps/dumps-collector/|apps/agent/diagtools/|go\.(mod|sum)$|Makefile$|\.github/workflows/gateway-gates\.yaml$)' <<< "$changed"; then
+            echo "smoke=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "smoke=false" >> "$GITHUB_OUTPUT"
           fi
 
   chart:
@@ -180,9 +189,90 @@ jobs:
         # language=bash
         run: make -C apps/gateway gateway-version-check
 
+  otelcol-gateway:
+    name: Collector with the gateway extensions validates renders
+    needs: changes
+    if: needs.changes.outputs.smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+
+      - name: Build the test Collector
+        # language=bash
+        run: make -C apps/gateway otelcol-gateway
+
+      - name: Validate the both-extensions and all-discard renders
+        # language=bash
+        run: |
+          set -euo pipefail
+          # Prints the otel.yaml key of the rendered ConfigMap, the last key under data.
+          render() {
+            helm template gateway deploy/charts/gateway --set image.tag=ci \
+              --set dumps.enabled=true --set tcp.enabled=true "$@" \
+              --show-only templates/configmap.yaml |
+              sed -n '/^  otel.yaml: |$/,$p' | tail -n +2 | sed 's/^    //'
+          }
+          dir=$(mktemp -d)
+          render > "$dir/both-extensions.yaml"
+          render --set traces.otlp.mode=discard --set traces.jaeger.mode=discard \
+            --set traces.zipkin.mode=discard --set dumps.mode=discard --set dumps.upstream= \
+            --set tcp.mode=discard --set tcp.upstream= > "$dir/all-discard.yaml"
+          for f in "$dir"/*.yaml; do
+            echo "==> otelcol validate $(basename "$f")"
+            /tmp/otelcol-gateway/otelcol-gateway validate --config="$f"
+          done
+
+  smoke:
+    name: Collector smoke with the gateway extensions
+    needs: changes
+    if: needs.changes.outputs.smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+
+      # Builds the test Collector image, the dumps-collector image, and
+      # diagtools, then runs libs/tests/gateway with the smoke_gateway tag.
+      # The test writes the gateway's idle RSS to the job summary.
+      - name: Run the gateway smoke
+        # language=bash
+        run: make smoke-gateway
+
   gateway-gates:
     name: gateway-gates
-    needs: [changes, chart, otelcol-traces, version-check]
+    needs: [changes, chart, otelcol-traces, version-check, otelcol-gateway, smoke]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
