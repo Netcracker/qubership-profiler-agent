@@ -283,6 +283,53 @@ func TestRulesEditMovesAConnectedAgentToDiscardAndBack(t *testing.T) {
 	testkit.RequireMetric(t, s.reader, tcp.ConnectionsTotal, map[string]string{"mode": "discard"}, 1)
 }
 
+// podSession connects the agent of pod, opens stream, and sends data with
+// every ack drained. It returns the agent and the stream handle.
+func podSession(t *testing.T, addr, pod, stream, data string) (*tcpfixture.Agent, common.Uuid) {
+	t.Helper()
+	a := tcpfixture.DialAgent(t, addr, pod+"_1700000000000")
+	_, err := a.ReadVersion()
+	require.NoError(t, err)
+	h, err := a.InitStream(stream)
+	require.NoError(t, err)
+	require.NoError(t, a.Send(h, []byte(data)))
+	require.NoError(t, a.Acks())
+	return a, h
+}
+
+func TestRulesEditResetsOnlyTheSessionWhoseModeChanged(t *testing.T) {
+	col := tcpfixture.StartCollector(t, time.Minute)
+	cfg := validConfig()
+	cfg.Upstream = col.Addr
+	cfg.RulesFile = filepath.Join(t.TempDir(), "rules.yaml")
+	writeRules(t, cfg.RulesFile, "")
+	s := start(t, cfg, newStatusHost())
+
+	a, _ := podSession(t, s.addr, "pod-a", "trace", "a1")
+	b, hb := podSession(t, s.addr, "pod-b", "calls", "b1")
+	writeRules(t, cfg.RulesFile, "rules: [{match: {pod: pod-a}, mode: discard}]")
+	testkit.RequireEnd(t, a.Conn, testkit.RST, wait)
+
+	// pod-b keeps relaying on its original connection.
+	require.NoError(t, b.Send(hb, []byte("b2")))
+	require.NoError(t, b.Acks())
+	assert.Equal(t, []byte("b1b2"), col.Data("calls"))
+
+	podSession(t, s.addr, "pod-a", "trace", "a2")
+	assert.Equal(t, []byte("a1"), col.Data("trace"))
+
+	// Two passthrough sessions in total: pod-b did not reconnect.
+	testkit.RequireMetric(t, s.reader, tcp.ConnectionsTotal, map[string]string{"mode": "passthrough"}, 2)
+	testkit.RequireMetric(t, s.reader, tcp.ConnectionsTotal, map[string]string{"mode": "discard"}, 1)
+	testkit.RequireMetric(t, s.reader, tcp.ConnectionsClosed, map[string]string{"reason": "reload", "state": "relay"}, 1)
+	var reloads int64
+	for _, st := range tcp.States {
+		n, _ := testkit.Sum(t, s.reader, tcp.ConnectionsClosed, map[string]string{"reason": "reload", "state": st})
+		reloads += n
+	}
+	assert.Equal(t, int64(1), reloads, "connections closed on reload in every state")
+}
+
 func TestBindFailureStopsTheRulesWatcher(t *testing.T) {
 	cfg := validConfig()
 	cfg.Endpoint = tcpfixture.ClosedAddr(t)
