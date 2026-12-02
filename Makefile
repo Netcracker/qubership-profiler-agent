@@ -375,8 +375,10 @@ smoke-gateway: smoke-gateway-build
 	GATEWAY_SMOKE_DUMPS_IMAGE=$(GATEWAY_SMOKE_DUMPS_IMAGE) GATEWAY_SMOKE_DIAGTOOLS=$(GATEWAY_SMOKE_DIAGTOOLS) \
 		go test -tags smoke_gateway -count=1 -timeout 20m -v ./libs/tests/gateway/...
 
-# The 10 GB upload test of the gateway, a release check (plan §14.5).
+# The 10 GB upload test of the gateway, a release check (plan §14.5), after
+# the in-process per-upload memory test, run without -race.
 load-gateway:
+	cd apps/gateway && go test -count=1 -run TestConcurrentUploadsCostLessThan128KiBEach ./internal/dumps/
 	$(MAKE) -C apps/gateway otelcol-gateway-image
 	go test -tags load -count=1 -timeout 60m -v ./libs/tests/gateway/...
 

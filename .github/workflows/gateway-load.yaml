@@ -3,8 +3,10 @@ name: Gateway Load
 
 # The 10 GB upload test of the gateway, a release check run by hand: a
 # chunked upload through the test Collector in passthrough and in discard
-# must finish within 5 minutes, and each concurrent upload must add less
-# than 128 KiB of RSS.
+# must finish within 5 minutes, and the Collector's RSS must stay under
+# 128 MiB during each batch. Before it, make load-gateway runs the
+# in-process test of apps/gateway/internal/dumps, without -race, which bounds
+# each concurrent upload at 128 KiB.
 on:
   workflow_dispatch: {}
 
