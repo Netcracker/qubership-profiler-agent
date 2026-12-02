@@ -13,6 +13,9 @@ public class ThreadLocalScopeManager {
      * Reports the span that has just become active on this thread, which covers a thread that
      * continues a trace without starting a span of its own.
      *
+     * <p>Both {@code activate} overloads of OpenTracing 0.32 call this hook, and 0.33 keeps only
+     * {@code activate(Span)}.</p>
+     *
      * <p>The class belongs to OpenTracing, not to Jaeger, so the hook also fires for any other
      * tracer that keeps the default scope manager.</p>
      *

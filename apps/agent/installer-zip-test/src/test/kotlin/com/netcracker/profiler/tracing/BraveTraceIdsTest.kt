@@ -2,8 +2,10 @@ package com.netcracker.profiler.tracing
 
 import brave.Span
 import brave.Tracing
+import brave.propagation.ThreadLocalCurrentTraceContext
 import com.netcracker.profiler.agent.CallInfo
 import com.netcracker.profiler.agent.Profiler
+import com.netcracker.profiler.agent.TraceIds
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -41,6 +43,66 @@ class BraveTraceIdsTest {
     }
 
     private fun current(span: Span) = tracing.currentTraceContext().newScope(span.context())
+
+    /** Runs [body] on a new thread and returns what it returned. */
+    private fun <T> onNewThread(body: () -> T): T? {
+        var result: T? = null
+        val thread = Thread { result = body() }
+        thread.start()
+        thread.join()
+        return result
+    }
+
+    @Test
+    fun `a span started under an application span of another trace keeps the application's trace`() {
+        // The application's OpenTelemetry storage ranks before Brave's. It is reported here the way
+        // its hook reports it.
+        val applicationTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"
+        val applicationSpanId = "00f067aa0ba902b7"
+        TraceIds.recordCurrentSpan(TraceIds.APPLICATION_STORAGE, applicationTraceId, applicationSpanId, false)
+        try {
+            val events = CallEvents.capture {
+                profiled {
+                    val span = tracer.newTrace().name("started").start()
+                    span.finish()
+                }
+            }
+            assertEquals(listOf(applicationTraceId), events.values("trace.id"), "trace.id events")
+            assertEquals(listOf(applicationSpanId), events.values("span.id"), "span.id events")
+        } finally {
+            TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, null, null, false)
+        }
+    }
+
+    @Test
+    fun `a thread started while a context is current records it in its first call`() {
+        // Tracing.newBuilder() keeps the context in an InheritableThreadLocal
+        val span = tracer.newTrace().name("inherited").start()
+        try {
+            val call = current(span).use { onNewThread { finishedCall() } }
+            assertEquals(span.context().traceIdString(), call?.traceId, "traceId")
+            assertEquals(span.context().spanIdString(), call?.spanId, "spanId")
+        } finally {
+            span.finish()
+        }
+    }
+
+    @Test
+    fun `a thread started while a context that is not inherited is current records no span`() {
+        val notInherited = Tracing.newBuilder().currentTraceContext(ThreadLocalCurrentTraceContext.create()).build()
+        try {
+            val span = notInherited.tracer().newTrace().name("not inherited").start()
+            try {
+                val call = notInherited.currentTraceContext().newScope(span.context()).use { onNewThread { finishedCall() } }
+                assertNull(call?.traceId, "traceId")
+                assertNull(call?.spanId, "spanId")
+            } finally {
+                span.finish()
+            }
+        } finally {
+            notInherited.close()
+        }
+    }
 
     @Test
     fun `a span started in a profiled call is recorded without being made current`() {

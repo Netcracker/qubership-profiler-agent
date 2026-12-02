@@ -25,6 +25,15 @@ val otelJavaagent1x = configurations.resolvable("otelJavaagent1x") {
     extendsFrom(otelJavaagent1xElements.get())
 }
 
+// OpenTracing releases older than the 0.33.0 that jaeger-core brings in. LegacyOpenTracingTest loads
+// each in a class loader of its own, so the scope manager runs under the agent at that release.
+val legacyOpenTracing = listOf("0.31.0", "0.32.0").associateWith { version ->
+    val name = "openTracing" + version.replace('.', '_')
+    val declared = configurations.dependencyScope("${name}Elements")
+    dependencies.add(declared.name, "io.opentracing:opentracing-util:$version")
+    configurations.resolvable(name) { extendsFrom(declared.get()) }
+}
+
 val installerZip = configurations.resolvable("installerZip") {
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, "javaagent")
@@ -81,6 +90,12 @@ fun Test.attachProfiler(dumpDirName: String) {
 
 tasks.test {
     attachProfiler("dump")
+    for ((version, classpath) in legacyOpenTracing) {
+        inputs.files(classpath).withPropertyName("openTracing$version").withNormalizer(ClasspathNormalizer::class)
+        jvmArgumentProviders.add(
+            CommandLineArgumentProvider { listOf("-Dopentracing.$version.classpath=${classpath.get().asPath}") }
+        )
+    }
     useJUnitPlatform {
         excludeTags(otelJavaagentTag)
     }

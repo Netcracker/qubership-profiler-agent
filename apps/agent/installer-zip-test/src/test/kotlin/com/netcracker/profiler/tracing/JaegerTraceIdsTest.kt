@@ -10,6 +10,7 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 
@@ -57,6 +58,31 @@ class JaegerTraceIdsTest {
                 span.finish()
             }
         }
+    }
+
+    @Test
+    fun `a span started through the OpenTracing interface in a profiled call is recorded`() {
+        val openTracingTracer: io.opentracing.Tracer = tracer
+        profiled {
+            val span = openTracingTracer.buildSpan("started").start()
+            try {
+                assertEquals(span.context().toTraceId(), callInfo().traceId, "traceId")
+                assertEquals(span.context().toSpanId(), callInfo().spanId, "spanId")
+            } finally {
+                span.finish()
+            }
+        }
+    }
+
+    @Test
+    fun `a span started outside a profiled call starts no call of its own`() {
+        // Tracer.SpanBuilder.start() reaches the concrete start() through a bridge method
+        val openTracingTracer: io.opentracing.Tracer = tracer
+        val before = callInfo()
+        openTracingTracer.buildSpan("through the interface").start().finish()
+        tracer.buildSpan("through the class").start().finish()
+        assertSame(before, callInfo(), "the CallInfo of the thread, which a finished call replaces")
+        assertNull(before.spanId, "spanId")
     }
 
     @Test

@@ -18,8 +18,9 @@ public abstract class RealSpan extends Span {
         }
         String traceId = context.traceIdString();
         // The names every tracer plugin shares. The brave.* parameters below predate them and stay
-        // for the searches that already use them.
-        TraceIds.recordSpan(traceId, context.spanId());
+        // for the searches that already use them, so they are written even when the span of
+        // another tracer keeps the shared names.
+        TraceIds.recordStartedSpan(TraceIds.BRAVE_STORAGE, traceId, TraceIds.toSpanIdString(context.spanId()));
 
         Profiler.event(traceId, "brave.trace_id");
 

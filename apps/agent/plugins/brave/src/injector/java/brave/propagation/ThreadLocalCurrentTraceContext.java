@@ -12,16 +12,24 @@ import com.netcracker.profiler.agent.TraceIds;
  */
 public class ThreadLocalCurrentTraceContext {
     /**
+     * Where the context is kept. {@code Tracing.newBuilder()} picks
+     * {@code CurrentTraceContext.Default.inheritable()}, so by default a new thread inherits it.
+     */
+    ThreadLocal<TraceContext> local;
+
+    /**
      * Reports the context that has just become current on this thread, which covers a thread that
      * continues a trace without starting a span of its own. A null context clears the current span.
-     * An unsampled span, and one whose sampling decision is deferred, counts as no span.
+     * An unsampled span, and one whose sampling decision is deferred, counts as no span. A thread
+     * started while the span is current inherits it when the context does.
      */
     public void recordCurrentSpan$profiler(TraceContext context) {
         boolean sampled = context != null && Boolean.TRUE.equals(context.sampled());
         TraceIds.recordCurrentSpan(TraceIds.BRAVE_STORAGE,
                 sampled ? context.traceIdString() : null,
                 sampled ? TraceIds.toSpanIdString(context.spanId()) : null,
-                false);
+                false,
+                local instanceof InheritableThreadLocal);
     }
 
     /** Reports that {@code clear()} has removed the current context. */

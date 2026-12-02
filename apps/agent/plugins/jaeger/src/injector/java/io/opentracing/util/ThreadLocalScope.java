@@ -12,6 +12,11 @@ public class ThreadLocalScope {
     /**
      * Reports the span that is active after this scope was closed. A scope closed out of order
      * changes nothing, and reports the span that stays active.
+     *
+     * <p>{@code TraceIds} keeps one span for every scope manager of the thread. Two tracers built
+     * with their own default managers each keep a span active, and closing a scope of one manager
+     * reports that manager's span only. When the inner scope belongs to a manager that has no other
+     * span, closing it makes the profiler forget the span the other manager keeps active.</p>
      */
     public void restoreActiveSpan$profiler() {
         Span span = scopeManager.activeSpan();

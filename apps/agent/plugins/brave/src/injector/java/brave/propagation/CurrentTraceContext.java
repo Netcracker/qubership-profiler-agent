@@ -9,6 +9,9 @@ public class CurrentTraceContext {
      */
     @SuppressWarnings("UnusedNestedClass")
     public static class Default {
+        /** Where the context is kept, see {@link ThreadLocalCurrentTraceContext#local}. */
+        ThreadLocal<TraceContext> local;
+
         /**
          * Reports the context that has just become current on this thread, see
          * {@link ThreadLocalCurrentTraceContext#recordCurrentSpan$profiler}.
@@ -18,7 +21,8 @@ public class CurrentTraceContext {
             TraceIds.recordCurrentSpan(TraceIds.BRAVE_STORAGE,
                     sampled ? context.traceIdString() : null,
                     sampled ? TraceIds.toSpanIdString(context.spanId()) : null,
-                    false);
+                    false,
+                    local instanceof InheritableThreadLocal);
         }
     }
 }
