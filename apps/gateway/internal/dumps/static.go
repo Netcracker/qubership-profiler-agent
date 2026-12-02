@@ -37,7 +37,17 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		}
 		x.finishStatic(w, p != nil)
 	}()
-	s.proxy.ServeHTTP(&staticWriter{w, x}, r.WithContext(ctx))
+	sw := &staticWriter{w, x}
+	s.proxy.ServeHTTP(sw, r.WithContext(ctx))
+	// net/http writes the bytes it still buffers after the handler returns,
+	// with no deadline, so they are flushed here under the client timer. A
+	// response that has no headers yet is the 502 finishStatic writes.
+	x.mu.Lock()
+	answered := x.rec.status != 0
+	x.mu.Unlock()
+	if answered {
+		_ = sw.FlushError()
+	}
 }
 
 // modifyStaticResponse records the status and puts the response body under

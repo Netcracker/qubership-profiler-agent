@@ -137,6 +137,38 @@ func TestUpstreamDialFaultsAnswer502AfterTheDrain(t *testing.T) {
 	}
 }
 
+// The transport keeps dialing after the watchdog cancels the request, so
+// only its own timeouts end a stalled TLS handshake.
+func TestStalledTLSHandshakeEndsAtTheConnectTimeout(t *testing.T) {
+	ended := make(chan struct{}, 16)
+	u := httpfixture.StartUpstream(t, func(c *httpfixture.Conn) {
+		_, _ = io.Copy(io.Discard, c.Conn) // the ClientHello, then EOF or a reset
+		ended <- struct{}{}
+	})
+	g := start(t, config(u.TLSURL()))
+	up := httpfixture.Dial(t, g.addr)
+	if err := up.Send(http.MethodPut, tdPath, nil, []byte("body"), false); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, up, budget+margin, http.StatusBadGateway)
+	down := httpfixture.Dial(t, g.addr)
+	if err := down.Headers(http.MethodGet, "/api/v1/tool.tar", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, down, budget+margin, http.StatusBadGateway)
+	expired := time.After(budget + margin)
+	for n := int64(0); n < u.Conns(); n++ {
+		select {
+		case <-ended:
+		case <-expired:
+			t.Fatalf("%d of %d upstream connections still open after connect_timeout", u.Conns()-n, u.Conns())
+		}
+	}
+	if u.Conns() < 2 {
+		t.Fatalf("%d upstream connections; want one per route", u.Conns())
+	}
+}
+
 func TestUpstreamThatStopsReadingGets502AfterTheDrain(t *testing.T) {
 	u := httpfixture.StartUpstream(t, sequence(func(c *httpfixture.Conn) {
 		_, _ = c.ReceiveN(64 << 10)

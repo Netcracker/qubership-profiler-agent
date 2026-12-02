@@ -66,6 +66,16 @@ func config(upstream *url.URL) dumps.Config {
 // given inline rules.
 func start(t *testing.T, cfg dumps.Config, inline ...rules.Rule) *gateway {
 	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return startOn(t, ln, cfg, inline...)
+}
+
+// startOn serves cfg on ln, as start does.
+func startOn(t *testing.T, ln net.Listener, cfg dumps.Config, inline ...rules.Rule) *gateway {
+	t.Helper()
 	g := &gateway{reader: sdkmetric.NewManualReader(), logs: make(chan observer.LoggedEntry, 256)}
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(g.reader))
 	shared, err := telemetry.New(mp, scope, "dumps")
@@ -83,10 +93,6 @@ func start(t *testing.T, cfg dumps.Config, inline ...rules.Rule) *gateway {
 	cfg.Metrics, cfg.MeterProvider, cfg.Scope = shared, mp, scope
 	cfg.Logger = zap.New(chanCore{LevelEnabler: zapcore.DebugLevel, ch: g.logs})
 	g.srv, err = dumps.New(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

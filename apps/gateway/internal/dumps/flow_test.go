@@ -199,6 +199,37 @@ func TestChunkedPutArrivesByteIdentical(t *testing.T) {
 	testkit.RequireMetric(t, g.reader, telemetry.BytesDiscarded, dumpsSurface, 0)
 }
 
+// diagtools builds paths with url.JoinPath, which leaves "(" and ")"
+// unescaped, and net/url then sets a raw path for them.
+func TestUnescapedPathCharactersReachTheUpstreamUnchanged(t *testing.T) {
+	u := httpfixture.StartUpstream(t, answer201)
+	base := *u.URL
+	base.Path = "/store"
+	g := start(t, config(&base), rules.Rule{Match: rules.Match{Namespace: ptr("x(1)")}, Mode: rules.Discard})
+	for _, tc := range []struct {
+		target string
+		status int
+	}{
+		{dumpPath("ns", "core(2)"), http.StatusCreated},
+		{dumpPath("ns", "core!*'(2)"), http.StatusCreated},
+		{dumpPath("x(1)", "core(2)"), http.StatusNoContent}, // the rule reads the same segment
+		{dumpPath("ns", "a%2Fb"), http.StatusBadRequest},
+	} {
+		c := httpfixture.Dial(t, g.addr)
+		if err := c.Send(http.MethodPut, tc.target, nil, []byte("x"), false); err != nil {
+			t.Fatal(err)
+		}
+		requireStatus(t, c, long, tc.status)
+		if tc.status != http.StatusCreated {
+			continue
+		}
+		if r := awaitReceived(t, u); r.URI != "/store"+tc.target {
+			t.Fatalf("the upstream got %q; want %q", r.URI, "/store"+tc.target)
+		}
+		g.decided(t, long, "forwarded")
+	}
+}
+
 func TestMultipartPostIsForwardedRaw(t *testing.T) {
 	u := httpfixture.StartUpstream(t, answer201)
 	g := start(t, config(u.URL))

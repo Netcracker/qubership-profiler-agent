@@ -3,11 +3,13 @@ package dumps_test
 import (
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,6 +84,98 @@ func TestStaticUpstreamFaults(t *testing.T) {
 		}
 		g.staticRecord(t, long, zapcore.DebugLevel, 0)
 	})
+}
+
+// heldListener accepts connections whose writes never complete, as if the
+// client stopped reading behind full socket buffers. A write returns when
+// the write deadline passes or the connection closes.
+type heldListener struct{ net.Listener }
+
+func (l heldListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &heldConn{Conn: c, wake: make(chan struct{})}, nil
+}
+
+type heldConn struct {
+	net.Conn
+	mu       sync.Mutex
+	deadline time.Time
+	closed   bool
+	wake     chan struct{} // closed and replaced when the deadline changes or the connection closes
+}
+
+func (c *heldConn) Write([]byte) (int, error) {
+	for {
+		c.mu.Lock()
+		d, closed, wake := c.deadline, c.closed, c.wake
+		c.mu.Unlock()
+		switch {
+		case closed:
+			return 0, net.ErrClosed
+		case !d.IsZero() && !time.Now().Before(d):
+			return 0, os.ErrDeadlineExceeded
+		}
+		var expired <-chan time.Time
+		if !d.IsZero() {
+			expired = time.After(time.Until(d))
+		}
+		select {
+		case <-wake:
+		case <-expired:
+		}
+	}
+}
+
+func (c *heldConn) signal(update func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	update()
+	close(c.wake)
+	c.wake = make(chan struct{})
+}
+
+func (c *heldConn) SetWriteDeadline(d time.Time) error {
+	c.signal(func() { c.deadline = d })
+	return nil
+}
+
+func (c *heldConn) SetDeadline(d time.Time) error {
+	c.signal(func() { c.deadline = d })
+	return c.SetReadDeadline(d)
+}
+
+func (c *heldConn) Close() error {
+	c.signal(func() { c.closed = true })
+	return c.Conn.Close()
+}
+
+// A response that fits the server's write buffer is still buffered when the
+// proxy returns, and net/http writes it after the handler returns.
+func TestStaticClientThatReadsNothingIsCutAfterTheLastWrite(t *testing.T) {
+	u := httpfixture.StartUpstream(t, func(c *httpfixture.Conn) {
+		if _, err := c.Receive(); err == nil {
+			_ = c.Respond(http.StatusOK, strings.Repeat("x", 1000))
+		}
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := startOn(t, heldListener{ln}, config(u.URL))
+	c := httpfixture.Dial(t, g.addr)
+	if err := c.Headers(http.MethodGet, download, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	e := g.next(t, budget+margin)
+	if e.Message != "The client left the download" || e.ContextMap()["phase"] != "respond" {
+		t.Fatalf("logged %q with %v; want the client fault in the respond phase", e.Message, e.ContextMap())
+	}
+	if got := g.sum(t, telemetry.UpstreamErrors, dumpsSurface); got != 0 {
+		t.Fatalf("upstream errors %d; want 0", got)
+	}
 }
 
 func TestStaticPassesUpstreamAnswersThrough(t *testing.T) {

@@ -98,11 +98,15 @@ type Server struct {
 // New returns a server for cfg. It binds nothing; call Serve.
 func New(cfg Config) (*Server, error) {
 	s := &Server{cfg: cfg, slots: make(chan struct{}, cfg.MaxConcurrentUploads)}
-	// The watchdog owns the dial budget through the request context, so the
-	// dialer and the transports set no timeout of their own.
-	dialer := &net.Dialer{KeepAlive: 30 * time.Second}
-	s.uploads = &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true, DisableCompression: true}
-	s.static = &http.Transport{DialContext: dialer.DialContext, MaxIdleConnsPerHost: 4, DisableCompression: true}
+	// The watchdog owns the dial budget and decides the answer. The transport
+	// does not cancel a pending dial or TLS handshake when its request is
+	// canceled, so the dialer and the transports carry the same budget to end
+	// an abandoned one.
+	dialer := &net.Dialer{Timeout: cfg.ConnectTimeout, KeepAlive: 30 * time.Second}
+	s.uploads = &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: cfg.ConnectTimeout,
+		DisableKeepAlives: true, DisableCompression: true}
+	s.static = &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: cfg.ConnectTimeout,
+		MaxIdleConnsPerHost: 4, DisableCompression: true}
 	s.proxy = &httputil.ReverseProxy{
 		Rewrite:        func(pr *httputil.ProxyRequest) { pr.SetURL(cfg.Upstream) },
 		Transport:      s.static,
@@ -199,9 +203,10 @@ func (s *Server) reject(w http.ResponseWriter, status int) {
 
 // canonical reports whether u's path is in the form nginx normalizes it to,
 // so the rules and the upstream read the same segments. A trailing slash is
-// allowed.
+// allowed. net/url sets a raw path for a path with an unescaped character
+// such as "(", and a raw path without "%" holds the same bytes as the path.
 func canonical(u *url.URL) bool {
-	if u.RawPath != "" {
+	if strings.Contains(u.RawPath, "%") {
 		return false
 	}
 	c := path.Clean(u.Path)
@@ -213,7 +218,7 @@ func canonical(u *url.URL) bool {
 func (s *Server) target(in *url.URL) string {
 	u := *s.cfg.Upstream
 	u.Path = strings.TrimSuffix(u.Path, "/") + in.Path
-	u.RawPath = ""
+	u.RawPath = strings.TrimSuffix(s.cfg.Upstream.EscapedPath(), "/") + in.EscapedPath()
 	u.RawQuery = in.RawQuery
 	return u.String()
 }

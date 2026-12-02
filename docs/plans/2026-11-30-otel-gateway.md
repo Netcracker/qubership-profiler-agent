@@ -574,9 +574,11 @@ README gives the alert: any increase of that series over 10 minutes.
 ### 7.1 Request flow
 
 1. Headers: `http.Server.ReadHeaderTimeout` = `read_header_timeout`.
-2. A non-canonical path gets 400. Canonical means `RawPath` is empty and `path.Clean(p)` equals `p`, or `p` without a
-   trailing slash. The gateway forwards the request URI unchanged, and nginx would normalize such a path to a namespace,
-   pod, or location the rules never saw. diagtools never builds one.
+2. A non-canonical path gets 400. Canonical means `RawPath` holds no `%` and `path.Clean(p)` equals `p`, or `p` without
+   a trailing slash. The gateway forwards the request URI unchanged, and nginx would normalize a non-canonical path to a
+   namespace, pod, or location the rules never saw. diagtools never builds one. net/url sets `RawPath` for an unescaped
+   `(`, `)`, `!`, `*`, or `'`, as in the `core(2)` names diagtools builds with `url.JoinPath`, and without a `%` it holds
+   the same bytes as `p`.
 3. Static route: a `GET` or `HEAD` under one of `static_path_prefixes` goes to §7.6.
 4. A path outside `path_prefix` gets 404. The prefix matches as the prefix itself or `prefix/...`.
 5. A method outside `allowed_methods` gets 405 with an `Allow` header.
@@ -641,10 +643,12 @@ and the pump switches to draining: it keeps reading the client to EOF and discar
 The phase and budget table lives in
 [`apps/gateway/README.md`](../../apps/gateway/README.md#profiler_dumps-request-flow).
 
-Expiry on the upstream leg cancels the upstream request context, which aborts the dial, the TLS handshake, the body
-write, the header wait, and the response body read inside the transport. It closes the pipe reader, records an upstream
-fault with the phase, and leaves the client leg alone: if the body is incomplete, the pump drains it, and the answer
-follows the drain. If a status had already arrived, the record keeps it.
+Expiry on the upstream leg cancels the upstream request context, which aborts the body write, the header wait, and the
+response body read inside the transport. Go's `http.Transport` does not cancel a pending dial or TLS handshake when its
+request is canceled, so the dialer and the transport carry `connect_timeout` as well. An abandoned dial or handshake
+then ends at most `connect_timeout` after it starts, and its socket closes. Expiry also closes the pipe reader, records
+an upstream fault with the phase, and leaves the client leg alone: if the body is incomplete, the pump drains it, and
+the answer follows the drain. If a status had already arrived, the record keeps it.
 
 Expiry on the client leg records a client fault, sets the client connection's read and write deadlines to now through
 `http.ResponseController`, which unblocks a pending pump read or answer write, and cancels the upstream request context
@@ -679,8 +683,9 @@ Uploads and static downloads use two `http.Transport` values with the settings b
 | URL rewrite | The request URI is kept and a base path in `upstream` is prefixed; `Host` becomes the upstream's. | same | Same as nginx `proxy_pass`. Rules always read the incoming path. |
 | Request headers | Hop-by-hop headers (`Connection`, `Keep-Alive`, `Proxy-*`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade`) and `Expect` removed; `Content-Length` and `Content-Type` kept. No `X-Forwarded-*`. | `ReverseProxy` defaults with `Rewrite` and no `SetXForwarded` | nginx `proxy_pass` adds none either. A declared length stays declared; a chunked body stays chunked. |
 | `Proxy` | `nil` | `nil` | An environment proxy must never apply to the upstream. |
-| `DialContext` | a `net.Dialer` with no timeout, TCP keepalive 30 s | same | The watchdog owns the dial budget through the context. |
-| `TLSHandshakeTimeout`, `ResponseHeaderTimeout` | unset | unset | The watchdog owns both. |
+| `DialContext` | a `net.Dialer` with `Timeout` = `connect_timeout`, TCP keepalive 30 s | same | The watchdog owns the dial budget and decides the answer. The dialer carries the same value because the transport does not cancel a pending dial when its request is canceled (§7.3). |
+| `TLSHandshakeTimeout` | `connect_timeout` | `connect_timeout` | The watchdog owns the budget; the transport carries the same value so an abandoned handshake ends too (§7.3). |
+| `ResponseHeaderTimeout` | unset | unset | The watchdog owns it. |
 | `DisableKeepAlives` | true | false | An upload body read from a pipe cannot be replayed if nginx closes a pooled connection (its `keepalive_timeout 65`) as the transport reuses it. diagtools opens a new connection per file anyway (B-F81). |
 | `MaxIdleConnsPerHost` | n/a | 4 | Downloads are rare. |
 | `DisableCompression` | true | true | The gateway forwards bytes; it never decodes. |
