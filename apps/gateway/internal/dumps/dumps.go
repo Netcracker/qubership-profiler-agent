@@ -203,11 +203,24 @@ func (s *Server) reject(w http.ResponseWriter, status int) {
 
 // canonical reports whether u's path is in the form nginx normalizes it to,
 // so the rules and the upstream read the same segments. A trailing slash is
-// allowed. net/url sets a raw path for a path with an unescaped character
-// such as "(", and a raw path without "%" holds the same bytes as the path.
+// allowed. net/url sets a raw path when the client escaped a character, such
+// as the space in "core%20(2)", or left one unescaped, such as "(". Each raw
+// segment must unescape to the matching segment of the path, and an escaped
+// "/" is rejected because the path would then hold one segment more than the
+// raw path the upstream reads.
 func canonical(u *url.URL) bool {
-	if strings.Contains(u.RawPath, "%") {
-		return false
+	if u.RawPath != "" {
+		seg := strings.Split(u.RawPath, "/")
+		for i, s := range seg {
+			d, err := url.PathUnescape(s)
+			if err != nil || strings.Contains(d, "/") {
+				return false
+			}
+			seg[i] = d
+		}
+		if strings.Join(seg, "/") != u.Path {
+			return false
+		}
 	}
 	c := path.Clean(u.Path)
 	return u.Path == c || u.Path == c+"/"

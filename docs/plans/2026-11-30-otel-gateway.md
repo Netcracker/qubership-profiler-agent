@@ -574,11 +574,12 @@ README gives the alert: any increase of that series over 10 minutes.
 ### 7.1 Request flow
 
 1. Headers: `http.Server.ReadHeaderTimeout` = `read_header_timeout`.
-2. A non-canonical path gets 400. Canonical means `RawPath` holds no `%` and `path.Clean(p)` equals `p`, or `p` without
-   a trailing slash. The gateway forwards the request URI unchanged, and nginx would normalize a non-canonical path to a
-   namespace, pod, or location the rules never saw. diagtools never builds one. net/url sets `RawPath` for an unescaped
-   `(`, `)`, `!`, `*`, or `'`, as in the `core(2)` names diagtools builds with `url.JoinPath`, and without a `%` it holds
-   the same bytes as `p`.
+2. A non-canonical path gets 400. Canonical means `path.Clean(p)` equals `p`, or `p` without a trailing slash, and,
+   when `RawPath` is set, each of its `/`-separated segments unescapes with `url.PathUnescape` to a segment without `/`,
+   and the unescaped segments joined with `/` equal `p`. The gateway forwards the request URI unchanged, and nginx would
+   normalize a non-canonical path to a namespace, pod, or location the rules never saw. diagtools never builds one.
+   net/url sets `RawPath` for the names diagtools builds with `url.JoinPath`, which escapes a space and leaves `(` and
+   `)` unescaped, as in `core%20(2)`; the rules read the unescaped segments, and the upstream reads the same segments.
 3. Static route: a `GET` or `HEAD` under one of `static_path_prefixes` goes to §7.6.
 4. A path outside `path_prefix` gets 404. The prefix matches as the prefix itself or `prefix/...`.
 5. A method outside `allowed_methods` gets 405 with an `Allow` header.

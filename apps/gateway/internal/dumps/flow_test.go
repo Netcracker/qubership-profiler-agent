@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"path"
 	"strconv"
 	"testing"
 
@@ -199,21 +201,27 @@ func TestChunkedPutArrivesByteIdentical(t *testing.T) {
 	testkit.RequireMetric(t, g.reader, telemetry.BytesDiscarded, dumpsSurface, 0)
 }
 
-// diagtools builds paths with url.JoinPath, which leaves "(" and ")"
-// unescaped, and net/url then sets a raw path for them.
-func TestUnescapedPathCharactersReachTheUpstreamUnchanged(t *testing.T) {
+// diagtools builds paths with url.JoinPath, which escapes a space as "%20"
+// and leaves "(" and ")" unescaped, and net/url then sets a raw path. The
+// upstream receives the bytes the client sent, and the rules read the
+// unescaped segments.
+func TestEscapedPathCharactersReachTheUpstreamUnchanged(t *testing.T) {
 	u := httpfixture.StartUpstream(t, answer201)
 	base := *u.URL
 	base.Path = "/store"
-	g := start(t, config(&base), rules.Rule{Match: rules.Match{Namespace: ptr("x(1)")}, Mode: rules.Discard})
+	g := start(t, config(&base), rules.Rule{Match: rules.Match{Namespace: ptr("x (1)")}, Mode: rules.Discard})
 	for _, tc := range []struct {
 		target string
 		status int
+		name   string // the file name the upstream stores
 	}{
-		{dumpPath("ns", "core(2)"), http.StatusCreated},
-		{dumpPath("ns", "core!*'(2)"), http.StatusCreated},
-		{dumpPath("x(1)", "core(2)"), http.StatusNoContent}, // the rule reads the same segment
-		{dumpPath("ns", "a%2Fb"), http.StatusBadRequest},
+		{dumpPath("ns", "core%20(2)"), http.StatusCreated, "core (2)"},
+		{dumpPath("ns", "core%20%282%29"), http.StatusCreated, "core (2)"},
+		{dumpPath("ns", "core(2)"), http.StatusCreated, "core(2)"},
+		{dumpPath("ns", "core!*'(2)"), http.StatusCreated, "core!*'(2)"},
+		{dumpPath("x(1)", "core(2)"), http.StatusCreated, "core(2)"},
+		{dumpPath("x%20(1)", "core(2)"), http.StatusNoContent, ""}, // the rule reads the unescaped segment
+		{dumpPath("ns", "a%2Fb"), http.StatusBadRequest, ""},
 	} {
 		c := httpfixture.Dial(t, g.addr)
 		if err := c.Send(http.MethodPut, tc.target, nil, []byte("x"), false); err != nil {
@@ -223,8 +231,16 @@ func TestUnescapedPathCharactersReachTheUpstreamUnchanged(t *testing.T) {
 		if tc.status != http.StatusCreated {
 			continue
 		}
-		if r := awaitReceived(t, u); r.URI != "/store"+tc.target {
+		r := awaitReceived(t, u)
+		if r.URI != "/store"+tc.target {
 			t.Fatalf("the upstream got %q; want %q", r.URI, "/store"+tc.target)
+		}
+		stored, err := url.ParseRequestURI(r.URI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := path.Base(stored.Path); got != tc.name {
+			t.Fatalf("the upstream stores %q; want %q", got, tc.name)
 		}
 		g.decided(t, long, "forwarded")
 	}
@@ -295,6 +311,8 @@ func TestRejectPath(t *testing.T) {
 		{http.MethodPut, "/diagnostic/./a.td.txt", 400},
 		{http.MethodPut, "/diagnostic/x/../a.td.txt", 400},
 		{http.MethodPut, "/diagnostic/a%2Fb.td.txt", 400},
+		{http.MethodPut, "/diagnostic/%2E%2E/a.td.txt", 400},
+		{http.MethodPut, "/diagnostic/x%ZZ.td.txt", 400},
 		{http.MethodGet, "/api/v1/../diagnostic/a", 400},
 		{http.MethodPut, "/diagnosticX/a.td.txt", 404},
 		{http.MethodPut, "/health", 404},
