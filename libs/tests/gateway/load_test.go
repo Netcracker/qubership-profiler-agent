@@ -154,6 +154,8 @@ func uploads(t *testing.T, addr, metricsAddr string, n int, size int64, status i
 		require.NoError(t, err)
 	}
 	require.Positive(t, accepted, "no RSS sample of the gateway was taken while the uploads ran")
+	// A scrape without the RSS series reads as 0, which would pass the ceiling.
+	require.Positive(t, peak, "no scrape taken while the uploads ran carried otelcol_process_memory_rss")
 	return peak, took
 }
 
