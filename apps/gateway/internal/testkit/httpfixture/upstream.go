@@ -16,7 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // Recorded is one request an upstream connection read.
@@ -147,22 +146,6 @@ func (c *Conn) Respond(status int, body string) error {
 func (c *Conn) Raw(s string) error {
 	_, err := io.WriteString(c, s)
 	return err
-}
-
-// Trickle reads the rest of the connection in pieces of size bytes with a
-// pause of gap between them, until the peer closes or the test ends.
-func (c *Conn) Trickle(size int, gap time.Duration) {
-	buf := make([]byte, size)
-	for {
-		if _, err := io.ReadFull(c.R, buf); err != nil {
-			return
-		}
-		select {
-		case <-time.After(gap):
-		case <-c.u.done:
-			return
-		}
-	}
 }
 
 // Answer returns a behavior that receives the whole request and answers it
