@@ -86,7 +86,8 @@ jobs:
       - name: apps/gateway tests with coverage
         working-directory: apps/gateway
         # -coverpkg credits a package with the lines that another package's
-        # tests run, such as the handshake decoder that the server tests drive.
+        # tests run, such as internal/tcp, which the profilertcp extension
+        # tests drive.
         # language=bash
         run: go test -race ./... -covermode=atomic -coverpkg=./... -coverprofile=coverage.out
       # diagtools is another Go module, with its own go.mod and no go.work,
