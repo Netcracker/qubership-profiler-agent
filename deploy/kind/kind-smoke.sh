@@ -78,7 +78,7 @@ echo "==> Starting resilient port-forwards..."
 # includes the --context flag, so forwards into other contexts survive.
 CONTEXT_RE="$(sed 's/[][\.*^$+?(){}|]/\\&/g' <<<"${CONTEXT}")"
 pkill -f "kubectl --context ${CONTEXT_RE} port-forward (svc|deploy)/${RELEASE}-" 2>/dev/null || true
-pkill -f "kubectl --context ${CONTEXT_RE} port-forward svc/gateway " 2>/dev/null || true
+pkill -f "kubectl --context ${CONTEXT_RE} port-forward svc/gateway 1715:1715$" 2>/dev/null || true
 sleep 1
 PF_PIDS=()
 forward() { # resource local:remote — restarts when the target pod goes away
