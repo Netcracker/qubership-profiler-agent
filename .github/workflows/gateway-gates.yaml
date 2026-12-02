@@ -57,12 +57,12 @@ jobs:
           if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
             changed=$(git diff --name-only --no-renames "$base" HEAD)
             match() { grep -qE "$1" <<< "$changed" && echo true || echo false; }
-            chart=$(match '^(deploy/charts/(gateway|profiler-backend)/|Makefile$|\.github/workflows/gateway-gates\.yaml$)')
+            chart=$(match '^(deploy/charts/(gateway|profiler-backend)/|deploy/kind/values-kind\.yaml$|Makefile$|\.github/workflows/gateway-gates\.yaml$)')
             gomod=$(match '^(apps/gateway/|libs/wire/|Makefile$|\.github/workflows/gateway-gates\.yaml$)')
             # The smoke runs the test Collector, the dumps-collector image, and
             # diagtools against the chart's renders. The dumps-collector image
-            # copies all of libs/.
-            smoke=$(match '^(apps/gateway/|libs/|deploy/charts/gateway/|apps/dumps-collector/|apps/agent/diagtools/|go\.(mod|sum)$|Makefile$|\.github/workflows/gateway-gates\.yaml$)')
+            # copies all of libs/, and .dockerignore decides its build context.
+            smoke=$(match '^(apps/gateway/|libs/|deploy/charts/gateway/|apps/dumps-collector/|apps/agent/diagtools/|go\.(mod|sum)$|\.dockerignore$|Makefile$|\.github/workflows/gateway-gates\.yaml$)')
           fi
           {
             echo "chart=$chart"
