@@ -36,6 +36,15 @@ class JaegerTraceIdsTest {
 
     private fun callInfo(): CallInfo = Profiler.getState().callInfo
 
+    /**
+     * Runs a profiled call that touches no tracer and returns its `CallInfo` once the call is over.
+     * The event keeps the call from being dropped as too short to log.
+     */
+    private fun finishedCall(): CallInfo = profiled {
+        Profiler.event("value", "test.param")
+        callInfo()
+    }
+
     @Test
     fun `a span started in a profiled call is recorded without being activated`() {
         profiled {
@@ -97,6 +106,76 @@ class JaegerTraceIdsTest {
                         assertEquals(span.context().toTraceId(), callInfo().traceId, "traceId")
                         assertEquals(span.context().toSpanId(), callInfo().spanId, "spanId")
                     }
+                }
+            }
+        } finally {
+            span.finish()
+        }
+    }
+
+    @Test
+    fun `a span activated before the call starts is recorded`() {
+        val span = tracer.buildSpan("handed over").start()
+        try {
+            val call = tracer.activateSpan(span).use { finishedCall() }
+            assertEquals(span.context().toTraceId(), call.traceId, "traceId")
+            assertEquals(span.context().toSpanId(), call.spanId, "spanId")
+            assertEquals(span.context().toTraceId(), call.endToEndId, "endToEndId")
+        } finally {
+            span.finish()
+        }
+    }
+
+    @Test
+    fun `every call that starts while a span stays active records it`() {
+        val span = tracer.buildSpan("handed over").start()
+        try {
+            tracer.activateSpan(span).use {
+                finishedCall()
+                assertEquals(span.context().toSpanId(), finishedCall().spanId, "spanId of the second call")
+            }
+        } finally {
+            span.finish()
+        }
+    }
+
+    @Test
+    fun `a span whose scope closed before the call started is not recorded`() {
+        val span = tracer.buildSpan("closed").start()
+        try {
+            tracer.activateSpan(span).close()
+            val call = finishedCall()
+            assertNull(call.traceId, "traceId")
+            assertNull(call.spanId, "spanId")
+        } finally {
+            span.finish()
+        }
+    }
+
+    @Test
+    fun `closing an inner scope before the call starts leaves the outer span`() {
+        val outer = tracer.buildSpan("outer").start()
+        val inner = tracer.buildSpan("inner").asChildOf(outer).start()
+        try {
+            tracer.activateSpan(outer).use {
+                tracer.activateSpan(inner).close()
+                assertEquals(outer.context().toSpanId(), finishedCall().spanId, "spanId")
+            }
+        } finally {
+            inner.finish()
+            outer.finish()
+        }
+    }
+
+    @Test
+    fun `a call that starts under a no-op span records no span`() {
+        val span = tracer.buildSpan("outer").start()
+        try {
+            tracer.activateSpan(span).use {
+                tracer.activateSpan(NoopSpan.INSTANCE).use {
+                    val call = finishedCall()
+                    assertNull(call.traceId, "traceId")
+                    assertNull(call.spanId, "spanId")
                 }
             }
         } finally {

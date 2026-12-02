@@ -1,6 +1,5 @@
 package brave.propagation;
 
-import com.netcracker.profiler.agent.Profiler;
 import com.netcracker.profiler.agent.TraceIds;
 
 public class CurrentTraceContext {
@@ -10,16 +9,16 @@ public class CurrentTraceContext {
      */
     @SuppressWarnings("UnusedNestedClass")
     public static class Default {
-        /** Records the span of the context that has just become current on this thread. */
+        /**
+         * Reports the context that has just become current on this thread, see
+         * {@link ThreadLocalCurrentTraceContext#recordCurrentSpan$profiler}.
+         */
         public void recordCurrentSpan$profiler(TraceContext context) {
-            // A null context clears the current span
-            if (context == null || Profiler.getState().sp == 0) {
-                return;
-            }
-            if (!Boolean.TRUE.equals(context.sampled())) {
-                return;
-            }
-            TraceIds.recordSpan(context.traceIdString(), context.spanId());
+            boolean sampled = context != null && Boolean.TRUE.equals(context.sampled());
+            TraceIds.recordCurrentSpan(TraceIds.BRAVE_STORAGE,
+                    sampled ? context.traceIdString() : null,
+                    sampled ? TraceIds.toSpanIdString(context.spanId()) : null,
+                    false);
         }
     }
 }

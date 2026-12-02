@@ -37,6 +37,40 @@
             <execute-after>recordCurrentSpan$profiler(p1)</execute-after>
             <do-not-profile/>
         </rule>
+        <rule>
+            <class>brave.propagation.ThreadLocalCurrentTraceContext</class>
+            <method>clear()</method>
+            <execute-after>clearCurrentSpan$profiler()</execute-after>
+            <do-not-profile/>
+        </rule>
+        <!--
+          Closing a scope restores the previous context without calling newScope. The scope is a
+          local class of newScope before Brave 5.12.0, and one of two nested classes from then on.
+        -->
+        <rule>
+            <class>brave.propagation.CurrentTraceContext$Default$1DefaultCurrentTraceContextScope</class>
+            <method>close()</method>
+            <execute-after>restoreCurrentSpan$profiler()</execute-after>
+            <do-not-profile/>
+        </rule>
+        <rule>
+            <class>brave.propagation.ThreadLocalCurrentTraceContext$1ThreadLocalScope</class>
+            <method>close()</method>
+            <execute-after>restoreCurrentSpan$profiler()</execute-after>
+            <do-not-profile/>
+        </rule>
+        <rule>
+            <class>brave.propagation.ThreadLocalCurrentTraceContext$RevertToPreviousScope</class>
+            <method>close()</method>
+            <execute-after>restoreCurrentSpan$profiler()</execute-after>
+            <do-not-profile/>
+        </rule>
+        <rule>
+            <class>brave.propagation.ThreadLocalCurrentTraceContext$RevertToNullScope</class>
+            <method>close()</method>
+            <execute-after>restoreCurrentSpan$profiler()</execute-after>
+            <do-not-profile/>
+        </rule>
     </ruleset>
     <rule>
         <class>brave.RealSpan</class>

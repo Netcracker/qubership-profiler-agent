@@ -11,11 +11,21 @@
             <method>start</method>
             <execute-after>recordStartedSpan$profiler(io.opentracing.Span result)</execute-after>
         </rule>
-        <!-- Activating a span only reads identifiers, so the rule adds no method to the call tree -->
+        <!--
+          Activating a span and closing its scope only read identifiers, so neither rule adds its
+          method to the call tree. Closing a scope restores the previous span without calling
+          activate.
+        -->
         <rule>
             <class>io.opentracing.util.ThreadLocalScopeManager</class>
             <method>activate(io.opentracing.Span)</method>
             <execute-after>recordActiveSpan$profiler(p1)</execute-after>
+            <do-not-profile/>
+        </rule>
+        <rule>
+            <class>io.opentracing.util.ThreadLocalScope</class>
+            <method>close()</method>
+            <execute-after>restoreActiveSpan$profiler()</execute-after>
             <do-not-profile/>
         </rule>
     </ruleset>

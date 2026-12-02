@@ -26,10 +26,22 @@ public final class TraceIds {
     public static final String PARENT_SPAN_ID = "parent.span.id";
     private static final String END_TO_END_ID = "end.to.end.id";
 
+    /*
+     * The context storages a current span is reported from. A storage with a lower number ranks
+     * first, see CurrentSpans.preferredStorage.
+     */
     /** The default context storage of the OpenTelemetry API that the application brings. */
     public static final int APPLICATION_STORAGE = 0;
+    /**
+     * The current trace context of Brave: {@code ThreadLocalCurrentTraceContext}, or
+     * {@code CurrentTraceContext.Default} before Brave 5.2.0.
+     */
+    public static final int BRAVE_STORAGE = 1;
+    /** The default scope manager of OpenTracing, {@code ThreadLocalScopeManager}, which Jaeger uses. */
+    public static final int OPENTRACING_STORAGE = 2;
     /** The relocated context storage of the OpenTelemetry Java agent. */
-    public static final int AGENT_STORAGE = 1;
+    public static final int AGENT_STORAGE = 3;
+    private static final int STORAGE_COUNT = 4;
 
     private static final int TRACEPARENT_LENGTH = 55;
     private static final int TRACE_ID_START = 3;
@@ -109,8 +121,11 @@ public final class TraceIds {
         recordSpan(state, traceId, toSpanIdString(spanId));
     }
 
-    /** Returns the ID as 16 lowercase hex characters, zero-padded on the left. */
-    static String toSpanIdString(long spanId) {
+    /**
+     * Returns the ID as 16 lowercase hex characters, zero-padded on the left: the form that B3 and
+     * W3C Trace Context use on the wire.
+     */
+    public static String toSpanIdString(long spanId) {
         char[] chars = new char[16];
         for (int i = 15; i >= 0; i--) {
             chars[i] = Character.forDigit((int) (spanId & 0xf), 16);
@@ -150,15 +165,16 @@ public final class TraceIds {
      * <p>Attaching the span that is current already changes nothing, so it records nothing either:
      * the call keeps a span created in it after that span became current.</p>
      *
-     * <p>A span of the agent's storage is remembered but not recorded while the application's
-     * storage holds a span: the two can belong to different traces, and the call records the IDs of
-     * one trace only. The application's span wins because it is the one the application code
-     * sees. A change in the agent's storage then records nothing at all, so a short call that
-     * writes no event is still dropped.</p>
+     * <p>A span is remembered but not recorded while a storage that ranks before its own holds a
+     * span: the storages can belong to different traces, and the call records the IDs of one trace
+     * only. The application's OpenTelemetry storage ranks first, then Brave and OpenTracing, and the
+     * agent's storage last, because the application code does not see the agent's spans. A change
+     * in an outranked storage records nothing at all, so a short call that writes no event is still
+     * dropped.</p>
      *
-     * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}. The two are tracked
-     *     apart, because the Java agent keeps its own storage beside the application's when its API
-     *     bridge is disabled.
+     * @param storage one of the {@code *_STORAGE} constants. Each storage is tracked apart: the Java
+     *     agent keeps its own beside the application's when its API bridge is disabled, and an
+     *     application can use more than one tracer.
      * @param traceId the trace the span belongs to, or null when no span is current anymore
      * @param spanId the span, or null when no span is current anymore
      * @param remote the {@code isRemote} flag of the OpenTelemetry span context, which a context
@@ -193,10 +209,10 @@ public final class TraceIds {
      *
      * <p>A scope whose context had the same span, such as one that added only baggage, restores
      * the span already remembered. That changes nothing and records nothing, so a short call that
-     * writes no event is still dropped. The same goes for a scope of the agent's storage while the
-     * application's storage holds a span.</p>
+     * writes no event is still dropped. The same goes for a scope of a storage that another storage
+     * outranks.</p>
      *
-     * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}
+     * @param storage one of the {@code *_STORAGE} constants
      * @param traceId the trace the span belongs to, or null when no span is current anymore
      * @param spanId the span, or null when no span is current anymore
      * @param remote the {@code isRemote} flag of the OpenTelemetry span context
@@ -289,7 +305,7 @@ public final class TraceIds {
 
     /**
      * Records the span that was current when the call started, unless the call has tried already.
-     * Of the two storages, the one {@link CurrentSpans#preferredStorage} picks supplies it.
+     * Of the storages, the one {@link CurrentSpans#preferredStorage} picks supplies it.
      *
      * <p>{@code TraceIds} gets no notice when a call starts, so the spans are recorded on the first
      * of these: another identifier is recorded, a current span changes, or the call reaches
@@ -600,20 +616,20 @@ public final class TraceIds {
     private static final class CurrentSpans {
         /** The value of {@link TraceIds#GENERATION} the spans were remembered under. */
         final int generation;
-        final String[] traceIds = new String[2];
-        final String[] spanIds = new String[2];
-        final boolean[] remote = new boolean[2];
+        final String[] traceIds = new String[STORAGE_COUNT];
+        final String[] spanIds = new String[STORAGE_COUNT];
+        final boolean[] remote = new boolean[STORAGE_COUNT];
 
         CurrentSpans(int generation) {
             this.generation = generation;
         }
 
         /**
-         * The storage whose span a call records: the application's while it holds a span, and the
-         * agent's otherwise. The chosen storage can hold no span.
+         * The storage whose span a call records: the first one that holds a span, in the order of
+         * the storage numbers. When none holds a span, the last storage is returned.
          */
         int preferredStorage() {
-            return traceIds[APPLICATION_STORAGE] != null ? APPLICATION_STORAGE : AGENT_STORAGE;
+            return firstHolding(STORAGE_COUNT - 1);
         }
 
         /**
@@ -621,7 +637,17 @@ public final class TraceIds {
          * of {@code storage}, whatever that span is.
          */
         boolean outranked(int storage) {
-            return storage == AGENT_STORAGE && traceIds[APPLICATION_STORAGE] != null;
+            return firstHolding(storage) < storage;
+        }
+
+        /** Returns the first storage before {@code limit} that holds a span, or {@code limit}. */
+        private int firstHolding(int limit) {
+            for (int storage = 0; storage < limit; storage++) {
+                if (traceIds[storage] != null) {
+                    return storage;
+                }
+            }
+            return limit;
         }
 
         boolean holds(int storage, String traceId, String spanId, boolean remote) {
