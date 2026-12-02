@@ -122,6 +122,7 @@ zipkin:
 {{- if ne (regexReplaceAll "^.*:" $endpoint "") "1715" -}}
 {{- fail (printf "profiler_tcp endpoint is %q; its port must be 1715, the cdt-tcp container and Service port, such as 0.0.0.0:1715" $endpoint) -}}
 {{- end -}}
+{{- include "gateway.podReachable" (dict "key" "extensions.profiler_tcp.endpoint" "endpoint" $endpoint) -}}
 {{- $sizes := dict "copy_buffer_size" (get $c "copy_buffer_size") "discard.required_rotation_size" (dig "discard" "required_rotation_size" nil $c) -}}
 {{- range $key, $size := $sizes -}}
 {{- if and (not (kindIs "invalid" $size)) (not (kindIs "string" $size)) -}}
@@ -131,8 +132,24 @@ zipkin:
 {{- end -}}
 
 {{/*
+Fails when the listener at .key binds a loopback host: the Service and the
+kubelet reach the container at the pod IP, which a loopback listener does not
+accept. Pass .endpoint as host:port, or .host as a bare host; .hint is
+appended to the message.
+*/}}
+{{- define "gateway.podReachable" -}}
+{{- $host := .host -}}
+{{- if .endpoint -}}
+{{- $host = regexReplaceAll ":[^:]*$" .endpoint "" -}}
+{{- end -}}
+{{- if regexMatch `^(?i)(localhost|127(\.[0-9]+){3}|\[?::1\]?|\[?::ffff:127(\.[0-9]+){3}\]?)$` $host -}}
+{{- fail (printf "%s is %q, a loopback address; the Service and the kubelet reach the pod IP, so bind 0.0.0.0 or [::]%s" .key (default .host .endpoint) (default "" .hint)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Guards on the merged receivers: each enabled trace listener must use the port
-that the container and the Service open for it.
+that the container and the Service open for it, on a host the pod IP reaches.
 */}}
 {{- define "gateway.receiverGuards" -}}
 {{- $protocols := include "gateway.protocols" .root | fromYaml -}}
@@ -144,10 +161,11 @@ that the container and the Service open for it.
 {{- $listener = default dict (dig $k dict $listener) -}}
 {{- end -}}
 {{- $endpoint := toString (dig "endpoint" "" $listener) -}}
-{{- if ne (regexReplaceAll "^.*:" $endpoint "") (toString $p.port) -}}
 {{- $key := join "." (compact (list "receivers" $name $p.key "endpoint")) -}}
+{{- if ne (regexReplaceAll "^.*:" $endpoint "") (toString $p.port) -}}
 {{- fail (printf "%s is %q; its port must be %v, the %s container and Service port, such as 0.0.0.0:%v" $key $endpoint $p.port $p.name $p.port) -}}
 {{- end -}}
+{{- include "gateway.podReachable" (dict "key" $key "endpoint" $endpoint) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -168,17 +186,18 @@ ServiceMonitor scrapes the Prometheus pull reader on ports.metrics.
 {{- if ne (regexReplaceAll "^.*:" $endpoint "") (toString (int .ports.probes)) -}}
 {{- fail (printf "health_check endpoint is %q; its port must be ports.probes (%v), which the probes use, such as 0.0.0.0:%v" $endpoint .ports.probes .ports.probes) -}}
 {{- end -}}
+{{- include "gateway.podReachable" (dict "key" "extensions.health_check.endpoint" "endpoint" $endpoint) -}}
 {{- if ne (toString (dig "path" "" $hc)) "/probes/ready" -}}
 {{- fail (printf "health_check path is %q; it must be /probes/ready, which the probes use" (toString (dig "path" "" $hc))) -}}
 {{- end -}}
 {{- $metricsPorts := list -}}
-{{- range $r := dig "service" "telemetry" "metrics" "readers" list $c -}}
+{{- range $i, $r := dig "service" "telemetry" "metrics" "readers" list $c -}}
 {{- $port := dig "pull" "exporter" "prometheus" "port" nil $r -}}
 {{- if not (kindIs "invalid" $port) -}}
 {{- $metricsPorts = append $metricsPorts (toString (int $port)) -}}
 {{- $host := toString (dig "pull" "exporter" "prometheus" "host" "" $r) -}}
-{{- if and $.serviceMonitor (eq (int $port) (int $.ports.metrics)) (has $host (list "127.0.0.1" "localhost" "::1")) -}}
-{{- fail (printf "the Prometheus pull reader on ports.metrics (%v) binds host %q, which Prometheus cannot reach at the pod IP; set its host to 0.0.0.0 or disable metrics.serviceMonitor.enabled" $.ports.metrics $host) -}}
+{{- if and $.serviceMonitor (eq (int $port) (int $.ports.metrics)) -}}
+{{- include "gateway.podReachable" (dict "key" (printf "service.telemetry.metrics.readers[%d].pull.exporter.prometheus.host" $i) "host" $host "hint" ", or disable metrics.serviceMonitor.enabled") -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -224,6 +243,7 @@ period guard accepts only an integer followed by s, m, or h.
 {{- if ne (regexReplaceAll "^.*:" $endpoint "") "8080" -}}
 {{- fail (printf "profiler_dumps endpoint is %q; its port must be 8080, the cdt-http container and Service port, such as 0.0.0.0:8080" $endpoint) -}}
 {{- end -}}
+{{- include "gateway.podReachable" (dict "key" "extensions.profiler_dumps.endpoint" "endpoint" $endpoint) -}}
 {{- $sizes := dict "max_body_size" (get $c "max_body_size") -}}
 {{- range $type, $size := dig "max_body_size_per_type" dict $c -}}
 {{- $_ := set $sizes (printf "max_body_size_per_type.%s" $type) $size -}}

@@ -534,25 +534,79 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
-  - it: fails on a loopback metrics reader with the ServiceMonitor enabled
+  - it: fails on a loopback OTLP gRPC receiver
     template: templates/deployment.yaml
     set:
-      metrics.serviceMonitor.enabled: true
-      config.service.telemetry.metrics.readers:
-        - pull: { exporter: { prometheus: { host: 127.0.0.1, port: 8889 } } }
+      config.receivers.otlp.protocols.grpc.endpoint: 127.0.0.2:4317
     asserts:
       - failedTemplate:
-          errorPattern: 'the Prometheus pull reader on ports.metrics .8889. binds host "127.0.0.1", .*set its host to 0.0.0.0 or disable metrics.serviceMonitor.enabled'
+          errorPattern: 'receivers.otlp.protocols.grpc.endpoint is "127.0.0.2:4317", a loopback address; the Service and the kubelet reach the pod IP, so bind 0.0.0.0 or \[::\]'
 
-  - it: fails on a localhost or ::1 metrics reader with the ServiceMonitor enabled
+  - it: fails on a loopback profiler_dumps endpoint
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: discard
+      config.extensions.profiler_dumps.endpoint: "[::1]:8080"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'extensions.profiler_dumps.endpoint is "\[::1\]:8080", a loopback address'
+
+  - it: fails on a loopback profiler_tcp endpoint
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.mode: discard
+      config.extensions.profiler_tcp.endpoint: 127.0.0.1:1715
+    asserts:
+      - failedTemplate:
+          errorPattern: 'extensions.profiler_tcp.endpoint is "127.0.0.1:1715", a loopback address'
+
+  - it: fails on a loopback health_check endpoint
+    template: templates/deployment.yaml
+    set:
+      config.extensions.health_check.endpoint: localhost:8888
+    asserts:
+      - failedTemplate:
+          errorPattern: 'extensions.health_check.endpoint is "localhost:8888", a loopback address'
+
+  - it: fails on a 127.0.0.2 metrics reader with the ServiceMonitor enabled
     template: templates/deployment.yaml
     set:
       metrics.serviceMonitor.enabled: true
       config.service.telemetry.metrics.readers:
-        - pull: { exporter: { prometheus: { host: "::1", port: 8889 } } }
+        - pull: { exporter: { prometheus: { host: 127.0.0.2, port: 8889 } } }
     asserts:
       - failedTemplate:
-          errorPattern: 'binds host "::1"'
+          errorPattern: 'service.telemetry.metrics.readers\[0\].pull.exporter.prometheus.host is "127.0.0.2", a loopback address; .*bind 0.0.0.0 or \[::\], or disable metrics.serviceMonitor.enabled'
+
+  - it: fails on a [::1] metrics reader with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "[::1]", port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'prometheus.host is "\[::1\]", a loopback address'
+
+  - it: accepts listeners on 0.0.0.0 and [::] with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      dumps.enabled: true
+      dumps.mode: discard
+      tcp.enabled: true
+      tcp.mode: discard
+      config.receivers.otlp.protocols.grpc.endpoint: 0.0.0.0:4317
+      config.receivers.otlp.protocols.http.endpoint: "[::]:4318"
+      config.extensions.profiler_dumps.endpoint: "[::]:8080"
+      config.extensions.profiler_tcp.endpoint: 0.0.0.0:1715
+      config.extensions.health_check.endpoint: "[::]:8888"
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "::", port: 8889 } } }
+    asserts:
+      - notFailedTemplate: {}
 
   - it: accepts a metrics reader on 0.0.0.0 with the ServiceMonitor enabled
     template: templates/deployment.yaml
