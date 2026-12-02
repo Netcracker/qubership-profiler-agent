@@ -3,6 +3,7 @@
 package gateway
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -119,6 +120,10 @@ func uploads(t *testing.T, addr, metricsAddr string, n int, size int64, status i
 		}
 	}()
 
+	// A stalled upload fails at the deadline instead of holding the test until
+	// the package timeout.
+	ctx, cancel := context.WithTimeout(t.Context(), loadDeadline)
+	defer cancel()
 	start := time.Now()
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
@@ -129,7 +134,7 @@ func uploads(t *testing.T, addr, metricsAddr string, n int, size int64, status i
 			url := fmt.Sprintf("http://%s/diagnostic/load-ns/2026/11/30/12/00/00/load-pod_1/%d-%d.hprof.zip",
 				addr, time.Now().UnixNano(), i)
 			// An unknown length makes the client send the body chunked.
-			req, err := http.NewRequest(http.MethodPut, url, &filler{left: size})
+			req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, &filler{left: size})
 			if err != nil {
 				errs <- err
 				return

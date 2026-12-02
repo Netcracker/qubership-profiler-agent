@@ -199,8 +199,12 @@ func scrape(t *testing.T, addr string) metrics {
 
 // tryScrape is scrape for callers off the test goroutine, such as the
 // conditions of require.Eventually.
+// scrapeClient bounds each scrape, so a stalled metrics endpoint cannot hold a
+// test until the package timeout.
+var scrapeClient = &http.Client{Timeout: 10 * time.Second}
+
 func tryScrape(addr string) (metrics, error) {
-	resp, err := http.Get("http://" + addr + "/metrics")
+	resp, err := scrapeClient.Get("http://" + addr + "/metrics")
 	if err != nil {
 		return nil, err
 	}

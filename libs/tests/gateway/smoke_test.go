@@ -221,6 +221,8 @@ func TestGatewaySmoke(t *testing.T) {
 	writeRules(t, rulesDir, passthroughAll)
 	s.gateway(render(t, dir, "all-discard.yaml",
 		"dumps.enabled=true", "tcp.enabled=true",
+		// The recorder as upstream makes a forwarding discard pipeline visible there.
+		"traces.upstream.endpoint="+s.name("rec")+":4317",
 		"traces.otlp.mode=discard", "traces.jaeger.mode=discard", "traces.zipkin.mode=discard",
 		"dumps.mode=discard", "dumps.upstream=", "tcp.mode=discard", "tcp.upstream="), rulesDir)
 	gwMetrics = s.addr("gw", "8889")
