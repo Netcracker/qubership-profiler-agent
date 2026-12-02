@@ -163,6 +163,10 @@ func parseAfter(tsRaw, pkRaw string) (*model.Position, string) {
 	return &model.Position{TsMs: tsMs, PK: pk}, ""
 }
 
+// maxHotPage bounds the rows one CallsPage reads, which queryCalls holds in
+// memory at once.
+const maxHotPage = 4096
+
 // queryCalls walks the call partitions newest-first. Partitions are disjoint
 // ts ranges, so their per-partition sorted runs concatenate into the global
 // (ts_ms DESC, pk ASC) order and the walk stops at limit. The SQL-pushable
@@ -198,8 +202,13 @@ func (a *API) queryCalls(q model.CallsQuery, after *model.Position, limit int) (
 		}
 		var rows []model.CallRow
 		pageToMs := toMs
+		fetch := limit - len(out)
 		for len(out)+len(rows) < limit {
-			want := limit - len(out) - len(rows)
+			// A page the Go-side filters thin out is followed by a larger
+			// one, so a rare match costs a logarithmic number of SQL pages
+			// over the window rather than one page per `limit` rows.
+			want := max(limit-len(out)-len(rows), fetch)
+			fetch = min(2*fetch, maxHotPage)
 			idxRows, err := a.store.CallsPage(bucket, q, q.FromMs, pageToMs, want)
 			if err != nil {
 				return nil, err
