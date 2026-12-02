@@ -2,9 +2,12 @@ package dumps_test
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -14,12 +17,22 @@ import (
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/testkit/httpfixture"
 )
 
-// requireNoAnswer requires that c gets no response: the connection ends
-// without one.
+// requireNoAnswer requires that the connection of c ends with EOF or a reset
+// within long, before any response byte arrives.
 func requireNoAnswer(t *testing.T, c *httpfixture.Client) {
 	t.Helper()
-	if resp, _, err := c.Response(long); err == nil {
-		t.Fatalf("the client got %d; want no answer", resp.StatusCode)
+	if err := c.SetReadDeadline(time.Now().Add(long)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.R.Peek(1)
+	switch {
+	case err == nil:
+		t.Fatal("a response byte arrived; want the connection to end without an answer")
+	case errors.Is(err, io.EOF), errors.Is(err, syscall.ECONNRESET):
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		t.Fatalf("the connection did not end within %v", long)
+	default:
+		t.Fatalf("read ended with %v; want EOF or a reset", err)
 	}
 }
 
@@ -319,6 +332,10 @@ func TestOverConcurrency(t *testing.T) {
 		if err := c.Send(http.MethodPut, tdPath, nil, []byte("second"), false); err != nil {
 			t.Fatal(err)
 		}
+		// Half the wait with no answer shows the upload waiting for the slot.
+		if err := c.NoAnswerWithin(wait / 2); err != nil {
+			t.Fatalf("before the slot freed: %v", err)
+		}
 		close(release)
 		requireStatus(t, c, long, http.StatusCreated)
 		requireReceived(t, u, "second")
@@ -341,11 +358,15 @@ func TestOverConcurrency(t *testing.T) {
 	t.Run("no slot frees for a heap dump", func(t *testing.T) {
 		g, u, _ := setup(t, wait)
 		c := httpfixture.Dial(t, g.addr)
+		sent := time.Now()
 		if err := c.Headers(http.MethodPut, dumpPath("ns", "heap.hprof"), nil, 1000); err != nil {
 			t.Fatal(err)
 		}
 		// No body byte is sent: the 503 has to come first.
 		resp, _ := requireStatus(t, c, wait+margin, http.StatusServiceUnavailable)
+		if d := time.Since(sent); d < wait {
+			t.Fatalf("the 503 came after %v, before slot_wait_timeout", d)
+		}
 		if !resp.Close {
 			t.Fatal("the 503 does not close the connection")
 		}
