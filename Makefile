@@ -354,7 +354,8 @@ adversarial:
 # image with both extensions, the dumps-collector image, and the diagtools
 # binary, then the smoke test against them. Needs Docker, Helm, and cgo for
 # diagtools. The image build needs the agent installer, which the smoke never
-# downloads, so an empty file stands in when Gradle has not built it.
+# downloads, so an empty file stands in when Gradle has not built it. The
+# target removes that file after the build, so no later image build ships it.
 GATEWAY_SMOKE_DUMPS_IMAGE ?= gateway-smoke/dumps-collector:dev
 GATEWAY_SMOKE_DIAGTOOLS ?= /tmp/gateway-smoke/diagtools
 INSTALLER_ZIP := apps/agent/installer/build/docker/installer.zip
@@ -363,9 +364,12 @@ INSTALLER_ZIP := apps/agent/installer/build/docker/installer.zip
 smoke-gateway-build:
 	$(MAKE) -C apps/gateway otelcol-gateway-image
 	cd apps/agent/diagtools && go build -o $(GATEWAY_SMOKE_DIAGTOOLS) .
-	mkdir -p $(dir $(INSTALLER_ZIP))
-	test -f $(INSTALLER_ZIP) || : > $(INSTALLER_ZIP)
-	docker build -f apps/dumps-collector/Dockerfile -t $(GATEWAY_SMOKE_DUMPS_IMAGE) .
+	stub=; if [ ! -f $(INSTALLER_ZIP) ]; then \
+		mkdir -p $(dir $(INSTALLER_ZIP)) && : > $(INSTALLER_ZIP) && stub=1; \
+	fi; \
+	docker build -f apps/dumps-collector/Dockerfile -t $(GATEWAY_SMOKE_DUMPS_IMAGE) .; status=$$?; \
+	if [ -n "$$stub" ]; then rm -f $(INSTALLER_ZIP); fi; \
+	exit $$status
 
 smoke-gateway: smoke-gateway-build
 	GATEWAY_SMOKE_DUMPS_IMAGE=$(GATEWAY_SMOKE_DUMPS_IMAGE) GATEWAY_SMOKE_DIAGTOOLS=$(GATEWAY_SMOKE_DIAGTOOLS) \
