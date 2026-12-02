@@ -6,8 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 listed=$(printf '%s\n' "$@" | sort)
-found=$(find . -name go.mod -not -path './apps/agent/*' -not -path '*/node_modules/*' \
-  -printf '%h\n' | sed 's#^\./##' | sort)
+# POSIX find and sed, so the check runs on macOS too; the root module stays ".".
+found=$(find . -name go.mod ! -path './apps/agent/*' ! -path '*/node_modules/*' |
+  sed -e 's#/go\.mod$##' -e 's#^\./##' | sort)
 status=0
 if [ "$listed" != "$found" ]; then
   echo "GO_MODULES does not match the go.mod files on disk:"

@@ -32,13 +32,18 @@ extensions="profilerdumps profilertcp"
 # builder-config.yaml, replaces the gateway and libs/wire with the working
 # tree, and regenerates the module.
 add_gateway() {
-  local config=$otec/builder-config.yaml
+  local config=$otec/builder-config.yaml ext entries=""
   for ext in $extensions; do
-    sed -i -e "/^extensions:/a\\  - gomod: $gateway v0.0.0" \
-      -e "/^extensions:/a\\    import: $gateway/extension/$ext" "$config"
+    entries="$entries  - gomod: $gateway v0.0.0
+    import: $gateway/extension/$ext
+"
   done
-  sed -i -e "/^replaces:/a\\  - $gateway => $repo/apps/gateway" \
-    -e "/^replaces:/a\\  - $wire => $repo/libs/wire" "$config"
+  # POSIX awk and a temporary file, because BSD sed has no GNU one-line append.
+  ENTRIES=$entries REPLACES="  - $gateway => $repo/apps/gateway
+  - $wire => $repo/libs/wire
+" awk '{ print } /^extensions:/ { printf "%s", ENVIRON["ENTRIES"] } /^replaces:/ { printf "%s", ENVIRON["REPLACES"] }' \
+    "$config" >"$config.new"
+  mv "$config.new" "$config"
   (cd "$otec" && "$work/bin/builder" --config=builder-config.yaml --skip-compilation >/dev/null)
 }
 

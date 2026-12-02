@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,8 +40,10 @@ func TestGatewayLoad(t *testing.T) {
 	writeRules(t, rulesDir, "")
 
 	l, port := hostListener(t)
+	var received atomic.Int64
 	sink := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		n, _ := io.Copy(io.Discard, r.Body)
+		received.Add(n)
 		w.WriteHeader(http.StatusCreated)
 	})}
 	go func() { _ = sink.Serve(l) }()
@@ -59,12 +62,22 @@ func TestGatewayLoad(t *testing.T) {
 					return m.value("profiler_gateway_rules_reload_total", "result", "success") == float64(i+1)
 				})
 			}
-			peak1, took := uploads(t, gw, gwMetrics, 1, loadSize)
+			// The sink answers 201 to a forwarded upload; the gateway answers
+			// 204 to a discarded one.
+			status, forwarded := http.StatusCreated, int64(1)
+			if mode == "discard" {
+				status, forwarded = http.StatusNoContent, 0
+			}
+			received.Store(0)
+			peak1, took := uploads(t, gw, gwMetrics, 1, loadSize, status)
+			assert.Equal(t, forwarded*loadSize, received.Load(), "bytes the sink received")
 			t.Logf("%s: 10 GB in %v, %.1f MB/s, peak RSS %.1f MiB", mode, took.Round(time.Millisecond),
 				loadSize/took.Seconds()/1e6, peak1/(1<<20))
 			assert.Less(t, took, loadDeadline)
 
-			peak16, took16 := uploads(t, gw, gwMetrics, loadConcurrent, loadEach)
+			received.Store(0)
+			peak16, took16 := uploads(t, gw, gwMetrics, loadConcurrent, loadEach, status)
+			assert.Equal(t, forwarded*loadConcurrent*loadEach, received.Load(), "bytes the sink received")
 			per := (peak16 - peak1) / (loadConcurrent - 1)
 			t.Logf("%s: %d concurrent uploads of 1 GiB in %v, peak RSS %.1f MiB, %.1f KiB per upload",
 				mode, loadConcurrent, took16.Round(time.Millisecond), peak16/(1<<20), per/1024)
@@ -73,9 +86,10 @@ func TestGatewayLoad(t *testing.T) {
 	}
 }
 
-// uploads runs n concurrent chunked uploads of size bytes each and returns
-// the peak gateway RSS seen while they ran and their duration.
-func uploads(t *testing.T, addr, metricsAddr string, n int, size int64) (float64, time.Duration) {
+// uploads runs n concurrent chunked uploads of size bytes each, requires
+// status for each, and returns the peak gateway RSS seen while they ran and
+// their duration.
+func uploads(t *testing.T, addr, metricsAddr string, n int, size int64, status int) (float64, time.Duration) {
 	peak := 0.0
 	stop := make(chan struct{})
 	sampled := make(chan struct{})
@@ -114,8 +128,8 @@ func uploads(t *testing.T, addr, metricsAddr string, n int, size int64) (float64
 				return
 			}
 			_ = resp.Body.Close()
-			if resp.StatusCode/100 != 2 {
-				errs <- fmt.Errorf("upload %d: %s", i, resp.Status)
+			if resp.StatusCode != status {
+				errs <- fmt.Errorf("upload %d: %s; want %d", i, resp.Status, status)
 			}
 		})
 	}
@@ -127,6 +141,7 @@ func uploads(t *testing.T, addr, metricsAddr string, n int, size int64) (float64
 	for err := range errs {
 		require.NoError(t, err)
 	}
+	require.Positive(t, peak, "no RSS sample of the gateway while the uploads ran")
 	return peak, took
 }
 

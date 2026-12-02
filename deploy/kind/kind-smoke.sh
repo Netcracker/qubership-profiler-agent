@@ -79,7 +79,7 @@ echo "==> Starting resilient port-forwards..."
 # A previous run's kubectl children outlive their wrapper loops and would keep
 # the localhost ports tunnelled into ANOTHER cluster — kill them first, and
 # kill children (not just the loops) on exit for the same reason.
-pkill -f "port-forward (svc|deploy)/(${RELEASE}-|gateway)" 2>/dev/null || true
+pkill -f "port-forward ((svc|deploy)/${RELEASE}-|svc/gateway )" 2>/dev/null || true
 sleep 1
 PF_PIDS=()
 forward() { # resource local:remote — restarts when the target pod goes away
@@ -97,7 +97,7 @@ forward "deploy/${RELEASE}-query" 8082:8081 & PF_PIDS+=($!)
 forward "svc/${RELEASE}-minio" 9000:9000 & PF_PIDS+=($!)
 cleanup() {
   kill "${PF_PIDS[@]}" 2>/dev/null || true
-  pkill -f "port-forward (svc|deploy)/(${RELEASE}-|gateway)" 2>/dev/null || true
+  pkill -f "port-forward ((svc|deploy)/${RELEASE}-|svc/gateway )" 2>/dev/null || true
 }
 trap cleanup EXIT
 
