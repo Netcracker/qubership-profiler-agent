@@ -51,7 +51,10 @@ app.kubernetes.io/component: gateway
 {{- end -}}
 {{- end -}}
 
-{{/* Receiver config and ports of each trace protocol, with diag-proxy's port names. */}}
+{{/*
+Receiver config and ports of each trace protocol, with diag-proxy's port names.
+The key of a port is the path of its listener under the receiver.
+*/}}
 {{- define "gateway.protocols" -}}
 otlp:
   receiver:
@@ -61,8 +64,8 @@ otlp:
       http:
         endpoint: 0.0.0.0:4318
   ports:
-    - { name: otel-grpc, port: 4317 }
-    - { name: otel-http, port: 4318 }
+    - { name: otel-grpc, port: 4317, key: protocols.grpc }
+    - { name: otel-http, port: 4318, key: protocols.http }
 jaeger:
   receiver:
     protocols:
@@ -71,13 +74,13 @@ jaeger:
       thrift_http:
         endpoint: 0.0.0.0:14268
   ports:
-    - { name: jaeger-grpc, port: 14250 }
-    - { name: jaeger-thrift, port: 14268 }
+    - { name: jaeger-grpc, port: 14250, key: protocols.grpc }
+    - { name: jaeger-thrift, port: 14268, key: protocols.thrift_http }
 zipkin:
   receiver:
     endpoint: 0.0.0.0:9411
   ports:
-    - { name: zipkin, port: 9411 }
+    - { name: zipkin, port: 9411, key: "" }
 {{- end -}}
 
 {{/* Ports of the enabled protocols and extensions, in a fixed order, as a YAML list. */}}
@@ -128,6 +131,29 @@ zipkin:
 {{- end -}}
 
 {{/*
+Guards on the merged receivers: each enabled trace listener must use the port
+that the container and the Service open for it.
+*/}}
+{{- define "gateway.receiverGuards" -}}
+{{- $protocols := include "gateway.protocols" .root | fromYaml -}}
+{{- range $name := list "otlp" "jaeger" "zipkin" -}}
+{{- if (index $.root.Values.traces $name).enabled -}}
+{{- range $p := index $protocols $name "ports" -}}
+{{- $listener := default dict (dig "receivers" $name dict $.config) -}}
+{{- range $k := compact (splitList "." $p.key) -}}
+{{- $listener = default dict (dig $k dict $listener) -}}
+{{- end -}}
+{{- $endpoint := toString (dig "endpoint" "" $listener) -}}
+{{- if ne (regexReplaceAll "^.*:" $endpoint "") (toString $p.port) -}}
+{{- $key := join "." (compact (list "receivers" $name $p.key "endpoint")) -}}
+{{- fail (printf "%s is %q; its port must be %v, the %s container and Service port, such as 0.0.0.0:%v" $key $endpoint $p.port $p.name $p.port) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Guards on the merged Collector config for the ports the Deployment and the
 Service expose: the probes read health_check on ports.probes, and the
 ServiceMonitor scrapes the Prometheus pull reader on ports.metrics.
@@ -150,6 +176,10 @@ ServiceMonitor scrapes the Prometheus pull reader on ports.metrics.
 {{- $port := dig "pull" "exporter" "prometheus" "port" nil $r -}}
 {{- if not (kindIs "invalid" $port) -}}
 {{- $metricsPorts = append $metricsPorts (toString (int $port)) -}}
+{{- $host := toString (dig "pull" "exporter" "prometheus" "host" "" $r) -}}
+{{- if and $.serviceMonitor (eq (int $port) (int $.ports.metrics)) (has $host (list "127.0.0.1" "localhost" "::1")) -}}
+{{- fail (printf "the Prometheus pull reader on ports.metrics (%v) binds host %q, which Prometheus cannot reach at the pod IP; set its host to 0.0.0.0 or disable metrics.serviceMonitor.enabled" $.ports.metrics $host) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if not (has (toString (int .ports.metrics)) $metricsPorts) -}}
@@ -301,7 +331,8 @@ otlp_grpc/upstream exporters are declared only when a pipeline uses them.
 {{- fail (printf "%s.enabled is true, and service.extensions in config: does not list %s; add %s to that list or remove the list from config:" $key $name $name) -}}
 {{- end -}}
 {{- end -}}
-{{- $_ := include "gateway.probeGuards" (dict "config" $merged "ports" .Values.ports) -}}
+{{- $_ := include "gateway.receiverGuards" (dict "config" $merged "root" .) -}}
+{{- $_ := include "gateway.probeGuards" (dict "config" $merged "ports" .Values.ports "serviceMonitor" .Values.metrics.serviceMonitor.enabled) -}}
 {{- if $dumps.enabled -}}
 {{- $_ := include "gateway.dumpsGuards" (dict "config" $merged.extensions.profiler_dumps "grace" .Values.terminationGracePeriodSeconds) -}}
 {{- end -}}

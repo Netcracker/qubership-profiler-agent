@@ -105,8 +105,10 @@ The render fails, naming the key, when:
 | Upstreams | `dumps.enabled` with `mode: passthrough` and no `dumps.upstream`, or the same for `tcp` |
 | Static prefixes | a `profiler_dumps` `static_path_prefixes` entry overlaps `path_prefix` |
 | Ports | the port of the `profiler_dumps` `endpoint` is not 8080, or the port of the `profiler_tcp` `endpoint` is not 1715, which the container and Service ports use; either `endpoint` has no `host:port` form (no `:`) |
+| Receiver ports | for an enabled trace protocol, the port of a merged receiver endpoint (`receivers.otlp.protocols.grpc.endpoint`, `receivers.otlp.protocols.http.endpoint`, `receivers.jaeger.protocols.grpc.endpoint`, `receivers.jaeger.protocols.thrift_http.endpoint`, or `receivers.zipkin.endpoint`) is not the port the container and Service open for it: 4317, 4318, 14250, 14268, or 9411 |
 | Probes | the merged `service.extensions` does not list `health_check`, the port of `extensions.health_check.endpoint` is not `ports.probes`, or its `path` is not `/probes/ready` |
 | Collector metrics | no Prometheus pull reader under `service.telemetry.metrics.readers` serves `ports.metrics`, which the ServiceMonitor scrapes |
+| Metrics host | `metrics.serviceMonitor.enabled` and the Prometheus pull reader on `ports.metrics` binds `127.0.0.1`, `localhost`, or `::1`, which Prometheus cannot reach at the pod IP; bind `0.0.0.0` or disable the ServiceMonitor |
 | Sizes | `max_body_size`, a `max_body_size_per_type` value, or the `profiler_tcp` `copy_buffer_size` or `discard.required_rotation_size` is not a string; write `"10GiB"` or `"1073741824"`, because a plain integer renders as `1.073741824e+09`, which the size parser rejects |
 
 The extension guards read the merged Collector config, so a key set through `config:` under `extensions.profiler_dumps`

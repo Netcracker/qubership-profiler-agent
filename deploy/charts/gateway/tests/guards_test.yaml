@@ -474,3 +474,89 @@ tests:
         - pull: { exporter: { prometheus: { host: 127.0.0.1, port: 9001 } } }
     asserts:
       - notFailedTemplate: {}
+
+  - it: fails on an OTLP gRPC receiver port other than 4317
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.grpc.endpoint: 0.0.0.0:4417
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.otlp.protocols.grpc.endpoint is "0.0.0.0:4417"; its port must be 4317, the otel-grpc container and Service port'
+
+  - it: fails on an OTLP HTTP receiver port other than 4318
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.http.endpoint: 0.0.0.0:4418
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.otlp.protocols.http.endpoint is "0.0.0.0:4418"; its port must be 4318'
+
+  - it: fails on a Jaeger gRPC receiver port other than 14250
+    template: templates/deployment.yaml
+    set:
+      config.receivers.jaeger.protocols.grpc.endpoint: 0.0.0.0:14251
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.jaeger.protocols.grpc.endpoint is "0.0.0.0:14251"; its port must be 14250'
+
+  - it: fails on a Jaeger Thrift HTTP receiver port other than 14268
+    template: templates/deployment.yaml
+    set:
+      config.receivers.jaeger.protocols.thrift_http.endpoint: 0.0.0.0:14269
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.jaeger.protocols.thrift_http.endpoint is "0.0.0.0:14269"; its port must be 14268'
+
+  - it: fails on a Zipkin receiver port other than 9411
+    template: templates/deployment.yaml
+    set:
+      config.receivers.zipkin.endpoint: 0.0.0.0:9412
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.zipkin.endpoint is "0.0.0.0:9412"; its port must be 9411, the zipkin container and Service port'
+
+  - it: accepts receiver endpoints on another address with the chart ports
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.grpc.endpoint: "[::]:4317"
+      config.receivers.otlp.protocols.http.endpoint: "[::]:4318"
+      config.receivers.jaeger.protocols.grpc.endpoint: "[::]:14250"
+      config.receivers.jaeger.protocols.thrift_http.endpoint: "[::]:14268"
+      config.receivers.zipkin.endpoint: "[::]:9411"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: does not check the receiver of a disabled protocol
+    template: templates/deployment.yaml
+    set:
+      traces.zipkin.enabled: false
+      config.receivers.otlp.protocols.grpc.endpoint: 0.0.0.0:4317
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a loopback metrics reader with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: 127.0.0.1, port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'the Prometheus pull reader on ports.metrics .8889. binds host "127.0.0.1", .*set its host to 0.0.0.0 or disable metrics.serviceMonitor.enabled'
+
+  - it: fails on a localhost or ::1 metrics reader with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "::1", port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'binds host "::1"'
+
+  - it: accepts a metrics reader on 0.0.0.0 with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+    asserts:
+      - notFailedTemplate: {}
