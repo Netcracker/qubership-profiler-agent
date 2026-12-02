@@ -362,9 +362,10 @@ when `codecov.yml`, `AGENTS.md`, or `WORKFLOW.md` does not name a listed module.
 
 Required checks: a workflow filtered by `paths` never reports on an unrelated pull request, so a required check of that
 kind blocks it. The gateway's merge gates therefore run in one workflow without a `paths` filter. Its first job computes
-which paths changed; the gate jobs run when their paths changed and are skipped otherwise; a final aggregate job, the
-only required check, succeeds when every gate job succeeded or was skipped. `backend-kind-smoke.yaml` keeps its filter
-and is not required.
+which paths changed; the gate jobs run when their paths changed and are skipped otherwise; a final aggregate job,
+`gateway-gates`, the workflow's only required check, succeeds when every gate job succeeded or was skipped. The nested
+modules' `-race` tests, `go-modules-check`, and the tagged `go vet` run in the required `Backend tests and coverage` job
+of `build.yaml` instead (§14.6). `backend-kind-smoke.yaml` keeps its filter and is not required.
 
 ## 5. `libs/wire` changes
 
@@ -1350,23 +1351,21 @@ optional manifest enabled, the ServiceMonitor included (TH113).
 
 ### 14.6 What gates merge
 
-Every gate below reports through the always-run aggregate check (§4.7).
+Each gate below reports through the required check named in its last column (§4.7). `Backend tests and coverage` is a
+job of `build.yaml`, `run-lint` of `super-linter.yaml`, and `gateway-gates` is the aggregate of `gateway-gates.yaml`.
 
-| Gate | From slice |
-|---|---|
-| Unit and component tests in every module of `GO_MODULES`, `-race` for `libs/wire` and `apps/gateway` | P1 (libs/wire), P5 (gateway) |
-| golangci-lint per module, with `depguard` and `forbidigo`; `go vet` with the `libs/tests` build tags | P1, P5 |
-| `go-modules-check` | P1 |
-| `gateway-version-check` | P5 |
-| helm-unittest, `make helm-lint` with kubeconform, and the traces-only `otelcol validate` | P4 |
-| Doc consistency test | P7 |
-| Collector smoke job | P12 |
+| Gate | From slice | Reports through |
+|---|---|---|
+| Unit and component tests in every module of `GO_MODULES`, `-race` for `libs/wire` and `apps/gateway`, including the doc consistency test | P1 (libs/wire), P5 (gateway), P7 (doc test) | `Backend tests and coverage` |
+| `go-modules-check`; `go vet` with the `libs/tests` build tags | P1 | `Backend tests and coverage` |
+| golangci-lint per module, with `depguard` and `forbidigo` | P1, P5 | `run-lint`; `gateway-gates` also lints `libs/wire` and `apps/gateway` |
+| `gateway-version-check` | P5 | `gateway-gates` |
+| The per-upload memory test of `internal/dumps`, without `-race` | P6 | `gateway-gates` |
+| helm-unittest, `make helm-lint` with kubeconform, and the traces-only `otelcol validate` | P4 | `gateway-gates` |
+| Collector smoke job | P12 | `gateway-gates` |
 
 The 10 GB load test, the kind smoke job, and the cluster rerun of the stall scenarios are release checks (P13), not
 merge gates.
-
-The root module's tests and coverage run in `build.yaml`, outside the gateway aggregate. The nested modules' tests,
-lint, and module checks, and the tagged `go vet` of the root module, run in `gateway-gates`.
 
 ## 15. Delivery
 
