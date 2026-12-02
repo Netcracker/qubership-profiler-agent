@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -201,6 +202,36 @@ func nullKey(m *yaml.Node) string {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if v := m.Content[i+1]; v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
 			return m.Content[i].Value
+		}
+	}
+	return ""
+}
+
+// CheckNulls returns the error Load returns for a rule key or a match key with
+// a null value, and for a null match. raw is the rules value of an extension
+// config before it is decoded: a list of maps. The decoder of the Collector
+// turns a null into an omitted key, and an omitted match key matches anything.
+func CheckNulls(raw any) error {
+	list, _ := raw.([]any)
+	for pos, r := range list {
+		m, _ := r.(map[string]any)
+		k := nilKey(m)
+		if k == "" {
+			match, _ := m["match"].(map[string]any)
+			k = nilKey(match)
+		}
+		if k != "" {
+			return fmt.Errorf("rule %d: %s has no value; set one or remove the key", pos+1, k)
+		}
+	}
+	return nil
+}
+
+// nilKey returns the first key of m in sorted order whose value is nil, or "".
+func nilKey(m map[string]any) string {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if m[k] == nil {
+			return k
 		}
 	}
 	return ""

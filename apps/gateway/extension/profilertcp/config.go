@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/collector/confmap"
+
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/server"
 
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/rules"
@@ -68,6 +70,15 @@ func createDefaultConfig() *Config {
 		CopyBufferSize:       32 << 10,
 		Discard:              DiscardConfig{RequiredRotationSize: units.ByteSize(server.DefaultRequiredRotationSize)},
 	}
+}
+
+// Unmarshal rejects a null inline rule key, which the decoder would turn into
+// an omitted key, and then decodes conf into c.
+func (c *Config) Unmarshal(conf *confmap.Conf) error {
+	if err := rules.CheckNulls(conf.Get("rules")); err != nil {
+		return fmt.Errorf("rules: %w", err)
+	}
+	return conf.Unmarshal(c)
 }
 
 // Validate returns every problem in the config, joined.

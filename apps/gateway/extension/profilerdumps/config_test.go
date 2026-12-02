@@ -181,3 +181,21 @@ func TestValidateAcceptsADiscardOnlySurface(t *testing.T) {
 	cfg.Rules = []rules.Rule{{Mode: rules.Passthrough}}
 	assert.NoError(t, cfg.Validate(), "a passthrough rule without an upstream discards")
 }
+
+func TestNullInlineRuleKeysAreRejected(t *testing.T) {
+	for id, want := range map[string]string{
+		"null_namespace": "rules: rule 1: namespace has no value; set one or remove the key",
+		"null_match":     "rules: rule 1: match has no value; set one or remove the key",
+		"null_mode":      "rules: rule 1: mode has no value; set one or remove the key",
+	} {
+		_, err := load(t, "profiler_dumps/"+id)
+		assert.ErrorContains(t, err, want, id)
+	}
+	for id, ns := range map[string]*string{"empty_match": nil, "empty_namespace": ptr("")} {
+		cfg, err := load(t, "profiler_dumps/"+id)
+		require.NoError(t, err, id)
+		assert.Equal(t, []rules.Rule{{Match: rules.Match{Namespace: ns}, Mode: rules.Discard}}, cfg.Rules, id)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

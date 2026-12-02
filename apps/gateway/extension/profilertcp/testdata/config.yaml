@@ -21,3 +21,24 @@ profiler_tcp/unknown_key:
   max_conns: 1
 profiler_tcp/ambiguous_size:
   copy_buffer_size: 64KB
+profiler_tcp/null_namespace:
+  rules:
+    - match:
+        namespace:
+      mode: discard
+profiler_tcp/null_match:
+  rules:
+    - match:
+      mode: discard
+profiler_tcp/null_mode:
+  rules:
+    - match: { pod: "a-*" }
+      mode:
+profiler_tcp/empty_match:
+  rules:
+    - match: {}
+      mode: discard
+profiler_tcp/empty_namespace:
+  rules:
+    - match: { namespace: "" }
+      mode: discard

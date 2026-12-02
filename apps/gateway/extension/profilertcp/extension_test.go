@@ -304,3 +304,27 @@ func TestBindFailureStopsTheRulesWatcher(t *testing.T) {
 		300*time.Millisecond, 10*time.Millisecond, "the rules watcher still runs after the failed Start")
 	assert.NoError(t, ext.Shutdown(context.Background()))
 }
+
+func TestNullInlineRuleKeysAreRejected(t *testing.T) {
+	cm, err := confmaptest.LoadConf(filepath.Join("testdata", "config.yaml"))
+	require.NoError(t, err)
+	load := func(id string) (*Config, error) {
+		sub, err := cm.Sub("profiler_tcp/" + id)
+		require.NoError(t, err)
+		cfg := createDefaultConfig()
+		return cfg, sub.Unmarshal(cfg)
+	}
+	for id, want := range map[string]string{
+		"null_namespace": "rules: rule 1: namespace has no value; set one or remove the key",
+		"null_match":     "rules: rule 1: match has no value; set one or remove the key",
+		"null_mode":      "rules: rule 1: mode has no value; set one or remove the key",
+	} {
+		_, err := load(id)
+		assert.ErrorContains(t, err, want, id)
+	}
+	for id, ns := range map[string]*string{"empty_match": nil, "empty_namespace": str("")} {
+		cfg, err := load(id)
+		require.NoError(t, err, id)
+		assert.Equal(t, []rules.Rule{{Match: rules.Match{Namespace: ns}, Mode: rules.Discard}}, cfg.Rules, id)
+	}
+}

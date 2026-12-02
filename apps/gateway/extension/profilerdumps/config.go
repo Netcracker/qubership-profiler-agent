@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/collector/confmap"
+
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/rules"
 	"github.com/Netcracker/qubership-profiler-agent/apps/gateway/internal/units"
 )
@@ -65,6 +67,15 @@ func createDefaultConfig() *Config {
 }
 
 var uploadMethods = []string{http.MethodPut, http.MethodPost, http.MethodDelete}
+
+// Unmarshal rejects a null inline rule key, which the decoder would turn into
+// an omitted key, and then decodes conf into c.
+func (c *Config) Unmarshal(conf *confmap.Conf) error {
+	if err := rules.CheckNulls(conf.Get("rules")); err != nil {
+		return fmt.Errorf("rules: %w", err)
+	}
+	return conf.Unmarshal(c)
+}
 
 // Validate checks every key and returns all problems joined into one error.
 func (c *Config) Validate() error {
