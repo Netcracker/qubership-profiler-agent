@@ -2,14 +2,16 @@
 #
 # The chart renders one Collector config from these values into a ConfigMap.
 # Each trace protocol has its own pipeline, so each one switches between
-# forwarding and discarding on its own.
+# forwarding and discarding on its own. The dumps and tcp sections add the
+# profiler extensions.
 
 image:
   repository: ghcr.io/netcracker/qubership-open-telemetry-collector
   # Set a tag or a digest; the chart has no default and fails without one.
   # A digest such as `sha256:<hex>` renders as `repository@sha256:<hex>` and
   # wins over the tag. The image must include the `nop` exporter and the
-  # `memory_limiter` processor.
+  # `memory_limiter` processor, and the profiler_dumps or profiler_tcp
+  # extension when dumps or tcp is enabled.
   tag: ""
   digest: ""
   pullPolicy: IfNotPresent
