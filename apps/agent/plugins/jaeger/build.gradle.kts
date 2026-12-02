@@ -5,7 +5,7 @@ plugins {
 }
 
 dependencies {
-    injectorImplementation("io.opentracing:opentracing-api:0.32.0")
+    injectorImplementation("io.opentracing:opentracing-api:0.33.0")
 }
 
 // 1.0.0 is the first 1.x release, and bom-testing tracks the latest. jaeger-core brings in

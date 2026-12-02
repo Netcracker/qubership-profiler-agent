@@ -25,11 +25,21 @@ public class ThreadLocalContextStorage {
             // attach leaves the current context alone
             return;
         }
-        SpanContext context = validSpanContext$profiler(toAttach);
+        if (TraceIds.traceApiMissing(ThreadLocalContextStorage.class)) {
+            return;
+        }
+        SpanContext context;
+        try {
+            context = validSpanContext$profiler(toAttach);
+        } catch (NoClassDefFoundError e) {
+            // The application has opentelemetry-context without opentelemetry-api
+            TraceIds.markTraceApiMissing(ThreadLocalContextStorage.class);
+            return;
+        }
         if (context == null) {
-            TraceIds.recordCurrentSpan(null, null, false);
+            TraceIds.recordCurrentSpan(TraceIds.APPLICATION_STORAGE, null, null, false);
         } else {
-            TraceIds.recordCurrentSpan(context.getTraceId(), context.getSpanId(), context.isRemote());
+            TraceIds.recordCurrentSpan(TraceIds.APPLICATION_STORAGE, context.getTraceId(), context.getSpanId(), context.isRemote());
         }
     }
 
@@ -41,11 +51,20 @@ public class ThreadLocalContextStorage {
      * lambda that {@code attach} returns up to 1.21.</p>
      */
     public void restoreCurrentSpan$profiler() {
-        SpanContext context = validSpanContext$profiler(Context.current());
+        if (TraceIds.traceApiMissing(ThreadLocalContextStorage.class)) {
+            return;
+        }
+        SpanContext context;
+        try {
+            context = validSpanContext$profiler(Context.current());
+        } catch (NoClassDefFoundError e) {
+            TraceIds.markTraceApiMissing(ThreadLocalContextStorage.class);
+            return;
+        }
         if (context == null) {
-            TraceIds.restoreCurrentSpan(null, null, false);
+            TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, null, null, false);
         } else {
-            TraceIds.restoreCurrentSpan(context.getTraceId(), context.getSpanId(), context.isRemote());
+            TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, context.getTraceId(), context.getSpanId(), context.isRemote());
         }
     }
 
@@ -62,16 +81,25 @@ public class ThreadLocalContextStorage {
     @SuppressWarnings("UnusedNestedClass")
     static class ScopeImpl {
         /**
-         * Reports the span of the context that closing this scope has just restored. It repeats
-         * the hook of the enclosing class, which is injected only where the lambda exists.
+         * Reports the span of the context that closing this scope has just restored. The hook is
+         * injected into {@code ScopeImpl} itself, so it cannot call the hooks of the enclosing class.
          */
         public void restoreCurrentSpan$profiler() {
-            Span span = Span.fromContextOrNull(Context.current());
-            SpanContext context = span == null ? null : span.getSpanContext();
+            if (TraceIds.traceApiMissing(ScopeImpl.class)) {
+                return;
+            }
+            SpanContext context;
+            try {
+                Span span = Span.fromContextOrNull(Context.current());
+                context = span == null ? null : span.getSpanContext();
+            } catch (NoClassDefFoundError e) {
+                TraceIds.markTraceApiMissing(ScopeImpl.class);
+                return;
+            }
             if (context == null || !context.isValid()) {
-                TraceIds.restoreCurrentSpan(null, null, false);
+                TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, null, null, false);
             } else {
-                TraceIds.restoreCurrentSpan(context.getTraceId(), context.getSpanId(), context.isRemote());
+                TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, context.getTraceId(), context.getSpanId(), context.isRemote());
             }
         }
     }

@@ -9,7 +9,6 @@ import io.opentelemetry.api.trace.TraceFlags
 import io.opentelemetry.api.trace.TraceState
 import io.opentelemetry.context.Context
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Tag
@@ -78,7 +77,7 @@ class OpenTelemetryJavaagentTraceIdsTest {
         val span = tracer.spanBuilder("handed over").startSpan()
         try {
             profiled {
-                assertNotEquals(span.spanContext.spanId, callInfo().spanId, "spanId before the span is current")
+                assertNull(callInfo().spanId, "spanId before the span is current")
                 span.makeCurrent().use {
                     assertEquals(span.spanContext.traceId, callInfo().traceId, "traceId")
                     assertEquals(span.spanContext.spanId, callInfo().spanId, "spanId")
@@ -110,6 +109,26 @@ class OpenTelemetryJavaagentTraceIdsTest {
     }
 
     @Test
+    fun `the parent of a span the sampler drops is recorded`() {
+        // Not sampled, so the agent's default parent-based sampler drops the child
+        val remote = SpanContext.createFromRemoteParent(
+            "6e0c63257de34c926f9efcd03919fb88",
+            "8f3a1b2c4d5e6f70",
+            TraceFlags.getDefault(),
+            TraceState.getDefault()
+        )
+        // CallInfo, not the events: the agent's bridge writes more events than the test buffer
+        // holds. TraceIdsUnderAgentTest checks the events of the same case with the SDK.
+        profiled {
+            val child = tracer.spanBuilder("server").setParent(Context.root().with(Span.wrap(remote))).startSpan()
+            child.makeCurrent().close()
+            assertEquals(false, child.isRecording, "the child is recording")
+            assertEquals(remote.spanId, callInfo().parentSpanId, "parentSpanId")
+            assertEquals(remote.traceId, callInfo().traceId, "traceId")
+        }
+    }
+
+    @Test
     fun `a context made current before the call starts is recorded as the parent`() {
         val remote = SpanContext.createFromRemoteParent(
             "5b8aa5a2d2c872e8321cf37308d69df2",
@@ -118,10 +137,35 @@ class OpenTelemetryJavaagentTraceIdsTest {
             TraceState.getDefault()
         )
         var call: CallInfo? = null
-        Context.root().with(Span.wrap(remote)).wrap(Runnable { call = finishedCall() }).run()
+        val events = CallEvents.capture {
+            Context.root().with(Span.wrap(remote)).wrap(Runnable { call = finishedCall() }).run()
+        }
         assertEquals(remote.traceId, call?.traceId, "traceId")
         assertEquals(remote.spanId, call?.parentSpanId, "parentSpanId")
         assertNull(call?.spanId, "spanId")
+        assertEquals(listOf(remote.traceId), events.values("trace.id"), "trace.id events")
+        assertEquals(listOf(remote.spanId), events.values("parent.span.id"), "parent.span.id events")
+        assertEquals(listOf(remote.traceId), events.values("end.to.end.id"), "end.to.end.id events")
+    }
+
+    @Test
+    fun `a span created in the call under a local span records no parent`() {
+        val outer = tracer.spanBuilder("outer").startSpan()
+        try {
+            outer.makeCurrent().use {
+                profiled {
+                    val child = tracer.spanBuilder("child").startSpan()
+                    try {
+                        assertEquals(child.spanContext.spanId, callInfo().spanId, "spanId")
+                        assertNull(callInfo().parentSpanId, "parentSpanId of a span whose parent runs in this process")
+                    } finally {
+                        child.end()
+                    }
+                }
+            }
+        } finally {
+            outer.end()
+        }
     }
 
     @Test

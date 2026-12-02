@@ -1,9 +1,10 @@
 package com.netcracker.profiler.agent
 
-import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 
 /**
@@ -18,27 +19,22 @@ class TraceIdsTest {
 
     @Test
     fun `a version 00 header yields its trace ID and parent ID`() {
-        val header = "00-$traceId-$parentId-01"
-        assertEquals(traceId, TraceIds.traceparentTraceId(header))
-        assertEquals(parentId, TraceIds.traceparentParentId(header))
+        assertArrayEquals(arrayOf(traceId, parentId), TraceIds.traceparentIds("00-$traceId-$parentId-01"))
     }
 
     @Test
     fun `whitespace around the header is ignored`() {
-        assertEquals(traceId, TraceIds.traceparentTraceId("  00-$traceId-$parentId-00\t"))
+        assertArrayEquals(arrayOf(traceId, parentId), TraceIds.traceparentIds("  00-$traceId-$parentId-00\t"))
     }
 
     @Test
     fun `a later version is read by its first four fields`() {
-        val header = "01-$traceId-$parentId-01-extra"
-        assertEquals(traceId, TraceIds.traceparentTraceId(header))
-        assertEquals(parentId, TraceIds.traceparentParentId(header))
+        assertArrayEquals(arrayOf(traceId, parentId), TraceIds.traceparentIds("01-$traceId-$parentId-01-extra"))
     }
 
     @Test
     fun `a missing header yields nothing`() {
-        assertNull(TraceIds.traceparentTraceId(null))
-        assertNull(TraceIds.traceparentParentId(null))
+        assertNull(TraceIds.traceparentIds(null))
     }
 
     @ParameterizedTest
@@ -56,13 +52,13 @@ class TraceIdsTest {
             "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
             "00-4bf92f3577b34da6a3ce929d0e0e473-00f067aa0ba902b7-011",
             "00_4bf92f3577b34da6a3ce929d0e0e4736_00f067aa0ba902b7_01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7_01",
             "0g-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
             "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0x",
         ]
     )
-    fun `a malformed header yields nothing`(header: String) {
-        assertNull(TraceIds.traceparentTraceId(header))
-        assertNull(TraceIds.traceparentParentId(header))
+    fun `a malformed header yields no IDs`(header: String) {
+        assertNull(TraceIds.traceparentIds(header))
     }
 
     @ParameterizedTest
@@ -72,34 +68,29 @@ class TraceIdsTest {
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-d",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0-05e3ac9a4f6e3b90",
+            // Deferred sampling with a parent, as Brave writes it
+            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-05e3ac9a4f6e3b90",
             " 4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1 ",
         ]
     )
     fun `a b3 header yields its trace ID and span ID`(header: String) {
-        assertEquals(traceId, TraceIds.b3TraceId(header))
-        assertEquals(parentId, TraceIds.b3SpanId(header))
+        assertArrayEquals(arrayOf(traceId, parentId), TraceIds.b3Ids(header))
     }
 
     @Test
     fun `a b3 header keeps a 64-bit trace ID as it is`() {
-        val header = "a3ce929d0e0e4736-$parentId-1"
-        assertEquals("a3ce929d0e0e4736", TraceIds.b3TraceId(header))
-        assertEquals(parentId, TraceIds.b3SpanId(header))
+        assertArrayEquals(arrayOf("a3ce929d0e0e4736", parentId), TraceIds.b3Ids("a3ce929d0e0e4736-$parentId-1"))
     }
 
     @Test
     fun `a missing b3 header yields nothing`() {
-        assertNull(TraceIds.b3TraceId(null))
-        assertNull(TraceIds.b3SpanId(null))
+        assertNull(TraceIds.b3Ids(null))
     }
 
     @ParameterizedTest
     @ValueSource(
         strings = [
             "",
-            // A sampling decision alone names no trace
-            "0",
-            "d",
             "4bf92f3577b34da6a3ce929d0e0e4736",
             "4bf92f3577b34da6a3ce929d0e0e4736-",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b",
@@ -112,13 +103,74 @@ class TraceIdsTest {
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b71",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1-",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1-05e3ac9a4f6e3b9",
+            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1-05E3AC9A4F6E3B90",
+            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1-0000000000000000",
             "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1-05e3ac9a4f6e3b90-1",
-            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-05e3ac9a4f6e3b90",
+            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-05e3ac9a4f6e3b90-1",
+            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0000000000000000",
         ]
     )
-    fun `a malformed b3 header yields nothing`(header: String) {
-        assertNull(TraceIds.b3TraceId(header))
-        assertNull(TraceIds.b3SpanId(header))
+    fun `a malformed b3 header yields no IDs`(header: String) {
+        assertNull(TraceIds.b3Ids(header))
+    }
+
+    /** Valid B3: the header carries a sampling decision and nothing else. */
+    @ParameterizedTest
+    @ValueSource(strings = ["0", "1", "d"])
+    fun `a sampling-only b3 header yields no IDs`(header: String) {
+        assertNull(TraceIds.b3Ids(header))
+    }
+
+    @Test
+    fun `b3 multi headers yield their trace ID and span ID`() {
+        assertArrayEquals(
+            arrayOf("463ac35c9f6413ad48485a3953bb6124", "a2fb4a1d1a96d312"),
+            TraceIds.b3MultiIds(" 463ac35c9f6413ad48485a3953bb6124", "a2fb4a1d1a96d312 "),
+        )
+    }
+
+    @ParameterizedTest(name = "X-B3-TraceId={0}, X-B3-SpanId={1}")
+    @CsvSource(
+        value = [
+            "463ac35c9f6413ad48485a3953bb6124, NULL",
+            "NULL, a2fb4a1d1a96d312",
+            "463ac35c9f6413ad48485a3953bb6124, a2fb4a1d1a96d31",
+        ],
+        nullValues = ["NULL"],
+    )
+    fun `b3 multi headers yield no IDs unless both are valid`(traceId: String?, spanId: String?) {
+        assertNull(TraceIds.b3MultiIds(traceId, spanId))
+    }
+
+    @Test
+    fun `a valid traceparent outranks b3 and the B3 multi headers`() {
+        assertArrayEquals(
+            arrayOf(traceId, parentId),
+            TraceIds.propagationIds(
+                "00-$traceId-$parentId-01",
+                "80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1",
+                "463ac35c9f6413ad48485a3953bb6124",
+                "a2fb4a1d1a96d312",
+            ),
+        )
+    }
+
+    @Test
+    fun `b3 outranks the B3 multi headers`() {
+        assertArrayEquals(
+            arrayOf("80f198ee56343ba864fe8b2a57d3eff7", "e457b5a2e4d86bd1"),
+            TraceIds.propagationIds(
+                "00-not-a-traceparent",
+                "80f198ee56343ba864fe8b2a57d3eff7-e457b5a2e4d86bd1-1",
+                "463ac35c9f6413ad48485a3953bb6124",
+                "a2fb4a1d1a96d312",
+            ),
+        )
+    }
+
+    @Test
+    fun `no propagation header yields no IDs`() {
+        assertNull(TraceIds.propagationIds(null, "1", null, null))
     }
 
     @Test

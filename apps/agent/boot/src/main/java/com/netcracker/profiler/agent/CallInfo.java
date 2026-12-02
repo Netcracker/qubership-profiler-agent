@@ -16,7 +16,10 @@ public class CallInfo {
     private String spanId;
     private String parentSpanId;
     private transient boolean traceIdChanged;
-    /** Set once the call has recorded the span that was current when it started. See {@link TraceIds}. */
+    /**
+     * Set once the call has tried to record the span that was current when it started, whether or
+     * not a span was current. See {@link TraceIds}.
+     */
     transient boolean spanAtCallStartRecorded;
     public long transactions;
     public int logWritten; // number of characters written to logfile
@@ -243,10 +246,35 @@ public class CallInfo {
     private final static Pattern INVALID_ICOMS_CHARS = Pattern.compile("[()\\[\\]{}$<>:]+");
 
     public void setEndToEndId(String endToEndId) {
-        endToEndId = SPACE.matcher(endToEndId).replaceAll("");
-        endToEndId = INVALID_ICOMS_CHARS.matcher(endToEndId).replaceAll("");
-        Profiler.event(endToEndId, "end.to.end.id");
+        Profiler.event(storeEndToEndId(endToEndId), "end.to.end.id");
+    }
+
+    /**
+     * Stores the end-to-end ID without writing its event, for a caller that writes the event
+     * itself, and returns the value as stored.
+     */
+    String storeEndToEndId(String endToEndId) {
+        if (needsCleanup(endToEndId)) {
+            endToEndId = SPACE.matcher(endToEndId).replaceAll("");
+            endToEndId = INVALID_ICOMS_CHARS.matcher(endToEndId).replaceAll("");
+        }
         this.endToEndId = endToEndId;
+        return endToEndId;
+    }
+
+    /**
+     * Tells whether the value has a character that {@link #SPACE} or {@link #INVALID_ICOMS_CHARS}
+     * removes. Most values, such as a hex trace ID, have none, and skipping the regular expressions
+     * saves two matchers per call.
+     */
+    private static boolean needsCleanup(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isWhitespace(c) || "()[]{}$<>:".indexOf(c) >= 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public String getEndToEndId() {
