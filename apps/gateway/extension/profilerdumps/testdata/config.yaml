@@ -30,17 +30,16 @@ profiler_dumps/si_size:
   max_body_size: 10GB
 profiler_dumps/null_namespace:
   rules:
-    - match:
-        namespace:
+    - match: { namespace: null }
       mode: discard
 profiler_dumps/null_match:
   rules:
-    - match:
+    - match: null
       mode: discard
 profiler_dumps/null_mode:
   rules:
     - match: { pod: "a-*" }
-      mode:
+      mode: null
 profiler_dumps/empty_match:
   rules:
     - match: {}
