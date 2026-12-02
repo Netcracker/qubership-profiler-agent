@@ -5,6 +5,7 @@ package hotstore
 // while keeping tie groups whole.
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"runtime"
@@ -178,7 +179,7 @@ func TestPartitionMigratesMethodText(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "word-3", row.MethodText, "FindCall selects the migrated column")
 
-	page, err := store.CallsPage(bucket, model.CallsQuery{FromMs: janitorCallTs - 1, ToMs: janitorCallTs + 1},
+	page, err := store.CallsPage(context.Background(), bucket, model.CallsQuery{FromMs: janitorCallTs - 1, ToMs: janitorCallTs + 1},
 		janitorCallTs-1, janitorCallTs+1, 10)
 	require.NoError(t, err)
 	require.Len(t, page, 1)
@@ -205,34 +206,39 @@ func TestCallsPageFiltersAndLimit(t *testing.T) {
 	require.NoError(t, store.db.InsertCall(bucket, indexRow("pod-b", base+97, 6, 50, true)))
 
 	window := model.CallsQuery{FromMs: base, ToMs: base + 1000}
-	page, err := store.CallsPage(bucket, window, window.FromMs, window.ToMs, 2)
+	page, err := store.CallsPage(context.Background(), bucket, window, window.FromMs, window.ToMs, 2)
 	require.NoError(t, err)
 	assert.Len(t, page, 3, "the boundary tie group comes back whole")
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = store.CallsPage(canceled, bucket, window, window.FromMs, window.ToMs, 2)
+	assert.ErrorIs(t, err, context.Canceled, "a canceled request reads no page")
 	for _, row := range page {
 		assert.EqualValues(t, base+100, row.TsMs)
 	}
 
-	next, err := store.CallsPage(bucket, window, window.FromMs, page[len(page)-1].TsMs, 2)
+	next, err := store.CallsPage(context.Background(), bucket, window, window.FromMs, page[len(page)-1].TsMs, 2)
 	require.NoError(t, err)
 	require.Len(t, next, 2, "the next page resumes strictly below the boundary")
 	assert.EqualValues(t, base+99, next[0].TsMs)
 	assert.EqualValues(t, base+98, next[1].TsMs)
 
-	filtered, err := store.CallsPage(bucket,
+	filtered, err := store.CallsPage(context.Background(), bucket,
 		model.CallsQuery{FromMs: base, ToMs: base + 1000, Filters: []model.Condition{model.DurationCondition(model.OpGe, 100)}},
 		base, base+1000, 10)
 	require.NoError(t, err)
 	require.Len(t, filtered, 1, "the duration filter runs in SQL")
 	assert.Equal(t, 2, filtered[0].TraceFileIndex)
 
-	errored, err := store.CallsPage(bucket,
+	errored, err := store.CallsPage(context.Background(), bucket,
 		model.CallsQuery{FromMs: base, ToMs: base + 1000, Filters: []model.Condition{model.ErrorCondition(true)}},
 		base, base+1000, 10)
 	require.NoError(t, err)
 	require.Len(t, errored, 1)
 	assert.Equal(t, 6, errored[0].TraceFileIndex)
 
-	byPod, err := store.CallsPage(bucket,
+	byPod, err := store.CallsPage(context.Background(), bucket,
 		model.CallsQuery{FromMs: base, ToMs: base + 1000, Filters: []model.Condition{model.PodTuplesCondition("ns/svc/pod-b")}},
 		base, base+1000, 10)
 	require.NoError(t, err)
@@ -241,7 +247,7 @@ func TestCallsPageFiltersAndLimit(t *testing.T) {
 		assert.Contains(t, row.PodRestart, "/pod-b/")
 	}
 	// A pod id that PREFIXES another must not leak the longer pod's rows.
-	prefixPod, err := store.CallsPage(bucket,
+	prefixPod, err := store.CallsPage(context.Background(), bucket,
 		model.CallsQuery{FromMs: base, ToMs: base + 1000, Filters: []model.Condition{model.PodTuplesCondition("ns/svc/pod")}},
 		base, base+1000, 10)
 	require.NoError(t, err)
@@ -257,7 +263,7 @@ func TestCallsPageFiltersAndLimit(t *testing.T) {
 		"namespace, service, pod in": {[]model.Condition{{Field: "namespace", Op: model.OpEq, Values: []string{"ns"}}, {Field: "service", Op: model.OpEq, Values: []string{"svc"}}, {Field: "pod", Op: model.OpIn, Values: []string{"pod-b", "pod-c"}}}, 2},
 		"two disjoint namespaces":    {[]model.Condition{{Field: "namespace", Op: model.OpEq, Values: []string{"ns"}}, {Field: "namespace", Op: model.OpEq, Values: []string{"other"}}}, 0},
 	} {
-		rows, err := store.CallsPage(bucket, model.CallsQuery{FromMs: base, ToMs: base + 1000, Filters: tc.filters},
+		rows, err := store.CallsPage(context.Background(), bucket, model.CallsQuery{FromMs: base, ToMs: base + 1000, Filters: tc.filters},
 			base, base+1000, 10)
 		require.NoError(t, err, name)
 		assert.Len(t, rows, tc.want, name)
@@ -271,7 +277,7 @@ func TestCallsPageFiltersAndLimit(t *testing.T) {
 		},
 		"two disjoint pod sets": {model.PodTuplesCondition("ns/svc/pod-a"), model.PodTuplesCondition("ns/svc/pod-b")},
 	} {
-		none, err := store.CallsPage(bucket, model.CallsQuery{FromMs: base, ToMs: base + 1000, Filters: filters},
+		none, err := store.CallsPage(context.Background(), bucket, model.CallsQuery{FromMs: base, ToMs: base + 1000, Filters: filters},
 			base, base+1000, 10)
 		require.NoError(t, err, name)
 		assert.Empty(t, none, name)
@@ -299,7 +305,7 @@ func TestCallsPageDurationAboveTheInt32Maximum(t *testing.T) {
 	} {
 		c, err := model.ParseCondition(text)
 		require.NoError(t, err, text)
-		page, err := store.CallsPage(bucket,
+		page, err := store.CallsPage(context.Background(), bucket,
 			model.CallsQuery{FromMs: base, ToMs: base + 1000, Filters: []model.Condition{c}},
 			base, base+1000, 10)
 		require.NoError(t, err, text)

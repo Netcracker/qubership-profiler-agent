@@ -144,7 +144,7 @@ reason the §6.3 dedup prefers the cold copy.
 
 - a format version,
 - the frozen query — `from`, `to`, every filter, and the ordering,
-- the last-emitted position `(ts_ms, pk)`,
+- the resume position `(ts_ms, pk)`, described below,
 - an issue timestamp, for the TTL below.
 
 The query is frozen at the first page so the window does not drift as wall-clock time and the hot window advance. On pages 2..N the client re-sends only the `cursor`; if it also re-sends filter parameters, they must match the frozen query or the request is rejected with `400`. Re-sent conditions (§2.3.3) match when they are the same set in canonical text form, in any order and from either the `filter` parameter or its legacy shorthand. Freezing `to` is what keeps the upper bound stable — otherwise each page re-evaluates `now` and the result set shifts under the reader.
@@ -152,6 +152,12 @@ The query is frozen at the first page so the window does not drift as wall-clock
 **Fan-out and merge.** One global position is enough; no per-source continuation state is kept. For each page `query` re-issues the full fan-out (every hot replica plus the cold LIST), each source seeks past the cursor position and returns up to `limit` rows, and `query` runs a k-way merge, dedups by PK, then truncates to `limit`. Dedup runs before the truncation and before `next_cursor` is computed, so an overlap-window duplicate neither consumes a page slot nor strands the cursor between its two copies. Deep pagination costs one fan-out per page and re-scans cold parquet (no secondary index, §5.4); a stateful scroll cursor is deferred until profiling shows this is too slow.
 
 **Consistency of a pagination session.** A page reflects a snapshot as of the position it reports, not a globally consistent snapshot of the whole window. Data written below an already-passed position — a late call that re-seals an older bucket into a patch file (`01-write-contract.md` §6.6) — is not surfaced in that pagination session. This is the eventual-consistency envelope of §4.3, made explicit for pagination: the profiler favors bounded, slightly stale results over holding a read snapshot open across many seconds.
+
+**Resume position.** The cursor holds the last position the page consumed safely, which is usually its last row.
+`query` re-checks every hot row against the conditions (§2.3.4), because a collector of an older build may ignore a
+condition. A replica that filled its page may hold matches below its last row, so the page never advances past the
+earliest last row among the replicas that filled their pages. When the re-check drops rows, the page can come back
+short or empty, and its cursor then points at that earliest last row, which may be a row that did not match.
 
 **Termination.** `next_cursor` is `null` only when the seek position passes `from` and the window is exhausted. A page may come back empty in the middle of the range — its rows aged out of the hot tier and were deleted from the cold tier by a retention-class TTL between fetches — while a non-null `next_cursor` still points further down; the client keeps paging. An empty page is not an end-of-stream signal on its own.
 

@@ -1,6 +1,7 @@
 package hotstore
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -1201,7 +1202,7 @@ func escapeLikePrefix(s string) string {
 // caller can finish the (ts_ms DESC, pk ASC) order with the shared
 // comparator and page further down with toMs = the last row's ts_ms. Fewer
 // than `limit` rows back means the window is exhausted.
-func (m *metaDb) CallsPage(bucket int64, q model.CallsQuery, fromMs, toMs int64, limit int) ([]CallIndexRow, error) {
+func (m *metaDb) CallsPage(ctx context.Context, bucket int64, q model.CallsQuery, fromMs, toMs int64, limit int) ([]CallIndexRow, error) {
 	where, args := callsQueryWhere(q, fromMs, toMs)
 	var rows []CallIndexRow
 	err := m.withPartition(bucket, func(db *gorm.DB) error {
@@ -1211,21 +1212,34 @@ func (m *metaDb) CallsPage(bucket int64, q model.CallsQuery, fromMs, toMs int64,
 		// steps are separate statements because SQLite does not take a
 		// subquery's value as an index bound: inlined, the outer scan starts
 		// at fromMs and a page costs time in the rows below it, not in the page.
-		var cutoff *int64
-		err := db.Raw(`SELECT MIN(ts_ms) FROM (
-			SELECT ts_ms FROM call_index WHERE `+where+` ORDER BY ts_ms DESC LIMIT ?)`,
-			append(args, limit)...).Scan(&cutoff).Error
-		if err != nil || cutoff == nil {
+		// One read transaction keeps both on the same snapshot, so a call
+		// committed between them cannot make the page look exhausted.
+		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var err error
+			rows, err = callsPageTx(tx, q, where, args, toMs, limit)
 			return err
-		}
-		pageWhere, pageArgs := callsQueryWhere(q, *cutoff, toMs)
-		return db.Raw(`SELECT pod_restart, trace_file_index, buffer_offset, record_index,
-			ts_ms, duration_ms, method_id, thread_name, retention_class, error_flag,
-			cpu_time_ms, wait_time_ms, memory_used, queue_wait_ms, suspend_ms, child_calls,
-			transactions, logs_generated, logs_written, file_read, file_written,
-			net_read, net_written, params_json, calls_wal_offset, method_text
-			FROM call_index WHERE `+pageWhere+` ORDER BY ts_ms DESC`, pageArgs...).Scan(&rows).Error
+		})
 	})
+	return rows, err
+}
+
+// callsPageTx runs the two reads of CallsPage on db.
+func callsPageTx(db *gorm.DB, q model.CallsQuery, where string, args []any, toMs int64, limit int) ([]CallIndexRow, error) {
+	var cutoff *int64
+	err := db.Raw(`SELECT MIN(ts_ms) FROM (
+		SELECT ts_ms FROM call_index WHERE `+where+` ORDER BY ts_ms DESC LIMIT ?)`,
+		append(args, limit)...).Scan(&cutoff).Error
+	if err != nil || cutoff == nil {
+		return nil, err
+	}
+	pageWhere, pageArgs := callsQueryWhere(q, *cutoff, toMs)
+	var rows []CallIndexRow
+	err = db.Raw(`SELECT pod_restart, trace_file_index, buffer_offset, record_index,
+		ts_ms, duration_ms, method_id, thread_name, retention_class, error_flag,
+		cpu_time_ms, wait_time_ms, memory_used, queue_wait_ms, suspend_ms, child_calls,
+		transactions, logs_generated, logs_written, file_read, file_written,
+		net_read, net_written, params_json, calls_wal_offset, method_text
+		FROM call_index WHERE `+pageWhere+` ORDER BY ts_ms DESC`, pageArgs...).Scan(&rows).Error
 	return rows, err
 }
 
