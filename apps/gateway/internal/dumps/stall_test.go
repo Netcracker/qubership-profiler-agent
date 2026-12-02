@@ -94,20 +94,6 @@ func TestClientStallMidBodyFreesTheSlot(t *testing.T) {
 	g.requireForwarded(t, u)
 }
 
-// An upload answer is at most 64 KiB and fits the loopback socket buffers, so
-// the respond phase never blocks here; the static route's "client stops
-// reading" row covers that phase.
-func TestUploadIsForwardedWhenTheClientDoesNotReadTheAnswer(t *testing.T) {
-	u := httpfixture.StartUpstream(t, answer201)
-	g := start(t, config(u.URL))
-	c := httpfixture.Dial(t, g.addr)
-	if err := c.Send(http.MethodPut, tdPath, nil, []byte("first"), false); err != nil {
-		t.Fatal(err)
-	}
-	g.decided(t, budget+margin, "forwarded")
-	g.requireForwarded(t, u)
-}
-
 func TestUpstreamDialFaultsAnswer502AfterTheDrain(t *testing.T) {
 	stalled := httpfixture.StartUpstream(t, (*httpfixture.Conn).Stall)
 	for name, target := range map[string]*url.URL{
