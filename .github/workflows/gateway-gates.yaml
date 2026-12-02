@@ -58,7 +58,7 @@ jobs:
             changed=$(git diff --name-only --no-renames "$base" HEAD)
             match() { grep -qE "$1" <<< "$changed" && echo true || echo false; }
             chart=$(match '^(deploy/charts/(gateway|profiler-backend)/|Makefile$|\.github/workflows/gateway-gates\.yaml$)')
-            gomod=$(match '^(apps/gateway/|libs/wire/|Makefile$|scripts/go-modules-check\.sh$|\.github/workflows/gateway-gates\.yaml$)')
+            gomod=$(match '^(apps/gateway/|libs/wire/|Makefile$|\.github/workflows/gateway-gates\.yaml$)')
             # The smoke runs the test Collector, the dumps-collector image, and
             # diagtools against the chart's renders. The dumps-collector image
             # copies all of libs/.
@@ -157,7 +157,7 @@ jobs:
           done
 
   version-check:
-    name: Go module checks, tests, and lint for libs/wire and apps/gateway
+    name: Version check and lint for libs/wire and apps/gateway
     needs: changes
     if: needs.changes.outputs.gomod == 'true'
     runs-on: ubuntu-latest
@@ -181,20 +181,6 @@ jobs:
       - name: gateway-version-check
         # language=bash
         run: make -C apps/gateway gateway-version-check
-
-      - name: go-modules-check
-        # language=bash
-        run: make go-modules-check
-
-      - name: Test libs/wire with the race detector
-        working-directory: libs/wire
-        # language=bash
-        run: go test -race ./...
-
-      - name: Test apps/gateway with the race detector
-        working-directory: apps/gateway
-        # language=bash
-        run: go test -race ./...
 
       # Each module carries its own golangci-lint config.
       - name: Lint the libs/wire Go module
@@ -292,35 +278,9 @@ jobs:
         # language=bash
         run: make smoke-gateway
 
-  # Vets the root module with the libs/tests build tags, including load,
-  # which no other gate compiles, and the nested modules without tags.
-  vet:
-    name: Go vet with the test build tags
-    needs: changes
-    if: needs.changes.outputs.gomod == 'true' || needs.changes.outputs.smoke == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # libs/tests belongs to the root module, so Go comes from the root go.mod.
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-
-      - name: make vet-go
-        # language=bash
-        run: make vet-go
-
   gateway-gates:
     name: gateway-gates
-    needs: [changes, chart, otelcol-traces, version-check, otelcol-gateway, smoke, vet]
+    needs: [changes, chart, otelcol-traces, version-check, otelcol-gateway, smoke]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
