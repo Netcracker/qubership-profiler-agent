@@ -197,6 +197,13 @@ jobs:
           working-directory: apps/gateway
           args: --allow-parallel-runners ./...
 
+      # The memory test has the !race build tag, because the race detector
+      # inflates allocations, and every other CI step runs go test -race.
+      - name: Run the profiler_dumps memory test without -race
+        working-directory: apps/gateway
+        # language=bash
+        run: go test -count=1 -run TestConcurrentUploadsCostLessThan128KiBEach ./internal/dumps/
+
   otelcol-gateway:
     name: Collector with the gateway extensions validates renders
     needs: changes
