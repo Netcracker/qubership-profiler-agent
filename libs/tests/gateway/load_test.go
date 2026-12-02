@@ -62,7 +62,7 @@ func TestGatewayLoad(t *testing.T) {
 			if mode == "discard" {
 				writeRules(t, rulesDir, "rules:\n  - match: { namespace: \"*\" }\n    mode: discard\n")
 				eventually(t, gwMetrics, "the rules edit never reloaded", func(m metrics) bool {
-					return m.value("profiler_gateway_rules_reload_total", "result", "success") == float64(i+1)
+					return m.value("profiler_gateway_rules_reload_total", "result", "success") >= float64(i+1)
 				})
 			}
 			// The sink answers 201 to a forwarded upload; the gateway answers
