@@ -9,8 +9,9 @@ per protocol. Each protocol forwards spans to one OTLP gRPC upstream, discards t
 
 ## Install
 
-The image must include the `nop` exporter and the `memory_limiter` processor. The chart has no default image tag, so
-set `image.tag` or `image.digest`:
+The image must include the `nop` exporter and the `memory_limiter` processor. With `dumps.enabled`, it must also
+include the `profiler_dumps` extension, and with `tcp.enabled`, the `profiler_tcp` extension. The chart has no default
+image tag, so set `image.tag` or `image.digest`:
 
 ```bash
 helm install gateway deploy/charts/gateway \

@@ -49,6 +49,17 @@ tests:
           path: metadata.labels["app.kubernetes.io/component"]
           value: gateway
 
+  - it: sets MY_POD_IP to the pod IP for ${env:MY_POD_IP} listener hosts
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MY_POD_IP
+            valueFrom:
+              fieldRef:
+                fieldPath: status.podIP
+
   - it: points both probes at /probes/ready
     template: templates/deployment.yaml
     asserts:

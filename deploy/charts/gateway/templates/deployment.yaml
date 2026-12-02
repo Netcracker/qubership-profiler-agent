@@ -43,6 +43,12 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --config=/conf/otel.yaml
+          # Lets a listener in the config bind ${env:MY_POD_IP}.
+          env:
+            - name: MY_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
           ports:
             {{- range (include "gateway.ports" . | fromYaml).ports }}
             - name: {{ .name }}
