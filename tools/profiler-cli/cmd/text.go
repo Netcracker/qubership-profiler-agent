@@ -84,6 +84,10 @@ func writeCalls(w io.Writer, res insight.CallsResult) error {
 	writePartial(out, res.Partial)
 	if len(res.Calls) == 0 {
 		out.println("No calls match.")
+		for _, f := range res.ParamFields {
+			out.printf("%q is not a built-in field, so it matched a call parameter of that name; "+
+				"the nearest built-in field is %s.\n", f.Name, f.NearestField)
+		}
 	} else {
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		rows := &errWriter{w: tw}
@@ -106,7 +110,7 @@ func writeCalls(w io.Writer, res insight.CallsResult) error {
 }
 
 // ids joins the identifiers an investigation searches by, and marks a call
-// whose tree the agent dropped.
+// whose tree the collector dropped.
 func ids(c insight.Call) string {
 	var parts []string
 	if c.RequestID != "" {
@@ -148,13 +152,13 @@ func writeExplain(w io.Writer, res insight.ExplainResult) error {
 	writePath(out, res.HotPath, 0)
 
 	if len(res.TopSelf) > 0 {
-		out.println("\nTop methods by self time:")
+		out.printf("\nTop methods by self time%s:\n", ofTotal(len(res.TopSelf), res.TopSelfTotal))
 		for _, m := range res.TopSelf {
 			out.printf("%8d ms  x%-6d %s\n", m.SelfMs, m.Executions, m.Method)
 		}
 	}
 	if len(res.TopSQL) > 0 {
-		out.println("\nTop SQL:")
+		out.printf("\nTop SQL%s:\n", ofTotal(len(res.TopSQL), res.TopSQLTotal))
 		for _, s := range res.TopSQL {
 			out.printf("%8d ms  x%-6d %s\n", s.DurationMs, s.Executions, s.Statement)
 		}
@@ -166,6 +170,14 @@ func writeExplain(w io.Writer, res insight.ExplainResult) error {
 		}
 	}
 	return out.err
+}
+
+// ofTotal marks a top list that was cut, such as " (10 of 14)".
+func ofTotal(shown, total int) string {
+	if total <= shown {
+		return ""
+	}
+	return fmt.Sprintf(" (%d of %d)", shown, total)
 }
 
 func writePath(out *errWriter, n *insight.PathNode, depth int) {

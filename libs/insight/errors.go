@@ -2,6 +2,7 @@ package insight
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +34,9 @@ type APIError struct {
 	ByClass          map[string]int64 `json:"by_class"`
 	// RetryAfter is the Retry-After header of a 503, zero when absent.
 	RetryAfter time.Duration `json:"-"`
+	// Retried reports that the client already retried once after
+	// RetryAfter and got this answer again.
+	Retried bool `json:"-"`
 }
 
 // Error renders the problem for an agent: what failed and what to do next.
@@ -41,11 +45,11 @@ func (e *APIError) Error() string {
 	case CodeQueryTooWide:
 		return e.tooWideMessage()
 	case CodeReadBudgetExhausted:
-		return "the profiler is busy: narrow the query or retry later (" + e.Detail + ")"
+		return e.busyMessage()
 	case CodeCallNotFound:
 		return "no call with this reference: it aged out of retention, or the reference is wrong"
 	case CodeTraceUnavailable:
-		return "the call has no call tree: the agent dropped its trace (a truncated call)"
+		return "the call has no call tree: the collector dropped it (" + e.Detail + ")"
 	}
 	text := e.Detail
 	if text == "" {
@@ -55,6 +59,19 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("%s (%s, HTTP %d)", text, e.Code, e.Status)
 	}
 	return fmt.Sprintf("%s (HTTP %d)", text, e.Status)
+}
+
+func (e *APIError) busyMessage() string {
+	var when string
+	switch {
+	case e.Retried:
+		when = fmt.Sprintf("the client already retried once after %s; narrow the query or retry later", e.RetryAfter)
+	case e.RetryAfter > 0:
+		when = fmt.Sprintf("narrow the query or retry after %s", e.RetryAfter)
+	default:
+		when = "narrow the query or retry later"
+	}
+	return "the profiler is busy: " + when + " (" + e.Detail + ")"
 }
 
 // suggestionText phrases each narrowing filter the guard suggests as the
@@ -92,7 +109,7 @@ func (e *APIError) tooWideMessage() string {
 		sort.Slice(classes, func(i, j int) bool { return e.ByClass[classes[i]] > e.ByClass[classes[j]] })
 		parts := make([]string, len(classes))
 		for i, c := range classes {
-			parts[i] = fmt.Sprintf("%s %d MB", c, e.ByClass[c]>>20)
+			parts[i] = fmt.Sprintf("%s %d MiB", c, e.ByClass[c]>>20)
 		}
 		b.WriteString(". Estimated scan by class: ")
 		b.WriteString(strings.Join(parts, ", "))
@@ -122,6 +139,52 @@ func filterList(conditions []string) string {
 		return "no condition"
 	}
 	return strings.Join(conditions, ", ")
+}
+
+// InputError is a caller's input that an operation rejected before it sent
+// a request: a window, a filter's syntax, a limit, a cursor, or a reference.
+type InputError struct{ Err error }
+
+func (e *InputError) Error() string { return e.Err.Error() }
+func (e *InputError) Unwrap() error { return e.Err }
+
+// invalid marks err, when not nil, as an InputError.
+func invalid(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &InputError{Err: err}
+}
+
+// TransportError is a request that got no HTTP answer from the query
+// service: a refused connection, a timeout, or a broken body.
+type TransportError struct {
+	BaseURL string
+	Err     error
+}
+
+func (e *TransportError) Error() string {
+	cause := e.Err
+	// url.Error repeats the full request URL, query string included.
+	var u *url.Error
+	if errors.As(cause, &u) {
+		cause = u.Err
+	}
+	return fmt.Sprintf("the query service at %s is unreachable: %v", e.BaseURL, cause)
+}
+func (e *TransportError) Unwrap() error { return e.Err }
+
+// FilterModelUnsupportedError rejects filter conditions for a query service
+// that predates the filter model: it would ignore them and list calls that
+// do not match.
+type FilterModelUnsupportedError struct {
+	BaseURL string
+}
+
+func (e *FilterModelUnsupportedError) Error() string {
+	return fmt.Sprintf("the query service at %s predates the filter model "+
+		"(its /api/v1/config has no filter_capabilities), so it would ignore the filter conditions "+
+		"and list calls that do not match; upgrade the query service, or list calls without conditions", e.BaseURL)
 }
 
 // IsCode reports whether err is an APIError with the given code.

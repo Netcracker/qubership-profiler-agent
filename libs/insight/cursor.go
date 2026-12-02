@@ -9,8 +9,8 @@ import (
 	"github.com/pkg/errors"
 )
 
-// cursorVersion guards the format of the cursor Calls hands out. A cursor of
-// another version restarts the listing, as one the server rejects does.
+// cursorVersion guards the format of the cursor Calls hands out. Calls
+// rejects a cursor of another version as malformed.
 const cursorVersion = 1
 
 // callsCursor is the NextCursor of Calls: the server's cursor plus the

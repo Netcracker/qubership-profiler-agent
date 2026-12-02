@@ -2,14 +2,17 @@ package insight
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/clock"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
@@ -29,16 +32,36 @@ type reply struct {
 
 // replay serves canned answers in order and records every request. Fixtures
 // are synthetic; they follow the shapes of 02-read-contract §2.3, §2.7, §8.
+// /config is answered apart, from config, and counted in configReqs, so a
+// test of another route does not script the capability check.
 type replay struct {
-	t       *testing.T
-	mu      sync.Mutex
-	replies []reply
-	reqs    []*http.Request
+	t          *testing.T
+	mu         sync.Mutex
+	replies    []reply
+	reqs       []*http.Request
+	config     []byte
+	configReqs int
+}
+
+// currentConfig is the /config body of a query service that implements the
+// filter model.
+func currentConfig(t *testing.T) []byte {
+	body, err := json.Marshal(map[string]any{
+		"dumps_collector_url": "", "links": []any{}, "filter_capabilities": model.Capabilities(),
+	})
+	require.NoError(t, err)
+	return body
 }
 
 func (r *replay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if req.URL.Path == BasePath+"/config" {
+		r.configReqs++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(r.config)
+		return
+	}
 	r.reqs = append(r.reqs, req.Clone(context.Background()))
 	require.NotEmpty(r.t, r.replies, "unexpected request %s", req.URL)
 	next := r.replies[0]
@@ -63,7 +86,7 @@ func (r *replay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 func newReplay(t *testing.T, opts []Option, replies ...reply) (*Client, *replay) {
 	t.Helper()
-	r := &replay{t: t, replies: replies}
+	r := &replay{t: t, replies: replies, config: currentConfig(t)}
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 	c, err := New(srv.URL+"/api/v1/", opts...)
@@ -113,6 +136,19 @@ func TestServicesFiltersByIdentity(t *testing.T) {
 
 	_, err = c.Services(context.Background(), ServicesInput{Filters: Filters{Conditions: []string{"duration>1s"}}})
 	assert.ErrorContains(t, err, "namespace, service, and pod conditions only")
+	assert.ErrorAs(t, err, new(*InputError))
+}
+
+// TestServicesTakesTheOperatorsCallsTakes pins that a condition works on
+// both commands or on neither: /calls does not implement != on service.
+func TestServicesTakesTheOperatorsCallsTakes(t *testing.T) {
+	c, r := newReplay(t, nil)
+	for _, cond := range []string{"service!=billing", "namespace=~pro", "pod not in a,b"} {
+		_, err := c.Services(context.Background(), ServicesInput{Filters: Filters{Conditions: []string{cond}}})
+		assert.ErrorContains(t, err, "is not implemented", cond)
+		assert.ErrorAs(t, err, new(*InputError), cond)
+	}
+	assert.Empty(t, r.reqs)
 }
 
 func TestCallsSendsTheFiltersUnchangedAndMapsRows(t *testing.T) {
@@ -153,9 +189,7 @@ func TestCallsSendsTheFiltersUnchangedAndMapsRows(t *testing.T) {
 func TestCallsCursorPageReSendsTheConditionsButNotTheWindow(t *testing.T) {
 	c, r := newReplay(t, nil, ok("calls.json"))
 	cursor := encodeCallsCursor("cursor-page-2", []string{"namespace=prod", "service=billing"})
-	res, err := c.Calls(context.Background(), CallsInput{
-		Cursor: cursor, Filters: Filters{Service: "prod/billing"}, Window: Window{Since: time.Minute},
-	})
+	res, err := c.Calls(context.Background(), CallsInput{Cursor: cursor, Filters: Filters{Service: "prod/billing"}})
 	require.NoError(t, err)
 	assert.Equal(t, url.Values{
 		"cursor": {"cursor-page-2"}, "limit": {"20"}, "filter": {"namespace=prod", "service=billing"},
@@ -196,21 +230,33 @@ func TestCallsRestartsFromPageOneOnARejectedCursor(t *testing.T) {
 	assert.Equal(t, []string{"namespace=prod", "service=billing"}, r.reqs[1].URL.Query()["filter"])
 }
 
-func TestCallsRestartsFromPageOneOnACursorThatDoesNotDecode(t *testing.T) {
+// TestCallsRejectsACursorThatDoesNotDecode pins that a cursor cut short or
+// taken from the raw API is the caller's error, not a silent page 1 that
+// drops the cursor's filters.
+func TestCallsRejectsACursorThatDoesNotDecode(t *testing.T) {
 	for _, junk := range []string{
 		"cursor-page-2", // a server cursor: Calls did not hand it out
 		"***",
 		encodeCallsCursor("", nil),
 		encodeCallsCursor("x", []string{"service"}),
 	} {
-		c, r := newReplay(t, nil, ok("calls.json"))
-		res, err := c.Calls(context.Background(), CallsInput{Cursor: junk, Filters: Filters{Service: "prod/billing"}})
-		require.NoError(t, err, junk)
-		assert.True(t, res.Restarted, junk)
-		require.Len(t, r.reqs, 1, junk)
-		assert.Empty(t, r.reqs[0].URL.Query().Get("cursor"), junk)
-		assert.Equal(t, []string{"namespace=prod", "service=billing"}, r.reqs[0].URL.Query()["filter"], junk)
+		c, r := newReplay(t, nil)
+		_, err := c.Calls(context.Background(), CallsInput{Cursor: junk, Filters: Filters{Service: "prod/billing"}})
+		assert.ErrorContains(t, err, "the cursor is malformed", junk)
+		assert.ErrorAs(t, err, new(*InputError), junk)
+		assert.Empty(t, r.reqs, junk)
 	}
+}
+
+func TestCallsRejectsAWindowBesideACursor(t *testing.T) {
+	c, r := newReplay(t, nil)
+	cursor := encodeCallsCursor("cursor-page-2", nil)
+	for _, w := range []Window{{Since: time.Hour}, {From: time.UnixMilli(1)}, {To: time.UnixMilli(2)}} {
+		_, err := c.Calls(context.Background(), CallsInput{Cursor: cursor, Window: w})
+		assert.ErrorContains(t, err, "a cursor page runs over the window of page 1", "%+v", w)
+		assert.ErrorAs(t, err, new(*InputError))
+	}
+	assert.Empty(t, r.reqs)
 }
 
 func TestCallsChecksFilterSyntaxBeforeAnyRequest(t *testing.T) {
@@ -245,7 +291,8 @@ func TestErrorCodes(t *testing.T) {
 		{"problem_query_too_wide.json", 400, CodeQueryTooWide, "service=<service>, retention_class=any_error, duration>1s, error=true"},
 		{"problem_invalid_request.json", 400, CodeInvalidRequest, "is not implemented (invalid_request, HTTP 400)"},
 		{"problem_call_not_found.json", 404, CodeCallNotFound, "aged out of retention"},
-		{"problem_trace_unavailable.json", 404, CodeTraceUnavailable, "truncated call"},
+		{"problem_trace_unavailable.json", 404, CodeTraceUnavailable,
+			"the collector dropped it (the trace blob was dropped at seal)"},
 		{"problem_cursor_rejected.json", 400, CodeCursorRejected, "cursor expired"},
 	} {
 		c, r := newReplay(t, nil, reply{status: tc.status, fixture: tc.fixture})
@@ -263,7 +310,7 @@ func TestErrorCodes(t *testing.T) {
 func TestQueryTooWideNamesTheDominantClass(t *testing.T) {
 	c, _ := newReplay(t, nil, reply{status: 400, fixture: "problem_query_too_wide.json"})
 	_, err := c.Calls(context.Background(), CallsInput{})
-	assert.ErrorContains(t, err, "Estimated scan by class: short_clean 3072 MB, long_clean 100 MB")
+	assert.ErrorContains(t, err, "Estimated scan by class: short_clean 3072 MiB, long_clean 100 MiB")
 }
 
 func TestReadBudgetExhaustedIsRetriedOnce(t *testing.T) {
@@ -276,13 +323,124 @@ func TestReadBudgetExhaustedIsRetriedOnce(t *testing.T) {
 
 	c, r = newReplay(t, nil, busy, busy)
 	_, err = c.Calls(context.Background(), CallsInput{})
-	assert.ErrorContains(t, err, "the profiler is busy")
+	assert.EqualError(t, err, "the profiler is busy: the client already retried once after 0s; "+
+		"narrow the query or retry later (exhausted)")
 	assert.Len(t, r.reqs, 2, "no second retry")
 
 	c, r = newReplay(t, nil, reply{status: 503, retryAfter: "60", fixture: "problem_read_budget_exhausted.json"})
 	_, err = c.Calls(context.Background(), CallsInput{})
-	assert.ErrorContains(t, err, "busy")
+	assert.EqualError(t, err, "the profiler is busy: narrow the query or retry after 1m0s (exhausted)")
 	assert.Len(t, r.reqs, 1, "a Retry-After past the cap fails at once")
+}
+
+// TestReadBudgetRetryFitsTheDeadline pins that the client does not sleep
+// into a deadline that cannot hold the retry.
+func TestReadBudgetRetryFitsTheDeadline(t *testing.T) {
+	busy := reply{status: http.StatusServiceUnavailable, retryAfter: "5", fixture: "problem_read_budget_exhausted.json"}
+	c, r := newReplay(t, nil, busy)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := c.Calls(ctx, CallsInput{})
+	assert.ErrorContains(t, err, "retry after 5s")
+	assert.Len(t, r.reqs, 1)
+	assert.Less(t, time.Since(start), time.Second, "no wait for a retry past the deadline")
+}
+
+func TestTransportErrorNamesTheQueryService(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	base := srv.URL
+	srv.Close()
+	c, err := New(base)
+	require.NoError(t, err)
+	_, err = c.Services(context.Background(), ServicesInput{})
+	var te *TransportError
+	require.ErrorAs(t, err, &te)
+	assert.Equal(t, base, te.BaseURL)
+	assert.Contains(t, err.Error(), "the query service at "+base+" is unreachable: ")
+	assert.NotContains(t, err.Error(), "/api/v1/pods", "the request URL is not repeated")
+}
+
+// TestCallsFailsOnAQueryServiceThatPredatesTheFilterModel is the F1 case of
+// the PR 1092 review: a v4.0.x query service drops `filter` silently, so its
+// page would list unrelated calls as matches.
+func TestCallsFailsOnAQueryServiceThatPredatesTheFilterModel(t *testing.T) {
+	for name, config := range map[string]func(http.ResponseWriter){
+		"no filter_capabilities": func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"dumps_collector_url":""}`)) },
+		"no /config":             func(w http.ResponseWriter) { http.NotFound(w, nil) },
+	} {
+		var mu sync.Mutex
+		var configs, calls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch req.URL.Path {
+			case "/api/v1/config":
+				configs++
+				config(w)
+			case "/api/v1/calls":
+				calls++
+				_, _ = w.Write([]byte(`{"calls": [{"pk": {"pod_namespace": "prod", "pod_service": "billing",
+					"pod_name": "p"}, "ts_ms": 1, "params": {"x-request-id": ["other"]}}], "next_cursor": null}`))
+			}
+		}))
+		c, err := New(srv.URL)
+		require.NoError(t, err)
+
+		in := CallsInput{Window: Window{Since: 6 * time.Hour}, Filters: Filters{Conditions: []string{"request_id=abc123"}}}
+		_, err = c.Calls(context.Background(), in)
+		var unsupported *FilterModelUnsupportedError
+		require.ErrorAs(t, err, &unsupported, name)
+		assert.ErrorContains(t, err, "predates the filter model", name)
+		_, err = c.Calls(context.Background(), in)
+		assert.ErrorAs(t, err, &unsupported, name)
+		assert.Zero(t, calls, "%s: no unfiltered listing is trusted", name)
+		assert.Equal(t, 1, configs, "%s: /config is read once per client", name)
+
+		res, err := c.Calls(context.Background(), CallsInput{})
+		require.NoError(t, err, "%s: a listing without conditions needs no filter model", name)
+		assert.Len(t, res.Calls, 1, name)
+		srv.Close()
+	}
+}
+
+func TestCallsChecksTheFilterModelOncePerClient(t *testing.T) {
+	c, r := newReplay(t, nil, ok("calls.json"), ok("calls.json"))
+	for range 2 {
+		_, err := c.Calls(context.Background(), CallsInput{Filters: Filters{Conditions: []string{"error=true"}}})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, r.configReqs)
+	assert.Len(t, r.reqs, 2)
+}
+
+// TestEmptyCallsNameTheFieldsMatchedAsParams covers a misspelled field: it
+// is a valid call-param condition that finds nothing, so the empty page
+// says so and names the nearest built-in field.
+func TestEmptyCallsNameTheFieldsMatchedAsParams(t *testing.T) {
+	empty := reply{status: http.StatusOK, body: []byte(`{"calls": [], "next_cursor": null}`)}
+	c, _ := newReplay(t, nil, empty, ok("calls.json"))
+	res, err := c.Calls(context.Background(), CallsInput{Filters: Filters{
+		Conditions: []string{"requst_id=abc", "service=billing", "Durration>1s"},
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, []ParamField{
+		{Name: "requst_id", NearestField: "request_id"},
+		{Name: "Durration", NearestField: "duration"},
+	}, res.ParamFields)
+
+	res, err = c.Calls(context.Background(), CallsInput{Filters: Filters{Conditions: []string{"requst_id=abc"}}})
+	require.NoError(t, err)
+	assert.NotEmpty(t, res.Calls)
+	assert.Empty(t, res.ParamFields, "a page with calls needs no hint")
+}
+
+func TestTruncateKeepsUTF8Valid(t *testing.T) {
+	s := strings.Repeat("é", 10) // 2 bytes each
+	got := truncate(s, 5)
+	assert.Equal(t, "éé...", got)
+	assert.True(t, utf8.ValidString(got))
+	assert.Equal(t, "abc", truncate("abc", 5))
 }
 
 func TestNonProblemErrorKeepsTheStatus(t *testing.T) {
@@ -402,5 +560,11 @@ func TestCallTraceIDReadsEveryTraceParam(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, toCall(model.CallJSON{Params: tc.params}).TraceID)
 		})
+	}
+}
+
+func TestCallRequestIDReadsTheRequestIDParams(t *testing.T) {
+	for _, name := range model.RequestIDParams {
+		assert.Equal(t, "r1", toCall(model.CallJSON{Params: map[string][]string{name: {"r1"}}}).RequestID, name)
 	}
 }

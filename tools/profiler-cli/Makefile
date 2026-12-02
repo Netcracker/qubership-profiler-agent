@@ -56,6 +56,8 @@ READY_TIMEOUT_SECONDS := 120
 
 # One shell runs the whole lifecycle: the EXIT trap stops the stack whether
 # startup, seeding, or the test fails, and the shell keeps the failing status.
+# A readiness timeout prints the probe's last answer and the stack's logs
+# first, because the trap removes the containers that hold them.
 e2e:
 	$(COMPOSE_DOWN)
 	@trap '$(COMPOSE_DOWN)' EXIT; set -e; \
@@ -63,9 +65,12 @@ e2e:
 	for url in $(COLLECTOR_READY_URL) $(QUERY_READY_URL); do \
 		echo "==> Waiting for $$url"; \
 		deadline=$$(($$(date +%s) + $(READY_TIMEOUT_SECONDS))); \
-		until curl -fs -o /dev/null "$$url"; do \
+		until curl -fs --max-time 5 -o /dev/null "$$url"; do \
 			if [ "$$(date +%s)" -ge "$$deadline" ]; then \
-				echo "$$url is not READY after $(READY_TIMEOUT_SECONDS)s" >&2; exit 1; \
+				echo "$$url is not READY after $(READY_TIMEOUT_SECONDS)s; its last answer:" >&2; \
+				curl -s --max-time 5 "$$url" >&2 || true; echo >&2; \
+				(cd $(REPO_ROOT) && docker compose logs --tail 100) >&2 || true; \
+				exit 1; \
 			fi; \
 			sleep 1; \
 		done; \

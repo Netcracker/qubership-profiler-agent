@@ -16,6 +16,7 @@ import (
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/calltree"
 	"github.com/Netcracker/qubership-profiler-backend/libs/insight"
+	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -173,8 +174,9 @@ func TestTextReportsWriteErrors(t *testing.T) {
 	}
 }
 
-// serve answers /api/v1/pods and /api/v1/calls from testdata, a call's
-// /tree with sampleTree, and records the last query.
+// serve answers /api/v1/pods and /api/v1/calls from testdata, /api/v1/config
+// as a query service with the filter model, a call's /tree with sampleTree,
+// and records the last query.
 func serve(t *testing.T) (string, *http.Request) {
 	t.Helper()
 	last := &http.Request{}
@@ -182,6 +184,10 @@ func serve(t *testing.T) (string, *http.Request) {
 		*last = *r.Clone(context.Background())
 		if strings.HasSuffix(r.URL.Path, "/tree") {
 			_, _ = w.Write(calltree.Encode(sampleTree()))
+			return
+		}
+		if r.URL.Path == "/api/v1/config" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"filter_capabilities": model.Capabilities()})
 			return
 		}
 		name := map[string]string{"/api/v1/pods": "pods.json", "/api/v1/calls": "calls.json"}[r.URL.Path]
@@ -198,7 +204,7 @@ func serve(t *testing.T) (string, *http.Request) {
 	return srv.URL, last
 }
 
-// sampleTree is a call tree whose node references follow the comments.
+// sampleTree is a call tree whose node IDs follow the comments.
 func sampleTree() *calltree.Tree {
 	leaf := func(method int, ms int64) *calltree.Node {
 		return &calltree.Node{MethodIdx: method, DurationMs: ms, SelfDurationMs: ms, Executions: 1, SelfExecutions: 1}
@@ -283,10 +289,165 @@ func TestCommandErrors(t *testing.T) {
 		{"explain", "--url", url, "--node", "1", "--focus", "Repo", explainRef},
 		{"explain", "--url", url, "--node", "-1", explainRef},
 		{"explain", "--url", url, "--node", "5", explainRef},
+		{"explain", "--url", url, "--max-nodes", "0", explainRef},
+		{"calls", "--url", url, "--limit", "0"},
+		{"calls", "--url", url, "--cursor", "not-a-cursor"},
+		{"calls", "--url", url, "--cursor", "x", "--since", "6h"},
+		{"calls", "--url", url, "--no-such-flag"},
+		{"calls", "--url", url, "extra"},
+		{"nope"},
 	} {
 		_, err := run(t, args...)
 		assert.Error(t, err, "%v", args)
+		var stderr bytes.Buffer
+		assert.Equal(t, exitUsage, Run(context.Background(), args, io.Discard, &stderr), "%v: %s", args, stderr.String())
 	}
+}
+
+func TestCallsRejectsAWindowBesideACursor(t *testing.T) {
+	url, _ := serve(t)
+	out, err := run(t, "calls", "--url", url, "--cursor", "x", "--from", "1760430000000")
+	assert.EqualError(t, err, "--from does not apply with --cursor: the page runs over the window of page 1; "+
+		"drop --from, or drop --cursor to start a new listing")
+	assert.Empty(t, out)
+}
+
+func TestExplainWithoutARefNamesTheRefColumn(t *testing.T) {
+	_, err := run(t, "explain", "--url", "http://localhost:1")
+	assert.EqualError(t, err, "explain takes one <call-ref>, the REF column of profiler calls")
+}
+
+// runCode runs the CLI as main does and returns the exit code, stdout, and
+// stderr.
+func runCode(args ...string) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), args, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestExitCodesTellTheFailuresApart(t *testing.T) {
+	url, _ := serve(t)
+	code, _, _ := runCode("services", "--url", url)
+	assert.Equal(t, exitOK, code)
+
+	code, _, stderr := runCode("calls", "--url", url, "--since", "soon")
+	assert.Equal(t, exitUsage, code, stderr)
+
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+	code, _, stderr = runCode("services", "--url", dead.URL)
+	assert.Equal(t, exitTransport, code)
+	assert.Contains(t, stderr, "profiler: the query service at "+dead.URL+" is unreachable: ")
+	assert.Contains(t, stderr, "; check --url or PROFILER_URL, and that the port-forward to the query service is running")
+
+	tooWide := problemServer(t, http.StatusBadRequest, nil, `{"title": "query too wide", "status": 400,
+		"code": "query_too_wide", "detail": "too wide", "suggested_filters": ["service"], "estimated_bytes": 1048576}`)
+	code, _, _ = runCode("calls", "--url", tooWide)
+	assert.Equal(t, exitProblem, code)
+}
+
+// problemServer answers every request with one problem response.
+func problemServer(t *testing.T, status int, header http.Header, body string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for k, v := range header {
+			w.Header()[k] = v
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestJSONFailureIsAnObjectOnStderr(t *testing.T) {
+	tooWide := problemServer(t, http.StatusBadRequest, nil, `{"title": "query too wide", "status": 400,
+		"code": "query_too_wide", "detail": "too wide", "suggested_filters": ["service"], "estimated_bytes": 1048576}`)
+	code, stdout, stderr := runCode("calls", "--url", tooWide, "--json")
+	assert.Equal(t, exitProblem, code)
+	assert.Empty(t, stdout)
+	var f map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stderr), &f), stderr)
+	assert.Equal(t, "query_too_wide", f["code"])
+	assert.Equal(t, []any{"service"}, f["suggested_filters"])
+	assert.Equal(t, float64(1048576), f["estimated_bytes"])
+	assert.Equal(t, float64(exitProblem), f["exit_code"])
+	assert.Contains(t, f["message"], "the query is too wide to scan")
+
+	busy := problemServer(t, http.StatusServiceUnavailable, http.Header{"Retry-After": {"60"}},
+		`{"title": "busy", "status": 503, "code": "read_budget_exhausted", "detail": "exhausted"}`)
+	_, _, stderr = runCode("services", "--url", busy, "--json")
+	require.NoError(t, json.Unmarshal([]byte(stderr), &f), stderr)
+	assert.Equal(t, float64(60), f["retry_after_seconds"])
+
+	code, stdout, stderr = runCode("calls", "--json", "--limit", "0", "--url", tooWide)
+	assert.Equal(t, exitUsage, code)
+	assert.Empty(t, stdout)
+	require.NoError(t, json.Unmarshal([]byte(stderr), &f), stderr)
+	assert.Equal(t, "usage_error", f["code"])
+}
+
+func TestTimeoutBoundsTheCommand(t *testing.T) {
+	hang := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(hang.Close)
+	start := time.Now()
+	code, _, stderr := runCode("services", "--url", hang.URL, "--timeout", "200ms")
+	assert.Equal(t, exitTransport, code)
+	assert.Contains(t, stderr, "did not finish within the timeout of 200ms")
+	assert.Less(t, time.Since(start), 5*time.Second)
+
+	t.Setenv(timeoutEnv, "150ms")
+	code, _, stderr = runCode("services", "--url", hang.URL)
+	assert.Equal(t, exitTransport, code)
+	assert.Contains(t, stderr, "within the timeout of 150ms")
+
+	t.Setenv(timeoutEnv, "soon")
+	code, _, _ = runCode("services", "--url", hang.URL)
+	assert.Equal(t, exitUsage, code)
+}
+
+func TestServicesFilterHelpNamesTheIdentityFields(t *testing.T) {
+	out, err := run(t, "services", "--help")
+	require.NoError(t, err)
+	assert.Contains(t, out, "namespace, service, or pod condition with = or in, such as 'service in billing,orders'")
+	assert.NotContains(t, out, "duration>1s")
+
+	out, err = run(t, "calls", "--help")
+	require.NoError(t, err)
+	assert.Contains(t, out, "method                   =~")
+}
+
+func TestEmptyCallsNameTheNearestField(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/config" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"filter_capabilities": model.Capabilities()})
+			return
+		}
+		_, _ = w.Write([]byte(`{"calls": [], "next_cursor": null}`))
+	}))
+	t.Cleanup(srv.Close)
+	out, err := run(t, "calls", "--url", srv.URL, "--filter", "requst_id=abc")
+	require.NoError(t, err)
+	assert.Equal(t, "No calls match.\n\"requst_id\" is not a built-in field, so it matched a call parameter of that name; "+
+		"the nearest built-in field is request_id.\n", out[strings.Index(out, "No calls"):])
+
+	out, err = run(t, "calls", "--url", srv.URL, "--filter", "requst_id=abc", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"nearest_field": "request_id"`)
+}
+
+func TestExplainThresholdZeroIsHonored(t *testing.T) {
+	url, _ := serve(t)
+	out, err := run(t, "explain", "--url", url, "--threshold", "0.5", explainRef)
+	require.NoError(t, err)
+	assert.Contains(t, out, "1 nodes under 50% of 1000 ms are hidden; a lower --threshold shows them",
+		"the 300 ms node is under half")
+
+	out, err = run(t, "explain", "--url", url, "--threshold", "0", explainRef)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "Notes:", "0 is not replaced by the default")
+	assert.Contains(t, out, "#3 a.Repo.load")
 }
 
 const explainRef = "prod:billing:billing-7f8c:1760420000000:5:12340:0@1760433000123@any_error"
@@ -296,7 +457,7 @@ func TestExplainCommandFocusesOnANode(t *testing.T) {
 	out, err := run(t, "explain", "--url", url, "--focus", "Repo.load", explainRef)
 	require.NoError(t, err)
 	assert.Contains(t, out, "Focus: #1 a.Repo.load\n", "the text focus takes the slower match")
-	assert.Contains(t, out, "To explain another, focus on its node: 3 (300 ms)")
+	assert.Contains(t, out, "To explain another, pass its node ID to --node: 3 (300 ms)")
 
 	out, err = run(t, "explain", "--url", url, "--node", "3", explainRef)
 	require.NoError(t, err)

@@ -119,9 +119,11 @@ func TestQueryServiceChecksTheCursorConditions(t *testing.T) {
 	var reqs []url.Values
 	api := query.New(query.Options{ColdStore: emptyStore{}}).Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		mu.Lock()
-		reqs = append(reqs, req.URL.Query())
-		mu.Unlock()
+		if req.URL.Path == "/api/v1/calls" {
+			mu.Lock()
+			reqs = append(reqs, req.URL.Query())
+			mu.Unlock()
+		}
 		api.ServeHTTP(w, req)
 	}))
 	t.Cleanup(srv.Close)
@@ -139,11 +141,11 @@ func TestQueryServiceChecksTheCursorConditions(t *testing.T) {
 	prod := []string{"namespace=prod", "service=billing"}
 
 	honest := encodeCallsCursor(serverCursor(t, frozenTo("prod")), prod)
-	res, err := c.Calls(context.Background(), CallsInput{Cursor: honest, Window: Window{Since: time.Minute}})
+	res, err := c.Calls(context.Background(), CallsInput{Cursor: honest})
 	require.NoError(t, err)
 	assert.False(t, res.Restarted, "the server accepts the conditions its cursor froze")
 	require.Len(t, reqs, 1)
-	assert.Empty(t, reqs[0].Get("from"), "the window of page 1 holds; the one given is not resolved again")
+	assert.Empty(t, reqs[0].Get("from"), "the window of page 1 holds")
 
 	forged := encodeCallsCursor(serverCursor(t, frozenTo("secret")), prod)
 	res, err = c.Calls(context.Background(), CallsInput{Cursor: forged})
