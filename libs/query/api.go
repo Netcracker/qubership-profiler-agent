@@ -44,11 +44,10 @@ type podsResponse struct {
 	PartialReasons []string         `json:"partial_reasons"`
 }
 
-// configResponse is the /config body (02 §2.8): deployment-specific values
-// the UI has no other way to learn — the dumps-collector link-out base
-// (PR 708 review #18), the trace and logs link templates, and the filter
-// capabilities. Empty fields mean the feature they back is unavailable in
-// this deployment, not an error.
+// configResponse is the /config body (02 §2.8): the values the UI has no
+// other way to learn, which are the deployment's settings (PR 708 review
+// #18) and what this build implements of the filter model. An empty member
+// means the feature it backs is unavailable, not an error.
 type configResponse struct {
 	DumpsCollectorURL string `json:"dumps_collector_url"`
 	// Links is always an array on the wire, so a client iterates it without
@@ -89,8 +88,8 @@ func (s *Service) routes(e *echo.Echo) {
 	}
 }
 
-// handleConfig serves GET /api/v1/config: static, deployment-specific values
-// the UI cannot derive on its own.
+// handleConfig serves GET /api/v1/config: the static values the UI cannot
+// derive on its own.
 func (s *Service) handleConfig(c echo.Context) error {
 	links := s.cfg.Links
 	if links == nil {
@@ -143,7 +142,7 @@ func (s *Service) handleCalls(c echo.Context) error {
 	frozen := params
 	firstPage := !params.Has("cursor")
 	if firstPage {
-		parsed, errDetail := model.ParseCallsQuery(params)
+		parsed, errDetail := model.ParsePublicCallsQuery(params)
 		if errDetail != "" {
 			return badRequest(c, errDetail)
 		}
@@ -435,7 +434,7 @@ func frozenQueryMismatch(frozen url.Values, frozenQ model.CallsQuery, params url
 	for name, vs := range frozenParams(params) {
 		merged[name] = vs
 	}
-	resent, errDetail := model.ParseCallsQuery(merged)
+	resent, errDetail := model.ParsePublicCallsQuery(merged)
 	if errDetail != "" {
 		return errDetail
 	}

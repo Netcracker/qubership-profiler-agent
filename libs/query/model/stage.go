@@ -1,15 +1,18 @@
 package model
 
 import (
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/pkg/errors"
 )
 
-// stageA is the part of the filter model the `filter` parameter accepts in
-// this build (02 §2.3.4): each field with its implemented operators.
-// Matcher implements more than this, because the legacy `pod` parameter
-// needs an internal pod-tuple field; the public gate is this table.
+// stageA is the part of the filter model the public `filter` parameter
+// accepts in this build (02 §2.3.4): each field with its implemented
+// operators. Matcher compiles every operator of the field table of
+// 02 §2.3.3, and the legacy `pod` parameter uses an internal pod-tuple field
+// outside it; the public gate is this table.
 var stageA = map[string][]Op{
 	"duration":        durationOps,
 	"namespace":       {OpEq, OpIn},
@@ -26,18 +29,24 @@ var stageA = map[string][]Op{
 // param.
 var stageAParamOps = []Op{OpEq}
 
-// checkImplemented rejects a valid condition that the `filter` parameter does
-// not accept yet. The error text is the 400 detail of 02 §2.3.4.
-func checkImplemented(c Condition) error {
+// CheckImplemented rejects a valid condition that the public `filter`
+// parameter does not accept yet. The error text is the 400 detail of
+// 02 §2.3.4, followed by what the build accepts instead.
+func CheckImplemented(c Condition) error {
 	ops, known := stageA[c.Field]
 	if !known {
 		if _, field := fields[c.Field]; field {
-			return errors.Errorf("the field %s is not implemented", c.Field)
+			return errors.Errorf("the field %s is not implemented; the implemented fields are %s and any call param",
+				c.Field, strings.Join(slices.Sorted(maps.Keys(stageA)), ", "))
 		}
 		ops = stageAParamOps
 	}
 	if !slices.Contains(ops, c.Op) {
-		return errors.Errorf("%s on %s is not implemented", c.Op, c.Field)
+		takes := c.Field
+		if !known {
+			takes = "a call param"
+		}
+		return errors.Errorf("%s on %s is not implemented; %s takes %s", c.Op, c.Field, takes, joinOps(ops))
 	}
 	// None and Any are special values with = and != only; with any other
 	// operator they are text, which stage A takes (02 §2.3.3).
@@ -76,4 +85,12 @@ func Capabilities() FilterCapabilities {
 		Orders:         []string{"start_desc"},
 		GroupBy:        []string{},
 	}
+}
+
+func joinOps(ops []Op) string {
+	names := make([]string, len(ops))
+	for i, op := range ops {
+		names[i] = string(op)
+	}
+	return strings.Join(names, " or ")
 }

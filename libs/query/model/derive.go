@@ -7,7 +7,7 @@ import (
 	"strconv"
 )
 
-// The conditions the legacy /calls parameters stand for (02 §2.3.3).
+// The conditions each legacy /calls parameter is shorthand for (02 §2.3.3).
 
 // PodTuplesCondition is the legacy `pod` parameter: the call's
 // "<namespace>/<service>/<pod>" is one of tuples.

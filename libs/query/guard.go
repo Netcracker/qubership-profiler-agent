@@ -38,19 +38,13 @@ type guardRejection struct {
 // naming every class — no longer buys a guard exemption (№28). method and
 // params filter rows inside already-listed files, so they do not exempt.
 func (s *Service) hasNarrowingFilter(q model.CallsQuery) bool {
-	return hasPodFilter(q) || len(s.cold.ClassesFor(q)) < len(model.RetentionClasses)
-}
-
-// hasPodFilter reports a `pod` filter or a namespace, service, or pod
-// condition with = or in, which the guard counts the same way (02 §2.3.2).
-func hasPodFilter(q model.CallsQuery) bool {
-	return q.IdentityFilter()
+	return q.IdentityFilter() || len(s.cold.ClassesFor(q)) < len(model.RetentionClasses)
 }
 
 // suggestedFilters lists the narrowing filters the query does not use yet.
 func suggestedFilters(q model.CallsQuery) []string {
 	var out []string
-	if !hasPodFilter(q) {
+	if !q.IdentityFilter() {
 		out = append(out, "pod", "namespace", "service")
 	}
 	if _, ok := q.RetentionClassSet(); !ok {
@@ -103,7 +97,7 @@ func (s *Service) guardSpan(q model.CallsQuery, wideLimit, podLimit time.Duratio
 		return nil
 	}
 	if s.hasNarrowingFilter(q) {
-		if hasPodFilter(q) {
+		if q.IdentityFilter() {
 			return guardPodsSpan(q.FromMs, q.ToMs, podLimit)
 		}
 		return nil

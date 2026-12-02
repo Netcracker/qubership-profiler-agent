@@ -174,10 +174,22 @@ func ParsePodRestartPath(s string) (PodTuple, error) {
 }
 
 // ParseCallsQuery validates the §2.3 filter parameters and turns them into
-// conditions (§2.3.3). It is shared by the external /api/v1/calls and the
-// internal /internal/v1/calls, which takes the same params (02 §3). The second
+// conditions (§2.3.3). The internal /internal/v1/calls uses it as is: it
+// accepts every condition Matcher compiles, so a query service that
+// implements more of the filter model than a collector still gets a page
+// (02 §3). The external /api/v1/calls uses ParsePublicCallsQuery. The second
 // return is an empty string on success and the 400 detail otherwise.
 func ParseCallsQuery(params url.Values) (CallsQuery, string) {
+	return parseCallsQuery(params, false)
+}
+
+// ParsePublicCallsQuery is ParseCallsQuery for /api/v1/calls: it also
+// rejects a `filter` condition this build does not implement (02 §2.3.4).
+func ParsePublicCallsQuery(params url.Values) (CallsQuery, string) {
+	return parseCallsQuery(params, true)
+}
+
+func parseCallsQuery(params url.Values, gate bool) (CallsQuery, string) {
 	var q CallsQuery
 	fromMs, toMs, errDetail := ParseWindow(params)
 	if errDetail != "" {
@@ -233,16 +245,13 @@ func ParseCallsQuery(params url.Values) (CallsQuery, string) {
 		if err == nil {
 			_, err = compileCondition(c)
 		}
-		if err == nil {
-			err = checkImplemented(c)
+		if err == nil && gate {
+			err = CheckImplemented(c)
 		}
 		if err != nil {
 			return q, "filter " + strconv.Quote(text) + ": " + err.Error()
 		}
 		q.Filters = append(q.Filters, c)
-	}
-	if _, err := q.Matcher(); err != nil {
-		return q, err.Error()
 	}
 	return q, ""
 }

@@ -78,7 +78,7 @@ Query parameters:
 | `duration_min_ms` | int32 | Optional. Shorthand for `duration>=<n>ms`. |
 | `duration_max_ms` | int32 | Optional. Shorthand for `duration<=<n>ms`; `0` means no upper bound. |
 | `error_only` | bool | Optional. Maps to `error_flag = true`. Shorthand for `error=true`. |
-| `retention_class` | string (repeatable) | Optional. `short_clean` / `normal_clean` / `long_clean` / `any_error` / `corrupted`. Shorthand for `retention_class in <values>`. |
+| `retention_class` | string (repeatable) | Optional. `short_clean` / `normal_clean` / `long_clean` / `huge_clean` / `any_error` / `corrupted`. Shorthand for `retention_class in <values>`. |
 | `cursor` | string | Opaque cursor from previous page's `next_cursor`. |
 | `limit` | int | Page size. Default 100, max 1000. |
 
@@ -283,9 +283,9 @@ duration that does not parse, an `error` value other than `true` or `false`, an 
 ### 2.3.4 Filter stages and capabilities
 
 The filter model is specified in full above, and `query` implements it in two stages. A condition the running build
-does not implement answers `400` with `code: invalid_request` and a detail that names the field and the operator,
-such as "`!=` on `service` is not implemented". A client can tell such an answer from a typo only by the detail, so it
-reads `filter_capabilities` instead of probing.
+does not implement answers `400` with `code: invalid_request` and a detail that names the field and the operator, then
+what the build accepts instead, such as "`!=` on `service` is not implemented; service takes = or in". A client can
+tell such an answer from a typo only by the detail, so it reads `filter_capabilities` instead of probing.
 
 | Stage | Operators and fields |
 |---|---|
@@ -630,7 +630,7 @@ Base path: `/internal/v1`. Same JSON shapes as `/api/v1`. Aggregation is done in
 | GET | `/internal/v1/pods/{pod-restart}/dictionary` | Same shape as `/api/v1/pods/{pod-restart}/dictionary` (§2.6). For live pod-restarts hosted by this replica. |
 | GET | `/internal/v1/pods/{pod-restart}/suspend` | The pod-restart's stop-the-world timeline from the replica's `suspend.wal` mirror: `{ "events": [{ "end_ms": ..., "duration_ms": ... }] }` — the same event shape the sealed rows inline as `suspend_json` (`01-write-contract.md` §3.6, §5.2), so a consumer parses one format on either tier. `query` intersects it with node work intervals for the per-node suspension of `/tree` (§2.5.3, `08-ui-backend-requirements.md` R7). |
 | GET | `/internal/v1/pods/{pod-restart}/values` | Batched big-parameter values from this replica's `sql` / `xml` segments: `?ref=<stream>:<seq>:<offset>` (repeatable) → `{ "values": { "<ref>": "<value>", ... } }`. A reference that does not resolve is absent, and `query` marks it `unresolved` in the tree (§2.5.3). Internal only — the external API never exposes the value streams (§2.5). |
-| GET | `/internal/v1/calls` | Same params as `/api/v1/calls`; returns only rows this replica holds. |
+| GET | `/internal/v1/calls` | Same params as `/api/v1/calls`; returns only rows this replica holds. A `filter` condition outside the implemented stage (§2.3.4) is accepted when the replica can evaluate it, so a newer `query` that forwards it still gets a page during a rolling upgrade; `query` re-checks every hot row. |
 | GET | `/internal/v1/calls/{pk}` | Single-row fetch from this replica. |
 | GET | `/internal/v1/calls/{pk}/trace` | Blob from this replica. |
 | GET | `/internal/v1/health/hot-window` | `{ "hot_window_oldest_ms": ..., "hot_window_now_ms": ... }`. Reports the earliest `ts_ms` this replica still serves. Lets `query` compute the cold cutoff dynamically (§4.3). |

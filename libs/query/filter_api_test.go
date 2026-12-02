@@ -81,10 +81,43 @@ func TestFilterOverALegacyReplica(t *testing.T) {
 		legacyRow("billing", 80), legacyRow("orders", 70),
 		legacyRow("billing", 60), legacyRow("billing", 50),
 	}}
-	srv := httptest.NewServer(replica)
-	defer srv.Close()
-	api := httptest.NewServer(New(Options{HotDiscovery: staticDiscovery{srv.URL}}).Handler())
-	defer api.Close()
+	assert.Equal(t, []int64{80, 60, 50}, pageBilling(t, replica))
+}
+
+// TestFilterOverTwoFullLegacyReplicas has both replicas fill their page, so
+// the page must stop at the earlier of their last rows: stopping at the
+// other one would skip replica a's billing row at 80, which sits between
+// the two.
+func TestFilterOverTwoFullLegacyReplicas(t *testing.T) {
+	a := &legacyReplica{rows: []model.CallRow{
+		legacyRow("orders", 100), legacyRow("orders", 99), legacyRow("billing", 80), legacyRow("billing", 30),
+	}}
+	b := &legacyReplica{rows: []model.CallRow{
+		legacyRow("billing", 95), legacyRow("billing", 70), legacyRow("billing", 60), legacyRow("billing", 20),
+	}}
+	assert.Equal(t, []int64{95, 80, 70, 60, 30, 20}, pageBilling(t, a, b))
+}
+
+func TestEarliestPosition(t *testing.T) {
+	got, ok := earliestPosition([]model.Position{{TsMs: 70}, {TsMs: 99}, {TsMs: 80}})
+	require.True(t, ok)
+	assert.Equal(t, int64(99), got.TsMs, "the page order is ts_ms DESC, so the earliest position has the largest ts")
+	_, ok = earliestPosition(nil)
+	assert.False(t, ok)
+}
+
+// pageBilling pages through `service=billing` two calls at a time over
+// replicas that ignore the filter, and returns the ts offsets it saw.
+func pageBilling(t *testing.T, replicas ...*legacyReplica) []int64 {
+	t.Helper()
+	var urls staticDiscovery
+	for _, r := range replicas {
+		srv := httptest.NewServer(r)
+		t.Cleanup(srv.Close)
+		urls = append(urls, srv.URL)
+	}
+	api := httptest.NewServer(New(Options{HotDiscovery: urls}).Handler())
+	t.Cleanup(api.Close)
 
 	params := url.Values{
 		"from": {strconv.FormatInt(legacyBaseMs, 10)}, "to": {strconv.FormatInt(legacyBaseMs+1000, 10)},
@@ -112,5 +145,5 @@ func TestFilterOverALegacyReplica(t *testing.T) {
 		}
 		params = url.Values{"cursor": {*out.NextCursor}, "limit": {"2"}}
 	}
-	assert.Equal(t, []int64{80, 60, 50}, got)
+	return got
 }
