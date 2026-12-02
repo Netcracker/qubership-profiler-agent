@@ -48,9 +48,13 @@ if [[ "${CONTEXT}" == kind-* && -z "${KIND_SKIP_LOAD:-}" ]]; then
   kind load docker-image "${GATEWAY_IMAGE}" --name "${CLUSTER}"
 fi
 echo "==> Installing the gateway chart..."
-helm uninstall gateway --kube-context "${CONTEXT}" --wait 2>/dev/null || true
+# A release name of its own keeps the smoke away from a real `gateway` release
+# in the same namespace. The name contains the chart name, so the chart's
+# fullname, and with it the Service name, equals the release name.
+GATEWAY_RELEASE=profiler-smoke-gateway
+helm uninstall "${GATEWAY_RELEASE}" --kube-context "${CONTEXT}" --wait 2>/dev/null || true
 # Traces and dumps have no upstream in this cluster, so they discard.
-helm install gateway deploy/charts/gateway --kube-context "${CONTEXT}" --wait --timeout 3m \
+helm install "${GATEWAY_RELEASE}" deploy/charts/gateway --kube-context "${CONTEXT}" --wait --timeout 3m \
   --set image.repository="${GATEWAY_IMAGE%:*}" --set image.tag="${GATEWAY_IMAGE##*:}" \
   --set image.pullPolicy=Never \
   --set traces.otlp.mode=discard --set traces.jaeger.mode=discard --set traces.zipkin.mode=discard \
@@ -78,8 +82,17 @@ echo "==> Starting resilient port-forwards..."
 # includes the --context flag, so forwards into other contexts survive.
 CONTEXT_RE="$(sed 's/[][\.*^$+?(){}|]/\\&/g' <<<"${CONTEXT}")"
 pkill -f "kubectl --context ${CONTEXT_RE} port-forward (svc|deploy)/${RELEASE}-" 2>/dev/null || true
-pkill -f "kubectl --context ${CONTEXT_RE} port-forward svc/gateway 1715:1715$" 2>/dev/null || true
+pkill -f "kubectl --context ${CONTEXT_RE} port-forward svc/${GATEWAY_RELEASE} 1715:1715$" 2>/dev/null || true
 sleep 1
+# A port that is still taken, for example by a forward into another context,
+# would make the forward below fail to bind while the smoke talks to that
+# other listener, so stop here instead.
+for port in 1715 8081 8080 8082 9000; do
+  if (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
+    echo "FAIL: local port ${port} is already in use; stop the process that listens on it" >&2
+    exit 1
+  fi
+done
 PF_PIDS=()
 forward() { # resource local:remote — restarts when the target pod goes away
   while true; do
@@ -87,7 +100,7 @@ forward() { # resource local:remote — restarts when the target pod goes away
     sleep 1
   done
 }
-forward svc/gateway 1715:1715 & PF_PIDS+=($!)
+forward "svc/${GATEWAY_RELEASE}" 1715:1715 & PF_PIDS+=($!)
 forward "svc/${RELEASE}-collector-headless" 8081:8081 & PF_PIDS+=($!)
 forward "svc/${RELEASE}-query" 8080:8080 & PF_PIDS+=($!)
 # No Service exposes the query metrics port (04 §12), so forward the Deployment.
