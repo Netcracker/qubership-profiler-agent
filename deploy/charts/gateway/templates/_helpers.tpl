@@ -132,18 +132,21 @@ zipkin:
 {{- end -}}
 
 {{/*
-Fails when the listener at .key binds a loopback host: the Service and the
-kubelet reach the container at the pod IP, which a loopback listener does not
-accept. Pass .endpoint as host:port, or .host as a bare host; .hint is
-appended to the message.
+Fails unless the listener at .key binds all interfaces: the Service and the
+kubelet reach the container at the pod IP. The host must be 0.0.0.0, ::, or
+empty, with or without brackets, or a Collector placeholder that starts with
+${env:, such as ${env:MY_POD_IP}. Pass .endpoint as host:port, where the port
+follows the last colon, or .host as a bare host; .hint is appended to the
+message.
 */}}
 {{- define "gateway.podReachable" -}}
-{{- $host := .host -}}
+{{- $host := toString .host -}}
 {{- if .endpoint -}}
 {{- $host = regexReplaceAll ":[^:]*$" .endpoint "" -}}
 {{- end -}}
-{{- if regexMatch `^(?i)(localhost|127(\.[0-9]+){3}|\[?::1\]?|\[?::ffff:127(\.[0-9]+){3}\]?)$` $host -}}
-{{- fail (printf "%s is %q, a loopback address; the Service and the kubelet reach the pod IP, so bind 0.0.0.0 or [::]%s" .key (default .host .endpoint) (default "" .hint)) -}}
+{{- $bare := trimSuffix "]" (trimPrefix "[" $host) -}}
+{{- if not (or (has $bare (list "" "0.0.0.0" "::")) (hasPrefix "${env:" $host)) -}}
+{{- fail (printf "%s is %q; the Service and the kubelet reach the pod IP, so bind 0.0.0.0 or [::]%s" .key (default .host .endpoint) (default "" .hint)) -}}
 {{- end -}}
 {{- end -}}
 

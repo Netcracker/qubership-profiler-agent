@@ -540,7 +540,23 @@ tests:
       config.receivers.otlp.protocols.grpc.endpoint: 127.0.0.2:4317
     asserts:
       - failedTemplate:
-          errorPattern: 'receivers.otlp.protocols.grpc.endpoint is "127.0.0.2:4317", a loopback address; the Service and the kubelet reach the pod IP, so bind 0.0.0.0 or \[::\]'
+          errorPattern: 'receivers.otlp.protocols.grpc.endpoint is "127.0.0.2:4317"; the Service and the kubelet reach the pod IP, so bind 0.0.0.0 or \[::\]'
+
+  - it: fails on an OTLP gRPC receiver on the long form of ::1
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.grpc.endpoint: "[0:0:0:0:0:0:0:1]:4317"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.otlp.protocols.grpc.endpoint is "\[0:0:0:0:0:0:0:1\]:4317"; the Service'
+
+  - it: fails on an OTLP HTTP receiver on a fixed IP
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.http.endpoint: 10.0.0.5:4318
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.otlp.protocols.http.endpoint is "10.0.0.5:4318"; the Service'
 
   - it: fails on a loopback profiler_dumps endpoint
     template: templates/deployment.yaml
@@ -550,7 +566,17 @@ tests:
       config.extensions.profiler_dumps.endpoint: "[::1]:8080"
     asserts:
       - failedTemplate:
-          errorPattern: 'extensions.profiler_dumps.endpoint is "\[::1\]:8080", a loopback address'
+          errorPattern: 'extensions.profiler_dumps.endpoint is "\[::1\]:8080"; the Service'
+
+  - it: fails on a profiler_dumps endpoint on a fixed IP
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: discard
+      config.extensions.profiler_dumps.endpoint: 10.0.0.5:8080
+    asserts:
+      - failedTemplate:
+          errorPattern: 'extensions.profiler_dumps.endpoint is "10.0.0.5:8080"; the Service'
 
   - it: fails on a loopback profiler_tcp endpoint
     template: templates/deployment.yaml
@@ -560,7 +586,7 @@ tests:
       config.extensions.profiler_tcp.endpoint: 127.0.0.1:1715
     asserts:
       - failedTemplate:
-          errorPattern: 'extensions.profiler_tcp.endpoint is "127.0.0.1:1715", a loopback address'
+          errorPattern: 'extensions.profiler_tcp.endpoint is "127.0.0.1:1715"; the Service'
 
   - it: fails on a loopback health_check endpoint
     template: templates/deployment.yaml
@@ -568,7 +594,7 @@ tests:
       config.extensions.health_check.endpoint: localhost:8888
     asserts:
       - failedTemplate:
-          errorPattern: 'extensions.health_check.endpoint is "localhost:8888", a loopback address'
+          errorPattern: 'extensions.health_check.endpoint is "localhost:8888"; the Service'
 
   - it: fails on a 127.0.0.2 metrics reader with the ServiceMonitor enabled
     template: templates/deployment.yaml
@@ -578,7 +604,7 @@ tests:
         - pull: { exporter: { prometheus: { host: 127.0.0.2, port: 8889 } } }
     asserts:
       - failedTemplate:
-          errorPattern: 'service.telemetry.metrics.readers\[0\].pull.exporter.prometheus.host is "127.0.0.2", a loopback address; .*bind 0.0.0.0 or \[::\], or disable metrics.serviceMonitor.enabled'
+          errorPattern: 'service.telemetry.metrics.readers\[0\].pull.exporter.prometheus.host is "127.0.0.2"; .*, or disable metrics.serviceMonitor.enabled'
 
   - it: fails on a [::1] metrics reader with the ServiceMonitor enabled
     template: templates/deployment.yaml
@@ -588,7 +614,35 @@ tests:
         - pull: { exporter: { prometheus: { host: "[::1]", port: 8889 } } }
     asserts:
       - failedTemplate:
-          errorPattern: 'prometheus.host is "\[::1\]", a loopback address'
+          errorPattern: 'prometheus.host is "\[::1\]"; the Service'
+
+  - it: fails on a long-form ::1 metrics reader with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "0:0:0:0:0:0:0:1", port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'prometheus.host is "0:0:0:0:0:0:0:1"; the Service'
+
+  - it: fails on an IPv4-mapped loopback metrics reader with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "::ffff:7f00:1", port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'prometheus.host is "::ffff:7f00:1"; the Service'
+
+  - it: accepts a loopback metrics reader without the ServiceMonitor
+    template: templates/deployment.yaml
+    set:
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "0:0:0:0:0:0:0:1", port: 8889 } } }
+    asserts:
+      - notFailedTemplate: {}
 
   - it: accepts listeners on 0.0.0.0 and [::] with the ServiceMonitor enabled
     template: templates/deployment.yaml
@@ -605,6 +659,24 @@ tests:
       config.extensions.health_check.endpoint: "[::]:8888"
       config.service.telemetry.metrics.readers:
         - pull: { exporter: { prometheus: { host: "::", port: 8889 } } }
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts listeners on an empty host and on an env placeholder with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      dumps.enabled: true
+      dumps.mode: discard
+      tcp.enabled: true
+      tcp.mode: discard
+      config.receivers.otlp.protocols.grpc.endpoint: ":4317"
+      config.receivers.otlp.protocols.http.endpoint: "${env:MY_POD_IP}:4318"
+      config.extensions.profiler_dumps.endpoint: "${env:MY_POD_IP}:8080"
+      config.extensions.profiler_tcp.endpoint: ":1715"
+      config.extensions.health_check.endpoint: "${env:MY_POD_IP}:8888"
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "${env:MY_POD_IP}", port: 8889 } } }
     asserts:
       - notFailedTemplate: {}
 
