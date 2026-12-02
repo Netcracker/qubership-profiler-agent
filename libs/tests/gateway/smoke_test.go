@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -124,15 +125,25 @@ func TestGatewaySmoke(t *testing.T) {
 		sent := diagtoolsScan(t, s.addr("gw", "8080"))
 		after := storedFiles(t, s)
 		require.Len(t, after, len(before)+len(sent), "stored files: %v", after)
+		// The new stored path of each sent file, by its key in sent.
+		stored := map[string]string{}
 		for _, path := range after {
 			name := filepath.Base(path)
-			if !strings.Contains(path, "/"+smokeNamespace+"/") || name == "pause.td.txt" {
+			if slices.Contains(before, path) || !strings.Contains(path, "/"+smokeNamespace+"/") {
 				continue
 			}
-			got := output(t, "docker", "exec", s.name("dc"), "cat", path)
 			if strings.HasSuffix(name, ".hprof.zip") {
-				got = unzipOne(t, got)
 				name = "heap.hprof"
+			}
+			stored[name] = path
+		}
+		for name := range sent {
+			require.Contains(t, stored, name, "no stored file for %s under /%s/: %v", name, smokeNamespace, after)
+		}
+		for name, path := range stored {
+			got := output(t, "docker", "exec", s.name("dc"), "cat", path)
+			if name == "heap.hprof" {
+				got = unzipOne(t, got)
 			}
 			assert.Equal(t, sent[name], got, "stored bytes of %s", path)
 		}
