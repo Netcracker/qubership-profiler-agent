@@ -488,11 +488,15 @@ func (sc *ConnectionHandler) logf(ctx context.Context, level log.Level, format s
 	}
 }
 
-// logErr logs at error level with err appended to the message.
+// logErr logs at error level with err appended to the message. It calls the
+// logger itself rather than logf, so log.Stdout reports its caller as the
+// source.
 func (sc *ConnectionHandler) logErr(ctx context.Context, err error, format string, a ...any) {
 	if err != nil {
 		format += ": %+v"
 		a = append(a, err)
 	}
-	sc.logf(ctx, log.ERROR, format, a...)
+	if logger := sc.opts.Logger; logger.Enabled(ctx, log.ERROR) {
+		logger.Log(ctx, log.ERROR, fmt.Sprintf(format, a...))
+	}
 }
