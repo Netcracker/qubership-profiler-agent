@@ -3,9 +3,12 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/insight"
 )
@@ -16,6 +19,38 @@ import (
 const timeLayout = "2006-01-02T15:04:05.000Z"
 
 func stamp(t time.Time) string { return t.UTC().Format(timeLayout) }
+
+// safe escapes the characters of s that are not printable, such as \t or
+// \x1b, so a recorded value can neither split a column nor drive the
+// terminal. IDs, URLs, SQL, and method names come from the profiled service's
+// traffic; --json keeps them as recorded.
+func safe(s string) string {
+	clean := true
+	for _, r := range s {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case unicode.IsPrint(r):
+			b.WriteRune(r)
+		default:
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+		}
+		i += size
+	}
+	return b.String()
+}
 
 // errWriter keeps the first write error and fails every later write with it,
 // so a text writer can print without checking each call and still report a
@@ -44,7 +79,7 @@ func writeWindow(out *errWriter, w insight.ResolvedWindow) {
 
 func writePartial(out *errWriter, reasons []string) {
 	for _, r := range reasons {
-		out.printf("Partial: %s\n", r)
+		out.printf("Partial: %s\n", safe(r))
 	}
 }
 
@@ -64,7 +99,7 @@ func writeServices(w io.Writer, res insight.ServicesResult) error {
 			for _, pod := range svc.Pods {
 				for _, r := range pod.Restarts {
 					rows.printf("%s\t%s\t%s\t%s\t%s\t%s\n",
-						ns.Name, svc.Name, pod.Name, stamp(r.StartedAt), stamp(r.FirstCall), stamp(r.LastCall))
+						safe(ns.Name), safe(svc.Name), safe(pod.Name), stamp(r.StartedAt), stamp(r.FirstCall), stamp(r.LastCall))
 				}
 			}
 		}
@@ -99,31 +134,32 @@ func writeCalls(w io.Writer, res insight.CallsResult) error {
 			}
 			rows.printf("%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n",
 				stamp(c.Start), c.DurationMs, c.CPUMs, c.WaitMs, c.QueueWaitMs, c.SuspendMs, errMark,
-				c.Namespace+"/"+c.Service+"/"+c.Pod, insight.ShortMethod(c.Method), ids(c), c.Ref)
+				safe(c.Namespace+"/"+c.Service+"/"+c.Pod), safe(insight.ShortMethod(c.Method)), ids(c), safe(c.Ref))
 		}
 		_ = tw.Flush()
 	}
 	if res.NextCursor != "" {
-		out.printf("More calls: --cursor %s\n", res.NextCursor)
+		out.printf("More calls: --cursor %s\n", safe(res.NextCursor))
 	}
 	return out.err
 }
 
 // ids joins the identifiers an investigation searches by, and marks a call
-// whose tree the collector dropped.
+// whose tree the collector dropped. Each value is escaped, so the result is
+// one cell of the IDS column.
 func ids(c insight.Call) string {
 	var parts []string
 	if c.RequestID != "" {
-		parts = append(parts, "request_id="+c.RequestID)
+		parts = append(parts, "request_id="+safe(c.RequestID))
 	}
 	if c.TraceID != "" {
-		parts = append(parts, "trace_id="+c.TraceID)
+		parts = append(parts, "trace_id="+safe(c.TraceID))
 	}
 	if c.HTTP != "" {
-		parts = append(parts, c.HTTP)
+		parts = append(parts, safe(c.HTTP))
 	}
 	if c.Truncated != "" {
-		parts = append(parts, "no tree ("+c.Truncated+")")
+		parts = append(parts, "no tree ("+safe(c.Truncated)+")")
 	}
 	if len(parts) == 0 {
 		return "-"
@@ -134,8 +170,9 @@ func ids(c insight.Call) string {
 func writeExplain(w io.Writer, res insight.ExplainResult) error {
 	out := &errWriter{w: w}
 	if c := res.Call; c != nil {
-		out.printf("Call: %s\n", c.Ref)
-		out.printf("  %s %s/%s/%s %s\n", stamp(c.Start), c.Namespace, c.Service, c.Pod, insight.ShortMethod(c.Method))
+		out.printf("Call: %s\n", safe(c.Ref))
+		out.printf("  %s %s %s\n", stamp(c.Start), safe(c.Namespace+"/"+c.Service+"/"+c.Pod),
+			safe(insight.ShortMethod(c.Method)))
 		if id := ids(*c); id != "-" {
 			out.printf("  %s\n", id)
 		}
@@ -146,7 +183,7 @@ func writeExplain(w io.Writer, res insight.ExplainResult) error {
 		out.printf("  duration %d ms, cpu %d ms, wait %d ms, queue %d ms, gc suspension %d ms%s\n",
 			c.DurationMs, c.CPUMs, c.WaitMs, c.QueueWaitMs, c.SuspendMs, errText)
 	}
-	out.printf("Focus: #%d %s\n", res.FocusNode, res.Focus)
+	out.printf("Focus: #%d %s\n", res.FocusNode, safe(res.Focus))
 
 	out.println("\nHot path (#node method  total ms, self ms, executions):")
 	writePath(out, res.HotPath, 0)
@@ -154,19 +191,23 @@ func writeExplain(w io.Writer, res insight.ExplainResult) error {
 	if len(res.TopSelf) > 0 {
 		out.printf("\nTop methods by self time%s:\n", ofTotal(len(res.TopSelf), res.TopSelfTotal))
 		for _, m := range res.TopSelf {
-			out.printf("%8d ms  x%-6d %s\n", m.SelfMs, m.Executions, m.Method)
+			out.printf("%8d ms  x%-6d %s\n", m.SelfMs, m.Executions, safe(m.Method))
 		}
 	}
 	if len(res.TopSQL) > 0 {
-		out.printf("\nTop SQL%s:\n", ofTotal(len(res.TopSQL), res.TopSQLTotal))
+		// A group can join statements against other tables or columns, so the
+		// heading says the text is one example of it.
+		out.printf("\nTop SQL groups%s, totals with one example statement each "+
+			"(a group can join statements against different tables or columns):\n",
+			ofTotal(len(res.TopSQL), res.TopSQLTotal))
 		for _, s := range res.TopSQL {
-			out.printf("%8d ms  x%-6d %s\n", s.DurationMs, s.Executions, s.Statement)
+			out.printf("%8d ms  x%-6d %s\n", s.DurationMs, s.Executions, safe(s.Statement))
 		}
 	}
 	if len(res.Notes) > 0 {
 		out.println("\nNotes:")
 		for _, n := range res.Notes {
-			out.printf("- %s\n", n)
+			out.printf("- %s\n", safe(n))
 		}
 	}
 	return out.err
@@ -185,7 +226,7 @@ func writePath(out *errWriter, n *insight.PathNode, depth int) {
 		return
 	}
 	indent := strings.Repeat("  ", depth)
-	line := fmt.Sprintf("%s#%d %s  %d, %d, x%d", indent, n.Node, n.Method, n.TotalMs, n.SelfMs, n.Executions)
+	line := fmt.Sprintf("%s#%d %s  %d, %d, x%d", indent, n.Node, safe(n.Method), n.TotalMs, n.SelfMs, n.Executions)
 	if n.SuspendMs > 0 {
 		line += fmt.Sprintf(", gc %d", n.SuspendMs)
 	}

@@ -159,13 +159,22 @@ func invalid(err error) error {
 // TransportError is a request that got no HTTP answer from the query
 // service: a refused connection, a timeout, or a broken body.
 type TransportError struct {
+	// BaseURL is the query service URL without userinfo.
 	BaseURL string
-	Err     error
+	// RequestTimeout is set when the client's per-request timeout (see
+	// WithRequestTimeout) ended the request, not the caller's context.
+	RequestTimeout time.Duration
+	Err            error
 }
 
 func (e *TransportError) Error() string {
+	if e.RequestTimeout > 0 {
+		return fmt.Sprintf("the query service at %s did not answer within the request timeout of %s",
+			e.BaseURL, e.RequestTimeout)
+	}
 	cause := e.Err
-	// url.Error repeats the full request URL, query string included.
+	// url.Error repeats the full request URL, query string and userinfo
+	// included.
 	var u *url.Error
 	if errors.As(cause, &u) {
 		cause = u.Err
@@ -178,6 +187,7 @@ func (e *TransportError) Unwrap() error { return e.Err }
 // that predates the filter model: it would ignore them and list calls that
 // do not match.
 type FilterModelUnsupportedError struct {
+	// BaseURL is the query service URL without userinfo.
 	BaseURL string
 }
 

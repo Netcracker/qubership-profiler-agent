@@ -92,6 +92,39 @@ func TestCallsText(t *testing.T) {
 	assert.Contains(t, b.String(), "No calls match.")
 }
 
+// TestCallsTextEscapesControlCharacters pins F18 of the second PR 1092
+// review: a tab in a recorded ID stays inside one IDS cell, and an escape
+// sequence reaches the terminal as text.
+func TestCallsTextEscapesControlCharacters(t *testing.T) {
+	call := sampleCalls()[1]
+	call.RequestID, call.TraceID, call.HTTP = "a\tb", "\x1b[31mred", "GET /x\ny"
+	var b bytes.Buffer
+	require.NoError(t, writeCalls(&b, insight.CallsResult{Calls: []insight.Call{call}}))
+	text := b.String()
+	assert.NotContains(t, text, "\t")
+	assert.NotContains(t, text, "\x1b")
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	require.Len(t, lines, 2, text)
+	assert.Contains(t, lines[1], `request_id=a\tb trace_id=\x1b[31mred GET /x\ny no tree (buffer_full)`)
+	assert.Equal(t, strings.Index(lines[0], "REF"), strings.Index(lines[1], call.Ref), "the REF column stays aligned")
+
+	assert.Equal(t, `bad \xff byte, kept ünïcode`, safe("bad \xff byte, kept ünïcode"))
+}
+
+func TestCallsJSONKeepsTheRecordedValues(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"calls": [{"pk": {"pod_namespace": "prod", "pod_service": "billing",
+			"pod_name": "p"}, "ts_ms": 1, "params": {"x-request-id": ["a\tb"]}}], "next_cursor": null}`))
+	}))
+	t.Cleanup(srv.Close)
+	out, err := run(t, "calls", "--url", srv.URL, "--json")
+	require.NoError(t, err)
+	var res insight.CallsResult
+	require.NoError(t, json.Unmarshal([]byte(out), &res))
+	require.Len(t, res.Calls, 1)
+	assert.Equal(t, "a\tb", res.Calls[0].RequestID)
+}
+
 func TestExplainText(t *testing.T) {
 	call := sampleCalls()[0]
 	var b bytes.Buffer
@@ -300,7 +333,7 @@ func TestCommandErrors(t *testing.T) {
 		_, err := run(t, args...)
 		assert.Error(t, err, "%v", args)
 		var stderr bytes.Buffer
-		assert.Equal(t, exitUsage, Run(context.Background(), args, io.Discard, &stderr), "%v: %s", args, stderr.String())
+		assert.Equal(t, 2, Run(context.Background(), args, io.Discard, &stderr), "%v: %s", args, stderr.String())
 	}
 }
 
@@ -325,25 +358,33 @@ func runCode(args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
+// TestExitCodesTellTheFailuresApart checks the numbers the root help and the
+// skill document, not the constants, so renumbering a constant fails here.
 func TestExitCodesTellTheFailuresApart(t *testing.T) {
 	url, _ := serve(t)
 	code, _, _ := runCode("services", "--url", url)
-	assert.Equal(t, exitOK, code)
+	assert.Equal(t, 0, code)
 
 	code, _, stderr := runCode("calls", "--url", url, "--since", "soon")
-	assert.Equal(t, exitUsage, code, stderr)
+	assert.Equal(t, 2, code, stderr)
+
+	old := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(old.Close)
+	code, _, stderr = runCode("calls", "--url", old.URL, "--filter", "error=true")
+	assert.Equal(t, 1, code, stderr)
+	assert.Contains(t, stderr, "predates the filter model")
 
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
 	code, _, stderr = runCode("services", "--url", dead.URL)
-	assert.Equal(t, exitTransport, code)
+	assert.Equal(t, 3, code)
 	assert.Contains(t, stderr, "profiler: the query service at "+dead.URL+" is unreachable: ")
 	assert.Contains(t, stderr, "; check --url or PROFILER_URL, and that the port-forward to the query service is running")
 
 	tooWide := problemServer(t, http.StatusBadRequest, nil, `{"title": "query too wide", "status": 400,
 		"code": "query_too_wide", "detail": "too wide", "suggested_filters": ["service"], "estimated_bytes": 1048576}`)
 	code, _, _ = runCode("calls", "--url", tooWide)
-	assert.Equal(t, exitProblem, code)
+	assert.Equal(t, 4, code)
 }
 
 // problemServer answers every request with one problem response.
@@ -365,14 +406,14 @@ func TestJSONFailureIsAnObjectOnStderr(t *testing.T) {
 	tooWide := problemServer(t, http.StatusBadRequest, nil, `{"title": "query too wide", "status": 400,
 		"code": "query_too_wide", "detail": "too wide", "suggested_filters": ["service"], "estimated_bytes": 1048576}`)
 	code, stdout, stderr := runCode("calls", "--url", tooWide, "--json")
-	assert.Equal(t, exitProblem, code)
+	assert.Equal(t, 4, code)
 	assert.Empty(t, stdout)
 	var f map[string]any
 	require.NoError(t, json.Unmarshal([]byte(stderr), &f), stderr)
 	assert.Equal(t, "query_too_wide", f["code"])
 	assert.Equal(t, []any{"service"}, f["suggested_filters"])
 	assert.Equal(t, float64(1048576), f["estimated_bytes"])
-	assert.Equal(t, float64(exitProblem), f["exit_code"])
+	assert.Equal(t, float64(4), f["exit_code"])
 	assert.Contains(t, f["message"], "the query is too wide to scan")
 
 	busy := problemServer(t, http.StatusServiceUnavailable, http.Header{"Retry-After": {"60"}},
@@ -382,10 +423,92 @@ func TestJSONFailureIsAnObjectOnStderr(t *testing.T) {
 	assert.Equal(t, float64(60), f["retry_after_seconds"])
 
 	code, stdout, stderr = runCode("calls", "--json", "--limit", "0", "--url", tooWide)
-	assert.Equal(t, exitUsage, code)
+	assert.Equal(t, 2, code)
 	assert.Empty(t, stdout)
 	require.NoError(t, json.Unmarshal([]byte(stderr), &f), stderr)
 	assert.Equal(t, "usage_error", f["code"])
+	assert.Equal(t, float64(2), f["exit_code"])
+
+	old := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(old.Close)
+	code, _, stderr = runCode("calls", "--url", old.URL, "--filter", "error=true", "--json")
+	assert.Equal(t, 1, code)
+	f = map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(stderr), &f), stderr)
+	assert.Equal(t, "filter_model_unsupported", f["code"])
+	assert.Equal(t, float64(1), f["exit_code"])
+}
+
+// TestJSONFailureCoversErrorsBeforeTheFlagsParse pins F19 of the second PR
+// 1092 review: cobra fails on an unknown command or flag before it reads
+// --json, and the failure is JSON all the same.
+func TestJSONFailureCoversErrorsBeforeTheFlagsParse(t *testing.T) {
+	for _, args := range [][]string{
+		{"nope", "--json"},
+		{"calls", "--no-such-flag", "--json"},
+		{"calls", "--no-such-flag", "--json=true"},
+	} {
+		code, stdout, stderr := runCode(args...)
+		assert.Equal(t, 2, code, "%v", args)
+		assert.Empty(t, stdout, "%v", args)
+		var f map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stderr), &f), "%v: %s", args, stderr)
+		assert.Equal(t, "usage_error", f["code"], "%v", args)
+		assert.Equal(t, float64(2), f["exit_code"], "%v", args)
+	}
+	for _, args := range [][]string{
+		{"nope", "--json=false"},
+		{"nope", "--json", "--json=false"},
+		{"nope", "--", "--json"},
+	} {
+		code, _, stderr := runCode(args...)
+		assert.Equal(t, 2, code, "%v", args)
+		assert.True(t, strings.HasPrefix(stderr, "profiler: "), "%v: %s", args, stderr)
+	}
+}
+
+// TestFailuresHideTheURLPassword pins F11 of the second PR 1092 review: the
+// userinfo of --url reaches neither the text nor the JSON failure.
+func TestFailuresHideTheURLPassword(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+	withUser := strings.Replace(dead.URL, "http://", "http://alice:s3cret@", 1)
+	for _, extra := range [][]string{nil, {"--json"}} {
+		code, _, stderr := runCode(append([]string{"services", "--url", withUser}, extra...)...)
+		assert.Equal(t, 3, code)
+		assert.Contains(t, stderr, dead.URL)
+		assert.NotContains(t, stderr, "s3cret", "%v", extra)
+		assert.NotContains(t, stderr, "alice", "%v", extra)
+	}
+
+	old := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(old.Close)
+	withUser = strings.Replace(old.URL, "http://", "http://alice:s3cret@", 1)
+	for _, extra := range [][]string{nil, {"--json"}} {
+		code, _, stderr := runCode(append([]string{"calls", "--url", withUser, "--filter", "error=true"}, extra...)...)
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stderr, "predates the filter model")
+		assert.NotContains(t, stderr, "s3cret", "%v", extra)
+		assert.NotContains(t, stderr, "alice", "%v", extra)
+	}
+}
+
+// TestTimeoutMessageNamesTheDeadlineThatFired pins F14 of the second PR 1092
+// review: a request timeout is not reported as the command's --timeout.
+func TestTimeoutMessageNamesTheDeadlineThatFired(t *testing.T) {
+	flags := &rootFlags{timeout: 5 * time.Minute, started: true}
+	f := describe(&insight.TransportError{
+		BaseURL: "http://q:8080", RequestTimeout: time.Minute, Err: context.DeadlineExceeded,
+	}, flags)
+	assert.Equal(t, "timeout", f.Code)
+	assert.Equal(t, 3, f.ExitCode)
+	assert.Equal(t, "the query service at http://q:8080 did not answer within the request timeout of 1m0s; "+
+		"narrow the query, or retry", f.Message)
+	assert.NotContains(t, f.Message, "--timeout")
+
+	f = describe(&insight.TransportError{BaseURL: "http://q:8080", Err: context.DeadlineExceeded}, flags)
+	assert.Equal(t, "the command did not finish within the timeout of 5m0s; narrow the query, "+
+		"or raise --timeout or PROFILER_TIMEOUT", f.Message)
 }
 
 func TestTimeoutBoundsTheCommand(t *testing.T) {
@@ -393,18 +516,18 @@ func TestTimeoutBoundsTheCommand(t *testing.T) {
 	t.Cleanup(hang.Close)
 	start := time.Now()
 	code, _, stderr := runCode("services", "--url", hang.URL, "--timeout", "200ms")
-	assert.Equal(t, exitTransport, code)
+	assert.Equal(t, 3, code)
 	assert.Contains(t, stderr, "did not finish within the timeout of 200ms")
 	assert.Less(t, time.Since(start), 5*time.Second)
 
 	t.Setenv(timeoutEnv, "150ms")
 	code, _, stderr = runCode("services", "--url", hang.URL)
-	assert.Equal(t, exitTransport, code)
+	assert.Equal(t, 3, code)
 	assert.Contains(t, stderr, "within the timeout of 150ms")
 
 	t.Setenv(timeoutEnv, "soon")
 	code, _, _ = runCode("services", "--url", hang.URL)
-	assert.Equal(t, exitUsage, code)
+	assert.Equal(t, 2, code)
 }
 
 func TestServicesFilterHelpNamesTheIdentityFields(t *testing.T) {

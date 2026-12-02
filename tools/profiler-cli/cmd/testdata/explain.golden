@@ -15,7 +15,7 @@ Top methods by self time:
     1950 ms  x90     a.Jdbc.execute
      410 ms  x2      com.example.Http.call()
 
-Top SQL:
+Top SQL groups, totals with one example statement each (a group can join statements against different tables or columns):
     1800 ms  x88     select * from orders where id = ?
      150 ms  x2      (other statements)
 

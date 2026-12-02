@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/insight"
@@ -106,7 +108,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 	f := describe(err, flags)
-	if flags.json {
+	// Cobra fails on an unknown command or flag before it parses --json.
+	if flags.json || jsonRequested(args) {
 		enc := json.NewEncoder(stderr)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(f)
@@ -114,6 +117,23 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = io.WriteString(stderr, "profiler: "+f.Message+"\n")
 	}
 	return f.ExitCode
+}
+
+// jsonRequested scans args for --json the way the flag parser would read
+// it, the last occurrence winning, up to a "--" that ends the flags.
+func jsonRequested(args []string) bool {
+	on := false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--json" {
+			on = true
+		} else if value, ok := strings.CutPrefix(arg, "--json="); ok {
+			on, _ = strconv.ParseBool(value)
+		}
+	}
+	return on
 }
 
 // run marks the command as started, so a later failure is not taken for a
@@ -133,7 +153,8 @@ func (f *rootFlags) client() (*insight.Client, error) {
 	if u == "" {
 		return nil, usageError{errors.New("set --url or " + urlEnv + " to the query service, such as http://localhost:8080")}
 	}
-	return insight.New(u)
+	// --timeout bounds the command, so no per-request cap may end it first.
+	return insight.New(u, insight.WithRequestTimeout(0))
 }
 
 // print writes the result as JSON with --json, or as the command's text.

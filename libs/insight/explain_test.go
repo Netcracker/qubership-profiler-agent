@@ -525,7 +525,7 @@ func TestExplainRejectsBadInputBeforeAnyRequest(t *testing.T) {
 		_, err := c.Explain(context.Background(), in)
 		assert.ErrorAs(t, err, new(*InputError), "%+v", in)
 	}
-	assert.Empty(t, r.reqs)
+	assertNoRequest(t, r, "bad explain input")
 }
 
 func TestExplainReportsATruncatedCall(t *testing.T) {
@@ -662,6 +662,23 @@ func TestReduceDoesNotCountZeroMsChildrenAsThresholdCuts(t *testing.T) {
 	assert.Equal(t, "a.Repo.load", res.HotPath.Method)
 	assert.Equal(t, 1, res.HotPath.Hidden)
 	assert.Empty(t, res.Notes)
+}
+
+// TestReduceComparesAgainstTheFractionalCutoff pins F20 of the second PR 1092
+// review: 5% of 21 ms is 1.05 ms, so a 1 ms child is under it, while 5% of
+// 20 ms is exactly 1 ms and keeps the child.
+func TestReduceComparesAgainstTheFractionalCutoff(t *testing.T) {
+	b := &treeBuilder{}
+	root := b.node("a.Main.run", 21, b.node("a.Repo.load", 15), b.node("a.Http.call", 5), b.node("a.Log.write", 1))
+	res := mustReduce(t, b.roundTrip(t, root), opts(DefaultThreshold, DefaultMaxNodes))
+	assert.Equal(t, []string{"0 a.Main.run", "1 a.Repo.load", "2 a.Http.call"}, shownNodes(res.HotPath))
+	assert.Equal(t, 1, res.HotPath.Hidden)
+
+	b = &treeBuilder{}
+	root = b.node("a.Main.run", 20, b.node("a.Repo.load", 14), b.node("a.Http.call", 5), b.node("a.Log.write", 1))
+	res = mustReduce(t, b.roundTrip(t, root), opts(DefaultThreshold, DefaultMaxNodes))
+	assert.Equal(t, []string{"0 a.Main.run", "1 a.Repo.load", "2 a.Http.call", "3 a.Log.write"}, shownNodes(res.HotPath))
+	assert.Zero(t, res.HotPath.Hidden)
 }
 
 func TestReduceThresholdNoteKeepsASmallShare(t *testing.T) {

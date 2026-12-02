@@ -59,6 +59,8 @@ func describe(err error, flags *rootFlags) failure {
 	case errors.As(err, &usage), errors.As(err, &input), errors.As(err, &mismatch), errors.As(err, &noNode),
 		!flags.started:
 		return failure{Code: "usage_error", Message: err.Error(), ExitCode: exitUsage}
+	case errors.As(err, &transport) && transport.RequestTimeout > 0:
+		return failure{Code: "timeout", ExitCode: exitTransport, Message: err.Error() + "; narrow the query, or retry"}
 	case errors.Is(err, context.DeadlineExceeded):
 		return failure{Code: "timeout", ExitCode: exitTransport, Message: fmt.Sprintf(
 			"the command did not finish within the timeout of %s; narrow the query, or raise --timeout or %s",

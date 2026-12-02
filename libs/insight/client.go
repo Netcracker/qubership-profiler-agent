@@ -26,6 +26,10 @@ import (
 // BasePath is the prefix of every read API route the client calls.
 const BasePath = "/api/v1"
 
+// DefaultRequestTimeout bounds one HTTP request unless WithRequestTimeout
+// says otherwise.
+const DefaultRequestTimeout = 60 * time.Second
+
 // maxRetryWait caps how long the client honors a Retry-After before its one
 // retry of a read_budget_exhausted answer (section 6.6 of the agent-access
 // plan); a longer hint fails at once so an agent is not left waiting.
@@ -33,14 +37,20 @@ const maxRetryWait = 10 * time.Second
 
 // Client calls the query service. It is safe for concurrent use.
 type Client struct {
-	baseURL    string
-	http       *http.Client
-	credential CredentialSource
-	authorize  Authorizer
+	baseURL string
+	// shownURL is baseURL without userinfo, for messages: a password in
+	// PROFILER_URL must not reach a log or an agent's transcript.
+	shownURL       string
+	http           *http.Client
+	requestTimeout time.Duration
+	credential     CredentialSource
+	authorize      Authorizer
 
-	// capsMu guards caps, the filter capabilities read once from /config.
+	// capsMu guards caps, the filter capabilities of a query service that
+	// supports the filter model. The lock covers the cache only, never the
+	// /config request.
 	capsMu sync.Mutex
-	caps   *serverCaps
+	caps   *model.FilterCapabilities
 }
 
 // Option configures a Client.
@@ -49,6 +59,13 @@ type Option func(*Client)
 // WithHTTPClient replaces the default http.Client.
 func WithHTTPClient(c *http.Client) Option {
 	return func(cl *Client) { cl.http = c }
+}
+
+// WithRequestTimeout bounds each HTTP request, retries apart; zero leaves
+// requests bounded by the caller's context alone. The default is
+// DefaultRequestTimeout.
+func WithRequestTimeout(d time.Duration) Option {
+	return func(cl *Client) { cl.requestTimeout = d }
 }
 
 // WithCredentialSource attaches a credential to every request. The default
@@ -71,11 +88,14 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 		return nil, &InputError{Err: errors.Errorf("profiler URL %q is not an http or https URL", baseURL)}
 	}
 	base := strings.TrimSuffix(strings.TrimSuffix(u.String(), "/"), BasePath)
+	u.User = nil
 	c := &Client{
-		baseURL:    base,
-		http:       &http.Client{Timeout: 60 * time.Second},
-		credential: ContextCredential{},
-		authorize:  AllowAll,
+		baseURL:        base,
+		shownURL:       strings.TrimSuffix(strings.TrimSuffix(u.String(), "/"), BasePath),
+		http:           &http.Client{},
+		requestTimeout: DefaultRequestTimeout,
+		credential:     ContextCredential{},
+		authorize:      AllowAll,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -83,23 +103,22 @@ func New(baseURL string, opts ...Option) (*Client, error) {
 	return c, nil
 }
 
-// BaseURL returns the query service URL the client calls, without BasePath.
-func (c *Client) BaseURL() string { return c.baseURL }
+// BaseURL returns the query service URL the client calls, without BasePath
+// and without userinfo.
+func (c *Client) BaseURL() string { return c.shownURL }
 
-// serverCaps is what /config says about the filter model; nil filter
-// capabilities mean the query service predates it.
-type serverCaps struct {
-	filter *model.FilterCapabilities
-}
-
-// filterCapabilities reads /config once per client. A query service that
-// predates the filter model has no filter_capabilities member, or no /config
-// at all, and drops the `filter` parameter without an error.
+// filterCapabilities reads /config until a query service answers with filter
+// capabilities, then keeps that answer. A query service that predates the
+// filter model has no filter_capabilities member, or no /config at all, and
+// drops the `filter` parameter without an error; that answer is not kept,
+// so a reused client sees the service once it is upgraded. Concurrent
+// callers may each read /config: each waits under its own context only.
 func (c *Client) filterCapabilities(ctx context.Context) (*model.FilterCapabilities, error) {
 	c.capsMu.Lock()
-	defer c.capsMu.Unlock()
-	if c.caps != nil {
-		return c.caps.filter, nil
+	caps := c.caps
+	c.capsMu.Unlock()
+	if caps != nil {
+		return caps, nil
 	}
 	var resp struct {
 		FilterCapabilities *model.FilterCapabilities `json:"filter_capabilities"`
@@ -109,11 +128,13 @@ func (c *Client) filterCapabilities(ctx context.Context) (*model.FilterCapabilit
 	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
 		err, resp.FilterCapabilities = nil, nil
 	}
-	if err != nil {
+	if err != nil || resp.FilterCapabilities == nil {
 		return nil, err
 	}
-	c.caps = &serverCaps{filter: resp.FilterCapabilities}
-	return c.caps.filter, nil
+	c.capsMu.Lock()
+	c.caps = resp.FilterCapabilities
+	c.capsMu.Unlock()
+	return resp.FilterCapabilities, nil
 }
 
 // requireFilterModel fails when the query service would ignore `filter`:
@@ -124,7 +145,7 @@ func (c *Client) requireFilterModel(ctx context.Context) (*model.FilterCapabilit
 		return nil, err
 	}
 	if caps == nil {
-		return nil, &FilterModelUnsupportedError{BaseURL: c.baseURL}
+		return nil, &FilterModelUnsupportedError{BaseURL: c.shownURL}
 	}
 	return caps, nil
 }
@@ -169,11 +190,26 @@ func (c *Client) getBytes(ctx context.Context, path string, query url.Values) ([
 }
 
 func (c *Client) getOnce(ctx context.Context, path string, query url.Values) ([]byte, error) {
+	reqCtx := ctx
+	if c.requestTimeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, c.requestTimeout)
+		defer cancel()
+	}
+	// transportError tells the request timeout from the caller's deadline,
+	// so the message names the one that fired.
+	transportError := func(err error) error {
+		te := &TransportError{BaseURL: c.shownURL, Err: err}
+		if ctx.Err() == nil && reqCtx.Err() != nil {
+			te.RequestTimeout = c.requestTimeout
+		}
+		return te
+	}
 	target := c.baseURL + BasePath + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "build request")
 	}
@@ -187,12 +223,12 @@ func (c *Client) getOnce(ctx context.Context, path string, query url.Values) ([]
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, &TransportError{BaseURL: c.baseURL, Err: err}
+		return nil, transportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, &TransportError{BaseURL: c.baseURL, Err: err}
+		return nil, transportError(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, decodeProblem(resp, body)

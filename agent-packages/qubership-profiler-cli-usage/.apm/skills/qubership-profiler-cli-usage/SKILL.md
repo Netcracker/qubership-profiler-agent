@@ -107,8 +107,11 @@ so the CLI checks first and fails with `predates the filter model` rather than l
 - **Collapsed and hidden nodes.** `[3 pass-through frames above]` means frames that only passed the time down
   (filters, proxies, interceptors) were skipped. `(4 more, 37 ms)` counts the children cut by `--threshold` or
   `--max-nodes`, and those that took 0 ms.
-- **Top SQL** sums each statement under the focus node, which is the whole call without `--node` or `--focus`.
-  Statements that differ only in literals are one entry.
+- **Top SQL** groups the statements under the focus node, which is the whole call without `--node` or `--focus`.
+  The grouping keeps only the first letter of each word, so one group can join statements that differ in literals
+  and also statements against different tables or columns. The time and count are the group's totals, and the text
+  is one statement of the group, shown as an example. Before you blame one table, check the code that the hot path
+  shows near it.
 - **The `calls` table.** `IDS` shows the request ID, trace ID, and HTTP method and URL when the call has them; other
   parameters are not in the CLI output, even with `--json`. `REF` ends with the call's retention class
   (`short_clean`, `long_clean`, `any_error`, and so on), which decides how long the call is kept.

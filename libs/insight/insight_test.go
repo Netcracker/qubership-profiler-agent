@@ -8,8 +8,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -94,6 +96,15 @@ func newReplay(t *testing.T, opts []Option, replies ...reply) (*Client, *replay)
 	return c, r
 }
 
+// assertNoRequest checks that neither a route nor /config was asked.
+func assertNoRequest(t *testing.T, r *replay, msg string) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	assert.Empty(t, r.reqs, "%s: a request reached the server", msg)
+	assert.Zero(t, r.configReqs, "%s: /config was read", msg)
+}
+
 func ok(fixture string) reply { return reply{status: http.StatusOK, fixture: fixture} }
 
 func TestNewRejectsAURLThatIsNotHTTP(t *testing.T) {
@@ -148,7 +159,7 @@ func TestServicesTakesTheOperatorsCallsTakes(t *testing.T) {
 		assert.ErrorContains(t, err, "is not implemented", cond)
 		assert.ErrorAs(t, err, new(*InputError), cond)
 	}
-	assert.Empty(t, r.reqs)
+	assertNoRequest(t, r, "unimplemented operator")
 }
 
 func TestCallsSendsTheFiltersUnchangedAndMapsRows(t *testing.T) {
@@ -183,12 +194,14 @@ func TestCallsSendsTheFiltersUnchangedAndMapsRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "cursor-page-2", cur.Server, "the server's cursor rides inside the client's")
 	assert.Equal(t, q["filter"], cur.Conditions, "the cursor records the conditions page 1 sent")
+	assert.Equal(t, q.Get("from"), strconv.FormatInt(cur.FromMs, 10), "the cursor records page 1's window")
+	assert.Equal(t, q.Get("to"), strconv.FormatInt(cur.ToMs, 10))
 	assert.Equal(t, []string{"collector 10.0.0.7 calls: timeout"}, res.Partial)
 }
 
 func TestCallsCursorPageReSendsTheConditionsButNotTheWindow(t *testing.T) {
 	c, r := newReplay(t, nil, ok("calls.json"))
-	cursor := encodeCallsCursor("cursor-page-2", []string{"namespace=prod", "service=billing"})
+	cursor := encodeCallsCursor("cursor-page-2", []string{"namespace=prod", "service=billing"}, &testSpan)
 	res, err := c.Calls(context.Background(), CallsInput{Cursor: cursor, Filters: Filters{Service: "prod/billing"}})
 	require.NoError(t, err)
 	assert.Equal(t, url.Values{
@@ -200,7 +213,7 @@ func TestCallsCursorPageReSendsTheConditionsButNotTheWindow(t *testing.T) {
 
 func TestCallsCursorPageWithoutFiltersUsesTheCursorFilters(t *testing.T) {
 	c, r := newReplay(t, nil, ok("calls.json"), ok("calls.json"))
-	cursor := encodeCallsCursor("cursor-page-2", []string{"service=billing", "namespace=prod"})
+	cursor := encodeCallsCursor("cursor-page-2", []string{"service=billing", "namespace=prod"}, &testSpan)
 	res, err := c.Calls(context.Background(), CallsInput{Cursor: cursor})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"service=billing", "namespace=prod"}, r.reqs[0].URL.Query()["filter"])
@@ -216,18 +229,49 @@ func TestCallsCursorPageWithoutFiltersUsesTheCursorFilters(t *testing.T) {
 		"the cursor's own conditions are the ones authorized and sent")
 }
 
+// testSpan is a page-1 window far from the default last hour, so a restart
+// that fell back to the default would show.
+var testSpan = ResolvedWindow{From: time.UnixMilli(1760400000000).UTC(), To: time.UnixMilli(1760403600000).UTC()}
+
 func TestCallsRestartsFromPageOneOnARejectedCursor(t *testing.T) {
 	c, r := newReplay(t, nil,
 		reply{status: http.StatusBadRequest, fixture: "problem_cursor_rejected.json"},
 		ok("calls.json"))
-	stale := encodeCallsCursor("stale", []string{"namespace=prod", "service=billing"})
+	stale := encodeCallsCursor("stale", []string{"namespace=prod", "service=billing"}, &testSpan)
 	res, err := c.Calls(context.Background(), CallsInput{Cursor: stale, Filters: Filters{Service: "prod/billing"}})
 	require.NoError(t, err)
 	assert.True(t, res.Restarted)
 	require.NotNil(t, res.Window)
+	assert.Equal(t, testSpan, *res.Window, "the restart reads page 1's window, not the default")
 	require.Len(t, r.reqs, 2)
-	assert.Empty(t, r.reqs[1].URL.Query().Get("cursor"))
-	assert.Equal(t, []string{"namespace=prod", "service=billing"}, r.reqs[1].URL.Query()["filter"])
+	restart := r.reqs[1].URL.Query()
+	assert.Empty(t, restart.Get("cursor"))
+	assert.Equal(t, []string{"namespace=prod", "service=billing"}, restart["filter"])
+	assert.Equal(t, "1760400000000", restart.Get("from"))
+	assert.Equal(t, "1760403600000", restart.Get("to"))
+	next, err := decodeCallsCursor(res.NextCursor)
+	require.NoError(t, err)
+	got, ok := next.window()
+	require.True(t, ok)
+	assert.Equal(t, testSpan, got, "the next cursor keeps page 1's window")
+}
+
+// TestCallsSurfacesTheRejectionOfACursorWithoutAWindow covers a version 1
+// cursor: it does not record page 1's window, so a restart would read
+// another window. The rejection reaches the caller instead.
+func TestCallsSurfacesTheRejectionOfACursorWithoutAWindow(t *testing.T) {
+	c, r := newReplay(t, nil, reply{status: http.StatusBadRequest, fixture: "problem_cursor_rejected.json"})
+	old := encodeCallsCursor("stale", []string{"namespace=prod", "service=billing"}, nil)
+	_, err := c.Calls(context.Background(), CallsInput{Cursor: old})
+	assert.True(t, IsCode(err, CodeCursorRejected), "%v", err)
+	assert.Len(t, r.reqs, 1, "no restart")
+
+	c, _ = newReplay(t, nil, ok("calls.json"))
+	res, err := c.Calls(context.Background(), CallsInput{Cursor: old})
+	require.NoError(t, err, "a version 1 cursor the server accepts still pages")
+	next, err := decodeCallsCursor(res.NextCursor)
+	require.NoError(t, err)
+	assert.Equal(t, cursorVersionNoSpan, next.V, "and its next cursor stays without a window")
 }
 
 // TestCallsRejectsACursorThatDoesNotDecode pins that a cursor cut short or
@@ -237,26 +281,27 @@ func TestCallsRejectsACursorThatDoesNotDecode(t *testing.T) {
 	for _, junk := range []string{
 		"cursor-page-2", // a server cursor: Calls did not hand it out
 		"***",
-		encodeCallsCursor("", nil),
-		encodeCallsCursor("x", []string{"service"}),
+		encodeCallsCursor("", nil, &testSpan),
+		encodeCallsCursor("x", []string{"service"}, &testSpan),
+		encodeCallsCursor("x", nil, &ResolvedWindow{From: testSpan.To, To: testSpan.From}),
 	} {
 		c, r := newReplay(t, nil)
 		_, err := c.Calls(context.Background(), CallsInput{Cursor: junk, Filters: Filters{Service: "prod/billing"}})
 		assert.ErrorContains(t, err, "the cursor is malformed", junk)
 		assert.ErrorAs(t, err, new(*InputError), junk)
-		assert.Empty(t, r.reqs, junk)
+		assertNoRequest(t, r, junk)
 	}
 }
 
 func TestCallsRejectsAWindowBesideACursor(t *testing.T) {
 	c, r := newReplay(t, nil)
-	cursor := encodeCallsCursor("cursor-page-2", nil)
+	cursor := encodeCallsCursor("cursor-page-2", nil, &testSpan)
 	for _, w := range []Window{{Since: time.Hour}, {From: time.UnixMilli(1)}, {To: time.UnixMilli(2)}} {
 		_, err := c.Calls(context.Background(), CallsInput{Cursor: cursor, Window: w})
 		assert.ErrorContains(t, err, "a cursor page runs over the window of page 1", "%+v", w)
 		assert.ErrorAs(t, err, new(*InputError))
 	}
-	assert.Empty(t, r.reqs)
+	assertNoRequest(t, r, "window beside a cursor")
 }
 
 func TestCallsChecksFilterSyntaxBeforeAnyRequest(t *testing.T) {
@@ -267,7 +312,7 @@ func TestCallsChecksFilterSyntaxBeforeAnyRequest(t *testing.T) {
 	}
 	_, err := c.Calls(context.Background(), CallsInput{Limit: MaxCallsLimit + 1})
 	assert.ErrorContains(t, err, "limit")
-	assert.Empty(t, r.reqs, "nothing reached the server")
+	assertNoRequest(t, r, "bad input")
 }
 
 // TestCallsPassesAConditionTheClientDoesNotKnow pins decision 7 of the plan:
@@ -361,6 +406,65 @@ func TestTransportErrorNamesTheQueryService(t *testing.T) {
 	assert.NotContains(t, err.Error(), "/api/v1/pods", "the request URL is not repeated")
 }
 
+// TestErrorsHideTheURLUserinfo pins F11 of the second PR 1092 review: a
+// password in the URL reaches the server but no error message.
+func TestErrorsHideTheURLUserinfo(t *testing.T) {
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		auth = req.Header.Get("Authorization")
+		http.NotFound(w, req)
+	}))
+	withUser := strings.Replace(srv.URL, "http://", "http://alice:s3cret@", 1)
+	c, err := New(withUser)
+	require.NoError(t, err)
+	assert.Equal(t, srv.URL, c.BaseURL())
+
+	_, err = c.Calls(context.Background(), CallsInput{Filters: Filters{Conditions: []string{"error=true"}}})
+	require.ErrorAs(t, err, new(*FilterModelUnsupportedError))
+	assert.Contains(t, err.Error(), "the query service at "+srv.URL+" predates")
+	assert.NotContains(t, err.Error(), "s3cret")
+	assert.NotContains(t, err.Error(), "alice")
+	assert.True(t, strings.HasPrefix(auth, "Basic "), "the request still carries the userinfo")
+
+	srv.Close()
+	_, err = c.Services(context.Background(), ServicesInput{})
+	var te *TransportError
+	require.ErrorAs(t, err, &te)
+	assert.Equal(t, srv.URL, te.BaseURL)
+	assert.NotContains(t, err.Error(), "s3cret")
+	assert.NotContains(t, err.Error(), "alice")
+}
+
+// TestRequestTimeoutNamesTheDeadlineThatFired pins F14 of the second PR 1092
+// review: the client's own request timeout and the caller's deadline read
+// differently.
+func TestRequestTimeoutNamesTheDeadlineThatFired(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case <-req.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(srv.URL, WithRequestTimeout(50*time.Millisecond))
+	require.NoError(t, err)
+	_, err = c.Services(context.Background(), ServicesInput{})
+	var te *TransportError
+	require.ErrorAs(t, err, &te)
+	assert.Equal(t, 50*time.Millisecond, te.RequestTimeout)
+	assert.EqualError(t, err, "the query service at "+srv.URL+" did not answer within the request timeout of 50ms")
+
+	c, err = New(srv.URL, WithRequestTimeout(0))
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err = c.Services(ctx, ServicesInput{})
+	require.ErrorAs(t, err, &te)
+	assert.Zero(t, te.RequestTimeout, "the caller's deadline fired, not the client's")
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 // TestCallsFailsOnAQueryServiceThatPredatesTheFilterModel is the F1 case of
 // the PR 1092 review: a v4.0.x query service drops `filter` silently, so its
 // page would list unrelated calls as matches.
@@ -395,12 +499,67 @@ func TestCallsFailsOnAQueryServiceThatPredatesTheFilterModel(t *testing.T) {
 		_, err = c.Calls(context.Background(), in)
 		assert.ErrorAs(t, err, &unsupported, name)
 		assert.Zero(t, calls, "%s: no unfiltered listing is trusted", name)
-		assert.Equal(t, 1, configs, "%s: /config is read once per client", name)
+		assert.Equal(t, 2, configs, "%s: an unsupported answer is not kept", name)
 
 		res, err := c.Calls(context.Background(), CallsInput{})
 		require.NoError(t, err, "%s: a listing without conditions needs no filter model", name)
 		assert.Len(t, res.Calls, 1, name)
 		srv.Close()
+	}
+}
+
+// TestCallsRechecksAQueryServiceThatLackedTheFilterModel pins F13 of the
+// second PR 1092 review: a reused client accepts filters once the query
+// service is upgraded.
+func TestCallsRechecksAQueryServiceThatLackedTheFilterModel(t *testing.T) {
+	c, r := newReplay(t, nil, ok("calls.json"))
+	current := r.config
+	r.config = []byte(`{"dumps_collector_url":""}`)
+	in := CallsInput{Filters: Filters{Conditions: []string{"error=true"}}}
+	_, err := c.Calls(context.Background(), in)
+	require.ErrorAs(t, err, new(*FilterModelUnsupportedError))
+
+	r.mu.Lock()
+	r.config = current
+	r.mu.Unlock()
+	_, err = c.Calls(context.Background(), in)
+	require.NoError(t, err, "the upgraded service is seen")
+	assert.Equal(t, 2, r.configReqs)
+}
+
+// TestFilterCapabilitiesDoNotWaitOnAnotherCallersFetch pins F12 of the second
+// PR 1092 review: a call whose context ends returns at once, even while
+// another call's /config request hangs.
+func TestFilterCapabilitiesDoNotWaitOnAnotherCallersFetch(t *testing.T) {
+	release := make(chan struct{})
+	hung := make(chan struct{})
+	var started atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if started.CompareAndSwap(false, true) {
+			close(hung)
+			<-release
+		}
+		http.NotFound(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	go func() { _, _ = c.filterCapabilities(context.Background()) }()
+	<-hung
+	done := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		_, err := c.filterCapabilities(ctx)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		assert.NoError(t, err, "the second call reads /config on its own")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second call waits on the first one's /config request")
 	}
 }
 

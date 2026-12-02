@@ -36,7 +36,7 @@ type CallsInput struct {
 // CallsResult is one page of calls.
 type CallsResult struct {
 	// Window is the window the page ran over. It is nil on a cursor page,
-	// which runs over the window of page 1.
+	// which runs over the window of page 1, unless the page restarted.
 	Window *ResolvedWindow `json:"window,omitempty"`
 	Calls  []Call          `json:"calls"`
 	// NextCursor continues the listing; empty on the last page.
@@ -44,7 +44,9 @@ type CallsResult struct {
 	// Partial names the sources that failed; the page may miss calls.
 	Partial []string `json:"partial,omitempty"`
 	// Restarted reports that the server rejected the cursor (expired or
-	// stale) and this page is page 1 again.
+	// stale) and this page is page 1 again, over the window of the original
+	// page 1. A cursor too old to record that window fails with the
+	// rejection instead.
 	Restarted bool `json:"restarted,omitempty"`
 	// ParamFields are the condition fields outside the built-in ones, which
 	// matched call params of that name. Set on an empty page only, where a
@@ -119,6 +121,9 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 	// The conditions a cursor page runs under are the cursor's own: authorize
 	// those, not the ones passed beside it (see callsCursor).
 	var serverCursor string
+	// spanKnown is false for a version 1 cursor: a restart then has no
+	// page-1 window to run over.
+	spanKnown := true
 	if in.Cursor != "" {
 		cur, err := decodeCallsCursor(in.Cursor)
 		if err != nil {
@@ -129,6 +134,7 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 			return CallsResult{}, &CursorMismatchError{CursorFilters: cur.Conditions, Filters: conditions}
 		}
 		conditions, serverCursor = cur.Conditions, cur.Server
+		window, spanKnown = cur.window()
 	}
 	if err := c.authorize(ctx, namespaces(conditions)); err != nil {
 		return CallsResult{}, err
@@ -154,7 +160,7 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 			page["filter"] = conditions
 		}
 		err = c.getJSON(ctx, "/calls", page, &resp)
-		if IsCode(err, CodeCursorRejected) {
+		if IsCode(err, CodeCursorRejected) && spanKnown {
 			out.Restarted, out.Window = true, &window
 			err = c.getJSON(ctx, "/calls", query, &resp)
 		}
@@ -171,7 +177,11 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 		out.Calls = append(out.Calls, toCall(row))
 	}
 	if resp.NextCursor != nil {
-		out.NextCursor = encodeCallsCursor(*resp.NextCursor, conditions)
+		var span *ResolvedWindow
+		if spanKnown {
+			span = &window
+		}
+		out.NextCursor = encodeCallsCursor(*resp.NextCursor, conditions, span)
 	}
 	if resp.Partial {
 		out.Partial = resp.PartialReasons

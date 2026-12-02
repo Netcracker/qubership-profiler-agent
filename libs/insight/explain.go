@@ -71,7 +71,7 @@ type ExplainResult struct {
 	// TopSelfTotal is the number of methods with self time under Focus;
 	// more than len(TopSelf) means the list was cut.
 	TopSelfTotal int `json:"top_self_total"`
-	// TopSQL ranks SQL statements by time under Focus, at most ten.
+	// TopSQL ranks SQL statement groups by time under Focus, at most ten.
 	TopSQL []SQLStat `json:"top_sql"`
 	// TopSQLTotal is the number of SQL statement groups under Focus; more
 	// than len(TopSQL) means the list was cut.
@@ -110,11 +110,16 @@ type MethodStat struct {
 	SuspendMs  int64  `json:"suspend_ms,omitempty"`
 }
 
-// SQLStat is one SQL statement group, summed over the nodes that ran it.
+// SQLStat is one group of SQL statements under calltree.SQLSignature, summed
+// over the nodes that ran them. The signature keeps only the first character
+// of each word, so a group can join statements against different tables or
+// columns, not only ones that differ in literals.
 type SQLStat struct {
-	Statement  string `json:"statement"`
-	DurationMs int64  `json:"duration_ms"`
-	Executions int64  `json:"executions"`
+	// Statement is one statement of the group, as an example.
+	Statement string `json:"statement"`
+	// DurationMs and Executions are the totals of the whole group.
+	DurationMs int64 `json:"duration_ms"`
+	Executions int64 `json:"executions"`
 }
 
 // Explain fetches a call's tree and reduces it: a hot path with pass-through
@@ -329,7 +334,7 @@ func focusMatchesNote(focus string, matches []*calltree.Node, ids map[*calltree.
 // minMs. The last rule keeps a branching node whose side child the threshold
 // would show: collapsing it would drop that child where no threshold or
 // budget can bring it back.
-func passThrough(n *calltree.Node, minMs int64) *calltree.Node {
+func passThrough(n *calltree.Node, minMs float64) *calltree.Node {
 	if len(n.Params) > 0 || len(n.Children) == 0 || n.DurationMs <= 0 {
 		return nil
 	}
@@ -356,8 +361,10 @@ func passThrough(n *calltree.Node, minMs int64) *calltree.Node {
 }
 
 // belowThreshold reports whether the hot path hides n as too small to show.
-func belowThreshold(n *calltree.Node, minMs int64) bool {
-	return n.DurationMs < minMs || n.DurationMs == 0
+// minMs stays fractional: rounding it down would show a 1 ms child of a
+// 21 ms call at 5%, whose cutoff is 1.05 ms.
+func belowThreshold(n *calltree.Node, minMs float64) bool {
+	return float64(n.DurationMs) < minMs || n.DurationMs == 0
 }
 
 // collapsed is where a pass-through chain lands: the node shown, the count of
@@ -374,7 +381,7 @@ type collapsed struct {
 }
 
 // collapse follows pass-through chains from n.
-func collapse(n *calltree.Node, minMs int64) collapsed {
+func collapse(n *calltree.Node, minMs float64) collapsed {
 	c := collapsed{node: n}
 	for next := passThrough(c.node, minMs); next != nil; next = passThrough(c.node, minMs) {
 		for _, ch := range c.node.Children {
@@ -423,7 +430,7 @@ func (q *pathQueue) Pop() any     { old := *q; it := old[len(old)-1]; *q = old[:
 // The notes count only nodes a flag brings back: a child that took 0 ms is
 // hidden at every threshold, so it counts in Hidden but in no note.
 func hotPath(root *calltree.Node, method func(*calltree.Node) string, ids map[*calltree.Node]int, o reduceOptions, notes *[]string) *PathNode {
-	minMs := int64(o.threshold * float64(root.DurationMs))
+	minMs := o.threshold * float64(root.DurationMs)
 	queue := &pathQueue{}
 	seq, thresholdCut, budgetCut := 0, 0, 0
 	// show adds the node a chain from n lands on and queues its children.
