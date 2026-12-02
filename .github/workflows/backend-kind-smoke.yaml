@@ -87,10 +87,6 @@ jobs:
           kind version
 
       - name: Run the kind smoke
-        # The smoke's agent connects through the gateway chart, which runs
-        # the test Collector with both extensions.
-        env:
-          KIND_SMOKE_GATEWAY: "1"
         # language=bash
         run: make kind-smoke
 

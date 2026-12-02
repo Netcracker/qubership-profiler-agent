@@ -37,29 +37,25 @@ helm uninstall "${RELEASE}" --kube-context "${CONTEXT}" --wait 2>/dev/null || tr
 helm install "${RELEASE}" deploy/charts/profiler-backend -f deploy/kind/values-kind.yaml \
   --kube-context "${CONTEXT}" --wait --timeout 5m
 
-# KIND_SMOKE_GATEWAY=1 puts the gateway chart, running the test Collector with
-# both extensions (apps/gateway/test), between the smoke's agent and the
-# collector: the agent port-forward goes to the gateway, which relays to the
-# collector in passthrough.
-AGENT_TARGET="svc/${RELEASE}-collector-agent"
-if [[ -n "${KIND_SMOKE_GATEWAY:-}" ]]; then
-  GATEWAY_IMAGE=gateway-smoke/otelcol:dev
-  echo "==> Building ${GATEWAY_IMAGE}..."
-  make -C apps/gateway otelcol-gateway-image OTELCOL_IMAGE="${GATEWAY_IMAGE}"
-  if [[ "${CONTEXT}" == kind-* && -z "${KIND_SKIP_LOAD:-}" ]]; then
-    kind load docker-image "${GATEWAY_IMAGE}" --name "${CLUSTER}"
-  fi
-  echo "==> Installing the gateway chart..."
-  helm uninstall gateway --kube-context "${CONTEXT}" --wait 2>/dev/null || true
-  # Traces and dumps have no upstream in this cluster, so they discard.
-  helm install gateway deploy/charts/gateway --kube-context "${CONTEXT}" --wait --timeout 3m \
-    --set image.repository="${GATEWAY_IMAGE%:*}" --set image.tag="${GATEWAY_IMAGE##*:}" \
-    --set image.pullPolicy=Never \
-    --set traces.otlp.mode=discard --set traces.jaeger.mode=discard --set traces.zipkin.mode=discard \
-    --set dumps.enabled=true --set dumps.mode=discard --set dumps.upstream= \
-    --set tcp.enabled=true --set tcp.upstream="${RELEASE}-collector-agent:1715"
-  AGENT_TARGET=svc/gateway
+# The gateway chart, running the test Collector with both extensions
+# (apps/gateway/test), sits between the smoke's agent and the collector: the
+# agent port-forward goes to the gateway, which relays to the collector in
+# passthrough.
+GATEWAY_IMAGE=gateway-smoke/otelcol:dev
+echo "==> Building ${GATEWAY_IMAGE}..."
+make -C apps/gateway otelcol-gateway-image OTELCOL_IMAGE="${GATEWAY_IMAGE}"
+if [[ "${CONTEXT}" == kind-* && -z "${KIND_SKIP_LOAD:-}" ]]; then
+  kind load docker-image "${GATEWAY_IMAGE}" --name "${CLUSTER}"
 fi
+echo "==> Installing the gateway chart..."
+helm uninstall gateway --kube-context "${CONTEXT}" --wait 2>/dev/null || true
+# Traces and dumps have no upstream in this cluster, so they discard.
+helm install gateway deploy/charts/gateway --kube-context "${CONTEXT}" --wait --timeout 3m \
+  --set image.repository="${GATEWAY_IMAGE%:*}" --set image.tag="${GATEWAY_IMAGE##*:}" \
+  --set image.pullPolicy=Never \
+  --set traces.otlp.mode=discard --set traces.jaeger.mode=discard --set traces.zipkin.mode=discard \
+  --set dumps.enabled=true --set dumps.mode=discard --set dumps.upstream= \
+  --set tcp.enabled=true --set tcp.upstream="${RELEASE}-collector-agent:1715"
 
 echo "==> Asserting the S3 credentials are file-mounted, not env..."
 # One kubectl call into a variable: with set -e a kubectl failure aborts here
@@ -88,7 +84,7 @@ forward() { # resource local:remote — restarts when the target pod goes away
     sleep 1
   done
 }
-forward "${AGENT_TARGET}" 1715:1715 & PF_PIDS+=($!)
+forward svc/gateway 1715:1715 & PF_PIDS+=($!)
 forward "svc/${RELEASE}-collector-headless" 8081:8081 & PF_PIDS+=($!)
 forward "svc/${RELEASE}-query" 8080:8080 & PF_PIDS+=($!)
 # No Service exposes the query metrics port (04 §12), so forward the Deployment.
