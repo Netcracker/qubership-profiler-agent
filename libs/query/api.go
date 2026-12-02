@@ -44,12 +44,16 @@ type podsResponse struct {
 	PartialReasons []string         `json:"partial_reasons"`
 }
 
-// configResponse is the /config body: deployment-specific values the UI has
-// no other way to learn, currently just the dumps-collector link-out base
-// (PR 708 review #18). Empty fields mean the feature they back is
-// unavailable in this deployment, not an error.
+// configResponse is the /config body (02 §2.8): deployment-specific values
+// the UI has no other way to learn — the dumps-collector link-out base
+// (PR 708 review #18), the trace and logs link templates, and the filter
+// capabilities. Empty fields mean the feature they back is unavailable in
+// this deployment, not an error.
 type configResponse struct {
 	DumpsCollectorURL string `json:"dumps_collector_url"`
+	// Links is always an array on the wire, so a client iterates it without
+	// a null check.
+	Links []Link `json:"links"`
 	// FilterCapabilities is what this build implements of the filter model
 	// (02 §2.3.4), so the UI can disable the rest instead of probing.
 	FilterCapabilities model.FilterCapabilities `json:"filter_capabilities"`
@@ -88,8 +92,13 @@ func (s *Service) routes(e *echo.Echo) {
 // handleConfig serves GET /api/v1/config: static, deployment-specific values
 // the UI cannot derive on its own.
 func (s *Service) handleConfig(c echo.Context) error {
+	links := s.cfg.Links
+	if links == nil {
+		links = []Link{}
+	}
 	return c.JSON(http.StatusOK, configResponse{
 		DumpsCollectorURL:  s.cfg.DumpsCollectorURL,
+		Links:              links,
 		FilterCapabilities: model.Capabilities(),
 	})
 }
