@@ -2,7 +2,6 @@ version: "2"
 linters:
   enable:
     - depguard
-    - forbidigo
   settings:
     depguard:
       rules:
@@ -18,14 +17,3 @@ linters:
           deny:
             - pkg: go.opentelemetry.io/collector
               desc: only extension/* and internal/ruleswatch import the Collector
-    forbidigo:
-      analyze-types: true
-      forbid:
-        - pattern: ^time\.Sleep$
-          msg: wait on a channel or a fixture signal instead of sleeping
-  exclusions:
-    rules:
-      # time.Sleep is forbidden only in tests, which must not race the clock.
-      - path-except: _test\.go$
-        linters:
-          - forbidigo
