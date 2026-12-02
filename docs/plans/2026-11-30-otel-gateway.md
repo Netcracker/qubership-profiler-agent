@@ -812,7 +812,9 @@ for a download.
 
 Memory per upload is bounded by buffers, never by file size: the pump's 32 KiB buffer, the transport's write buffer, and
 the server's read buffer. PR #1075 measured about 90 KB of RSS per concurrent upload with a different copy path; the
-acceptance bound stays 128 KiB (§14.5).
+acceptance bound stays 128 KiB. An in-process test in `internal/dumps` checks it: it holds 1 and then 16 uploads
+mid-body and compares the live heap and goroutine stacks. RSS cannot carry this bound, because a Go process seldom
+returns memory after a peak, so the load test (§14.5) checks only that RSS stays under an absolute ceiling.
 
 ## 8. `profiler_tcp`
 
@@ -1341,7 +1343,7 @@ optional manifest enabled, the ServiceMonitor included (TH113).
 | The real diagtools binary uploading heap, thread, and GC dumps in both modes | the smoke job builds `apps/agent/diagtools` and runs its upload command against the gateway and the dumps collector image; asserts stored bytes in passthrough and local deletion in discard | P12 | merge |
 | Load generator's virtual dumper, 10 agents, one rules edit closing all 10 | the smoke job runs 10 emulator agents through a passthrough gateway into a real collector, edits the rules file, and asserts that all 10 reconnect into a discarding gateway with every ack drained | P12 | merge |
 | About 49 MB idle RSS | the smoke job records the gateway's idle RSS in its summary; the P13 checklist compares it with §9.7 | P12 | report only |
-| 10 GB chunked upload in 19.5 s passthrough and 9.7 s discard; about 90 KB RSS per upload | a `load` build-tag test against an in-process sink; asserts completion under 5 minutes and RSS growth under 128 KiB per concurrent upload | P12 | manual workflow (`workflow_dispatch`) and the P13 release checklist |
+| 10 GB chunked upload in 19.5 s passthrough and 9.7 s discard; about 90 KB RSS per upload | a `load` build-tag test against an in-process sink; asserts completion under 5 minutes and a gateway RSS under 128 MiB while each batch runs, which shows streaming; the per-upload bound is the in-process heap test (§7.8) | P12 | manual workflow (`workflow_dispatch`) and the P13 release checklist |
 | k3s reproductions of the stalled response body (K-T2), the silent upstream after replay (K-T3), and the agent half-close write (K-T4) | stall and session matrix rows, in-process | P6, P9 | merge |
 | The real dumps collector never answers 2xx early (13 scenarios, PV mode) | one smoke row: a chunked upload that pauses mid-body against the real dumps collector image in PV mode, asserting no answer before the last byte | P12 | merge |
 | The cluster run of the gateway in Kubernetes | the gateway chart added to the `backend-kind-smoke` workflow with the test Collector image | P12 | not required (path-filtered) |

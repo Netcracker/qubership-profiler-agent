@@ -22,16 +22,19 @@ const (
 	loadConcurrent = 16             // the default max_concurrent_uploads
 	loadEach       = 1 << 30
 	loadDeadline   = 5 * time.Minute
-	// rssPerUpload is the plan's ceiling for the RSS one more concurrent
-	// upload adds.
-	rssPerUpload = 128 << 10
+	// rssCeiling bounds the gateway RSS during each batch. A gateway that
+	// buffered a body would exceed it during the first upload. The bound says
+	// nothing about the cost of one upload, which the dumps package measures
+	// in process.
+	rssCeiling = 128 << 20
 )
 
 // TestGatewayLoad sends a 10 GB chunked upload through the gateway in
 // passthrough, to a sink in the test process, and in discard. In each mode
-// it then runs 16 concurrent uploads and compares the peak RSS with the
-// single upload's peak: the difference over 15 is the cost of one more
-// concurrent upload.
+// it then runs 16 concurrent uploads of 1 GiB. The peak RSS while each batch
+// runs must stay below rssCeiling, which shows that the gateway streams the
+// bodies. Go seldom returns memory to the system after a peak, so the RSS of
+// one batch says little about the next, and the test bounds each peak alone.
 func TestGatewayLoad(t *testing.T) {
 	s := newStack(t)
 	dir := sharedDir(t)
@@ -74,23 +77,27 @@ func TestGatewayLoad(t *testing.T) {
 			t.Logf("%s: 10 GB in %v, %.1f MB/s, peak RSS %.1f MiB", mode, took.Round(time.Millisecond),
 				loadSize/took.Seconds()/1e6, peak1/(1<<20))
 			assert.Less(t, took, loadDeadline)
+			assert.Less(t, peak1, float64(rssCeiling), "peak RSS during the 10 GB upload")
 
 			received.Store(0)
 			peak16, took16 := uploads(t, gw, gwMetrics, loadConcurrent, loadEach, status)
 			assert.Equal(t, forwarded*loadConcurrent*loadEach, received.Load(), "bytes the sink received")
-			per := (peak16 - peak1) / (loadConcurrent - 1)
-			t.Logf("%s: %d concurrent uploads of 1 GiB in %v, peak RSS %.1f MiB, %.1f KiB per upload",
-				mode, loadConcurrent, took16.Round(time.Millisecond), peak16/(1<<20), per/1024)
-			assert.Less(t, per, float64(rssPerUpload))
+			t.Logf("%s: %d concurrent uploads of 1 GiB in %v, %.1f MB/s, peak RSS %.1f MiB", mode,
+				loadConcurrent, took16.Round(time.Millisecond), loadConcurrent*loadEach/took16.Seconds()/1e6,
+				peak16/(1<<20))
+			assert.Less(t, peak16, float64(rssCeiling), "peak RSS during the concurrent uploads")
 		})
 	}
 }
 
 // uploads runs n concurrent chunked uploads of size bytes each, requires
 // status for each, and returns the peak gateway RSS seen while they ran and
-// their duration.
+// their duration. A scrape counts only when an upload of this batch was
+// active both before it started and after it returned, so a sample taken
+// after the batch ended cannot set the peak.
 func uploads(t *testing.T, addr, metricsAddr string, n int, size int64, status int) (float64, time.Duration) {
-	peak := 0.0
+	peak, accepted := 0.0, 0
+	var active atomic.Int64
 	stop := make(chan struct{})
 	sampled := make(chan struct{})
 	go func() {
@@ -102,8 +109,11 @@ func uploads(t *testing.T, addr, metricsAddr string, n int, size int64, status i
 			case <-stop:
 				return
 			case <-tick.C:
-				if m, err := tryScrape(metricsAddr); err == nil {
+				before := active.Load()
+				m, err := tryScrape(metricsAddr)
+				if err == nil && before > 0 && active.Load() > 0 {
 					peak = max(peak, m.value("otelcol_process_memory_rss"))
+					accepted++
 				}
 			}
 		}
@@ -114,6 +124,8 @@ func uploads(t *testing.T, addr, metricsAddr string, n int, size int64, status i
 	errs := make(chan error, n)
 	for i := range n {
 		wg.Go(func() {
+			active.Add(1)
+			defer active.Add(-1)
 			url := fmt.Sprintf("http://%s/diagnostic/load-ns/2026/11/30/12/00/00/load-pod_1/%d-%d.hprof.zip",
 				addr, time.Now().UnixNano(), i)
 			// An unknown length makes the client send the body chunked.
@@ -141,7 +153,7 @@ func uploads(t *testing.T, addr, metricsAddr string, n int, size int64, status i
 	for err := range errs {
 		require.NoError(t, err)
 	}
-	require.Positive(t, peak, "no RSS sample of the gateway while the uploads ran")
+	require.Positive(t, accepted, "no RSS sample of the gateway was taken while the uploads ran")
 	return peak, took
 }
 
