@@ -280,10 +280,12 @@ func ParseWindow(params url.Values) (int64, int64, string) {
 // /internal/v1/calls, which takes the same parameters as /api/v1/calls
 // (02 §3). The legacy parameters carry what they can express, so a collector
 // that predates the filter model still pushes it down; every other condition
-// goes as a `filter` value. The parameters select a superset of the query's
-// rows, not always the exact set: an older collector ignores `filter`, and
-// contradicting conditions have no legacy form. query therefore re-checks
-// every hot row with the full Matcher.
+// goes as a `filter` value when its text parses back to the same condition.
+// The parameters select a superset of the query's rows, not always the exact
+// set: an older collector ignores `filter`, contradicting conditions have no
+// legacy form, and a condition whose text does not survive parsing, such as
+// the legacy `method` made only of spaces, is left out. query therefore
+// re-checks every hot row with the full Matcher.
 func (q CallsQuery) Values() url.Values {
 	v := url.Values{}
 	v.Set("from", strconv.FormatInt(q.FromMs, 10))
@@ -313,11 +315,18 @@ func (q CallsQuery) Values() url.Values {
 		v["retention_class"] = classes
 	}
 	for _, c := range q.Filters {
-		if !hasLegacyForm(c) {
+		if !hasLegacyForm(c) && roundTrips(c) {
 			v.Add("filter", c.String())
 		}
 	}
 	return v
+}
+
+// roundTrips reports whether the condition's text parses back to the same
+// condition, so the collector reads what query meant.
+func roundTrips(c Condition) bool {
+	back, err := ParseCondition(c.String())
+	return err == nil && back.String() == c.String()
 }
 
 // hasLegacyForm reports whether Values carries the condition exactly through

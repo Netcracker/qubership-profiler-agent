@@ -422,16 +422,23 @@ func parseLimit(raw string, cfg Config) (int, string) {
 	return v, ""
 }
 
+// blankKeepsFrozen are the legacy scalar parameters whose blank value counts
+// as not re-sent (02 §2.3.1).
+var blankKeepsFrozen = []string{"from", "to", "duration_min_ms", "duration_max_ms", "error_only"}
+
 // frozenQueryMismatch compares re-sent filter parameters against the frozen
 // query (02 §2.3.1). A re-sent parameter replaces its frozen value and an
-// omitted one keeps it; the result must hold the same window and the same
-// set of conditions, compared in canonical form.
+// omitted or blank one keeps it; the result must hold the same window and
+// the same set of conditions, compared in canonical form.
 func frozenQueryMismatch(frozen url.Values, frozenQ model.CallsQuery, params url.Values) string {
 	merged := url.Values{}
 	for name, vs := range frozen {
 		merged[name] = vs
 	}
 	for name, vs := range frozenParams(params) {
+		if slices.Contains(blankKeepsFrozen, name) && !slices.ContainsFunc(vs, func(v string) bool { return v != "" }) {
+			continue
+		}
 		merged[name] = vs
 	}
 	resent, errDetail := model.ParsePublicCallsQuery(merged)

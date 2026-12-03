@@ -95,21 +95,23 @@ func New(opts Options) *Service {
 	e.HTTPErrorHandler = httpproblem.ErrorHandler
 	e.Use(middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
 		LogStatus:   true,
-		LogURI:      true,
 		LogError:    true,
 		HandleError: true,
+		// The log names the path only: a query string carries filter values,
+		// such as request and session IDs, that do not belong in logs.
 		LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
 			ctx := c.Request().Context()
+			path := c.Request().URL.Path
 			switch {
 			case v.Error == nil:
-				log.Debug(ctx, "request, uri = %s, status = %d", v.URI, v.Status)
+				log.Debug(ctx, "request, path = %s, status = %d", path, v.Status)
 			case httpproblem.IsClientSide(v.Error):
 				// A routine 4xx, a canceled/timed-out request, or the caller
 				// closing its socket mid-response: expected traffic, not a
 				// server-side failure (PR 708 review #23).
-				log.Debug(ctx, "request error (client-side), uri = %s, status = %d: %v", v.URI, v.Status, v.Error)
+				log.Debug(ctx, "request error (client-side), path = %s, status = %d: %v", path, v.Status, v.Error)
 			default:
-				log.Error(ctx, v.Error, "request error, uri = %s, status = %d", v.URI, v.Status)
+				log.Error(ctx, v.Error, "request error, path = %s, status = %d", path, v.Status)
 			}
 			return nil
 		},

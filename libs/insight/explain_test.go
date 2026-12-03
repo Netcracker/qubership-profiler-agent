@@ -109,6 +109,31 @@ func TestReduceCollapsesADeepPassThroughChain(t *testing.T) {
 	assert.Equal(t, "1 nodes under 5% of 100 ms are hidden; a lower --threshold shows them", res.Notes[0])
 }
 
+func TestReduceStopsAPassThroughChainAtTheThreshold(t *testing.T) {
+	// Every frame passes 90% of its time to its only child, so the chain
+	// loses time gradually and ends below 5% of the root.
+	var durations []int64
+	for ms := int64(1000); ms >= 20; ms = (ms*9 + 9) / 10 {
+		durations = append(durations, ms)
+	}
+	b := &treeBuilder{}
+	var n *calltree.Node
+	for i := len(durations) - 1; i >= 0; i-- {
+		var children []*calltree.Node
+		if n != nil {
+			children = append(children, n)
+		}
+		n = b.node(fmt.Sprintf("a.Frame%02d.call", i), durations[i], children...)
+	}
+
+	res := mustReduce(t, b.roundTrip(t, n), opts(DefaultThreshold, DefaultMaxNodes))
+	path := res.HotPath
+	assert.GreaterOrEqual(t, path.TotalMs, int64(50), "the chain lands on a frame the threshold shows")
+	assert.Empty(t, path.Children)
+	assert.Equal(t, 1, path.Hidden, "the first frame under 50 ms is reported as hidden")
+	assert.Less(t, path.HiddenMs, int64(50))
+}
+
 func TestReduceDoesNotCollapseAFanOutOrANodeWithParams(t *testing.T) {
 	b := &treeBuilder{}
 	// The parent loops: the child runs 10 times per parent call, not a pass-through.
@@ -499,6 +524,7 @@ func TestExplainFetchesTheTreeAndTheRow(t *testing.T) {
 	assert.Equal(t, "/api/v1/calls/prod:billing:billing-7f8c:1760420000000:5:12340:0/tree", r.reqs[0].URL.Path)
 	assert.Equal(t, "1760433000123", r.reqs[0].URL.Query().Get("ts_ms"))
 	assert.Equal(t, "any_error", r.reqs[0].URL.Query().Get("retention_class"))
+	assert.Equal(t, "1", r.reqs[0].Header.Get("Accept-Version"), "the client pins the tree format it reads")
 	q := r.reqs[1].URL.Query()
 	assert.Equal(t, "prod/billing/billing-7f8c", q.Get("pod"))
 	assert.Equal(t, "1760433000124", q.Get("to"), "a one-millisecond window")
@@ -508,6 +534,18 @@ func TestExplainFetchesTheTreeAndTheRow(t *testing.T) {
 	assert.Equal(t, int64(1900), res.Call.WaitMs)
 	assert.Equal(t, "com.example.Billing.charge(long)", res.Focus)
 	assert.Empty(t, res.Notes)
+}
+
+func TestExplainRejectsATreeFormatItCannotRead(t *testing.T) {
+	b := &treeBuilder{}
+	body := calltree.Encode(&calltree.Tree{Methods: b.methods, Root: b.node("a.Service.handle", 10)})
+	// The envelope opens with field 0, the version, as a positive fixint.
+	require.Equal(t, []byte{0, calltree.Version}, body[1:3])
+	body[2] = calltree.Version + 1
+
+	c, _ := newReplay(t, nil, reply{status: http.StatusOK, body: body})
+	_, err := c.Explain(context.Background(), ExplainInput{Ref: "a:b:c:1:1:1:1@1@any_error"})
+	assert.ErrorContains(t, err, "call tree format v2")
 }
 
 func TestExplainRejectsBadInputBeforeAnyRequest(t *testing.T) {

@@ -45,12 +45,13 @@ archive:
 
 # The request-investigation scenario against the docker compose dev stack
 # (agent-access plan task 1.7). The stack is rebuilt from this checkout.
-# Every compose call names a test-owned project, so `down -v` never removes a
-# developer's dev stack or its volumes. With the dev stack up, the ports clash
-# and `up` fails without touching the dev project.
+# Every compose call names a test-owned project and image tag, so `down -v`
+# never removes a developer's dev stack or its volumes, and the build never
+# retags the dev stack's profiler-backend:dev image. With the dev stack up,
+# the ports clash and `up` fails without touching the dev project.
 REPO_ROOT := ../..
 E2E_PROJECT := profiler-cli-e2e
-COMPOSE := docker compose -p $(E2E_PROJECT)
+COMPOSE := PROFILER_BACKEND_IMAGE=profiler-backend:$(E2E_PROJECT) docker compose -p $(E2E_PROJECT)
 COMPOSE_DOWN := cd $(REPO_ROOT) && $(COMPOSE) down -v --remove-orphans
 # The readiness probes the smoke tests poll. The collector opens its agent
 # listener only after S3 setup and hot-store recovery, and ui-seed dials it

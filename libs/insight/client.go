@@ -153,7 +153,7 @@ func (c *Client) requireFilterModel(ctx context.Context) (*model.FilterCapabilit
 // getJSON fetches BasePath+path and decodes a 200 body into out. Errors and
 // the budget retry are as in getBytes.
 func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out any) error {
-	body, err := c.getBytes(ctx, path, query)
+	body, err := c.getBytes(ctx, path, query, nil)
 	if err != nil {
 		return err
 	}
@@ -163,13 +163,14 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out
 	return nil
 }
 
-// getBytes fetches BasePath+path and returns a 200 body as is. A problem
+// getBytes fetches BasePath+path with the given extra headers and returns a
+// 200 body as is. A problem
 // response becomes an *APIError. A read_budget_exhausted answer is retried
 // once after its Retry-After, unless the context's deadline cannot hold the
 // wait plus another attempt as long as the first.
-func (c *Client) getBytes(ctx context.Context, path string, query url.Values) ([]byte, error) {
+func (c *Client) getBytes(ctx context.Context, path string, query url.Values, header http.Header) ([]byte, error) {
 	start := time.Now()
-	body, err := c.getOnce(ctx, path, query)
+	body, err := c.getOnce(ctx, path, query, header)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Code != CodeReadBudgetExhausted || apiErr.RetryAfter > maxRetryWait {
 		return body, err
@@ -182,14 +183,14 @@ func (c *Client) getBytes(ctx context.Context, path string, query url.Values) ([
 		return nil, ctx.Err()
 	case <-time.After(apiErr.RetryAfter):
 	}
-	body, err = c.getOnce(ctx, path, query)
+	body, err = c.getOnce(ctx, path, query, header)
 	if errors.As(err, &apiErr) && apiErr.Code == CodeReadBudgetExhausted {
 		apiErr.Retried = true
 	}
 	return body, err
 }
 
-func (c *Client) getOnce(ctx context.Context, path string, query url.Values) ([]byte, error) {
+func (c *Client) getOnce(ctx context.Context, path string, query url.Values, header http.Header) ([]byte, error) {
 	reqCtx := ctx
 	if c.requestTimeout > 0 {
 		var cancel context.CancelFunc
@@ -212,6 +213,9 @@ func (c *Client) getOnce(ctx context.Context, path string, query url.Values) ([]
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "build request")
+	}
+	for name, vs := range header {
+		req.Header[name] = vs
 	}
 	req.Header.Set("Accept", "application/json")
 	credential, err := c.credential.Credential(ctx)

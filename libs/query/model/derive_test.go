@@ -178,3 +178,13 @@ func TestDurationBoundsAboveTheInt32Maximum(t *testing.T) {
 		assert.Empty(t, detail, tc.text)
 	}
 }
+
+func TestValuesLeavesOutAConditionThatDoesNotParseBack(t *testing.T) {
+	q, detail := ParseCallsQuery(url.Values{"from": {"0"}, "to": {"10"}, "method": {" "}})
+	require.Empty(t, detail)
+	v := q.Values()
+	assert.Equal(t, " ", v.Get("method"), "the legacy parameter still carries the search")
+	assert.Empty(t, v["filter"])
+	_, detail = ParseCallsQuery(v)
+	assert.Empty(t, detail, "the collector accepts the request")
+}

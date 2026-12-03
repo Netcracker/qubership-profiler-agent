@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -141,13 +142,19 @@ func (c *Client) Explain(ctx context.Context, in ExplainInput) (ExplainResult, e
 		"ts_ms":           {strconv.FormatInt(ref.TsMs, 10)},
 		"retention_class": {ref.RetentionClass},
 	}
-	body, err := c.getBytes(ctx, "/calls/"+url.PathEscape(ref.PK.PathString())+"/tree", hints)
+	// Accept-Version pins the tree format this client reads, so a server
+	// that has moved to a newer one still serves it (02 §2.5.4).
+	accept := http.Header{"Accept-Version": {strconv.Itoa(calltree.Version)}}
+	body, err := c.getBytes(ctx, "/calls/"+url.PathEscape(ref.PK.PathString())+"/tree", hints, accept)
 	if err != nil {
 		return ExplainResult{}, err
 	}
-	tree, _, err := calltree.Decode(body)
+	tree, version, err := calltree.Decode(body)
 	if err != nil {
 		return ExplainResult{}, errors.Wrap(err, "decode the call tree")
+	}
+	if version != calltree.Version {
+		return ExplainResult{}, errors.Errorf("the server sent call tree format v%d; this client reads only v%d", version, calltree.Version)
 	}
 	res, err := reduce(tree, opts)
 	if err != nil {
@@ -330,10 +337,10 @@ func focusMatchesNote(focus string, matches []*calltree.Node, ids map[*calltree.
 
 // passThrough returns the child a node collapses into, or nil: one child
 // carries at least 90% of the node's time with the same execution count, the
-// node has no params of its own (08 §5), and every other child is below
-// minMs. The last rule keeps a branching node whose side child the threshold
-// would show: collapsing it would drop that child where no threshold or
-// budget can bring it back.
+// node has no params of its own (08 §5), the child is at or above minMs, and
+// every other child is below it. The last rule keeps a branching node whose
+// side child the threshold would show: collapsing it would drop that child
+// where no threshold or budget can bring it back.
 func passThrough(n *calltree.Node, minMs float64) *calltree.Node {
 	if len(n.Params) > 0 || len(n.Children) == 0 || n.DurationMs <= 0 {
 		return nil
@@ -347,6 +354,11 @@ func passThrough(n *calltree.Node, minMs float64) *calltree.Node {
 	// Executions counts the whole subtree (02 §2.5.3); the per-node count is
 	// what tells a pass-through from a loop.
 	if dominant.SelfExecutions != n.SelfExecutions {
+		return nil
+	}
+	// A dominant child below the threshold is one the hot path hides; landing
+	// on it would show it.
+	if belowThreshold(dominant, minMs) {
 		return nil
 	}
 	if float64(n.DurationMs-dominant.DurationMs) > passThroughShare*float64(n.DurationMs) {
