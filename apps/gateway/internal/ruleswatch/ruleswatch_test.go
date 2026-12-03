@@ -119,6 +119,24 @@ func TestBrokenFirstFileRoutesByInlineRulesAndRecovers(t *testing.T) {
 	f.reloads(t, 1, 1)
 }
 
+func TestRejectedReloadKeepsTheActiveFileRules(t *testing.T) {
+	p := rules.NewPolicy(rules.Passthrough, nil, true, nil)
+	f := start(t, "rules: [{match: {namespace: billing}, mode: discard}]", p)
+	require.Equal(t, rules.Discard, p.Eval(id("billing")))
+
+	require.NoError(t, os.WriteFile(f.path, []byte("rules: [{match: {namespace: billing}, mode: drop}]"), 0o644))
+	e := f.host.next(t)
+	assert.Equal(t, componentstatus.StatusRecoverableError, e.Status())
+	assert.ErrorContains(t, e.Err(), `rule 1: mode is "drop"`)
+	assert.Equal(t, rules.Discard, p.Eval(id("billing")), "the rejected file replaced the active rules")
+	f.reloads(t, 1, 1)
+
+	require.NoError(t, os.WriteFile(f.path, []byte("rules: [{match: {namespace: orders}, mode: discard}]"), 0o644))
+	assert.Equal(t, componentstatus.StatusOK, f.host.next(t).Status())
+	assert.Equal(t, rules.Discard, p.Eval(id("orders")))
+	assert.Equal(t, rules.Passthrough, p.Eval(id("billing")))
+}
+
 func TestPassthroughRulesWithoutUpstreamAreLogged(t *testing.T) {
 	p := rules.NewPolicy(rules.Discard, nil, false, func() {})
 	f := start(t, `rules:
