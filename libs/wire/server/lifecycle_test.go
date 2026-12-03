@@ -454,6 +454,53 @@ func TestStopLeavesNoConnectionOpen(t *testing.T) {
 	}
 }
 
+// blockingDisconnectListener closes entered when PodDisconnected starts and
+// blocks PodDisconnected until the test closes release.
+type blockingDisconnectListener struct {
+	podListener
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (l *blockingDisconnectListener) PodDisconnected(context.Context, *ConnectedPod) {
+	close(l.entered)
+	<-l.release
+}
+
+func TestStopReturnsOnlyAfterPodDisconnectedReturns(t *testing.T) {
+	listener := &blockingDisconnectListener{entered: make(chan struct{}), release: make(chan struct{})}
+	ss := PrepareServer(context.Background(), testOpts(&recordingLogger{}), listener)
+	done := startServer(t, ss)
+
+	c, err := net.Dial("tcp", ss.Addr().String())
+	require.NoError(t, err)
+	defer func() { _ = c.Close() }()
+	_, err = c.Write(handshakeBytes(t, "pod-a_1700000000000", "svc", "ns"))
+	require.NoError(t, err)
+	assert.Equal(t, model.PROTOCOL_VERSION_V2, readVersion(t, c))
+
+	stopped := make(chan struct{})
+	go func() { ss.Stop(); close(stopped) }()
+	select {
+	case <-listener.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop closed the connection, but PodDisconnected never ran")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned while PodDisconnected was still running")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(listener.release)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return after PodDisconnected returned")
+	}
+	require.NoError(t, <-done)
+}
+
 func TestHandshakeArrivingOneByteAtATimeReportsItsOp(t *testing.T) {
 	listener := &commandListener{}
 	ss := PrepareServer(context.Background(), testOpts(&recordingLogger{}), listener)
