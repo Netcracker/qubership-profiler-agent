@@ -125,20 +125,27 @@ func TestGatewaySmoke(t *testing.T) {
 		sent := diagtoolsScan(t, s.addr("gw", "8080"))
 		after := storedFiles(t, s)
 		require.Len(t, after, len(before)+len(sent), "stored files: %v", after)
+		// diagtools sends each file to /diagnostic/<namespace>/<date>/<pod>/<file>,
+		// where <pod> is the content of pod.name with surrounding space trimmed,
+		// and the dumps collector stores it at the same path under /diag.
+		nsDir := "/diag/diagnostic/" + smokeNamespace + "/"
+		pod := strings.TrimSpace(smokePod)
 		// The new stored path of each sent file, by its key in sent.
 		stored := map[string]string{}
 		for _, path := range after {
-			name := filepath.Base(path)
-			if slices.Contains(before, path) || !strings.Contains(path, "/"+smokeNamespace+"/") {
+			if slices.Contains(before, path) {
 				continue
 			}
+			require.True(t, strings.HasPrefix(path, nsDir) && filepath.Base(filepath.Dir(path)) == pod,
+				"stored path %s is not under %s<date>/%s/", path, nsDir, pod)
+			name := filepath.Base(path)
 			if strings.HasSuffix(name, ".hprof.zip") {
 				name = "heap.hprof"
 			}
 			stored[name] = path
 		}
 		for name := range sent {
-			require.Contains(t, stored, name, "no stored file for %s under /%s/: %v", name, smokeNamespace, after)
+			require.Contains(t, stored, name, "no stored file for %s under %s<date>/%s/: %v", name, nsDir, pod, after)
 		}
 		for name, path := range stored {
 			got := output(t, "docker", "exec", s.name("dc"), "cat", path)
