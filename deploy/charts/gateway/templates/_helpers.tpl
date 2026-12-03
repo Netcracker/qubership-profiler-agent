@@ -135,17 +135,20 @@ zipkin:
 Fails unless the listener at .key binds all interfaces: the Service and the
 kubelet reach the container at the pod IP. The host must be 0.0.0.0, ::, or
 empty, with or without brackets, or a Collector placeholder that starts with
-${env:, such as ${env:MY_POD_IP}. Pass .endpoint as host:port, where the port
-follows the last colon, or .host as a bare host; .hint is appended to the
-message.
+${env:, such as ${env:MY_POD_IP}. In .endpoint the placeholder may also be
+bracketed, such as [${env:MY_POD_IP}]:8080, which an IPv6 pod IP needs. Pass
+.endpoint as host:port, where the port follows the last colon, or .host as a
+bare host; .hint is appended to the message.
 */}}
 {{- define "gateway.podReachable" -}}
 {{- $host := toString .host -}}
+{{- $bracketedEnv := false -}}
 {{- if .endpoint -}}
 {{- $host = regexReplaceAll ":[^:]*$" .endpoint "" -}}
+{{- $bracketedEnv = regexMatch `^\[\$\{env:[^}]+\}\]$` $host -}}
 {{- end -}}
 {{- $bare := trimSuffix "]" (trimPrefix "[" $host) -}}
-{{- if not (or (has $bare (list "" "0.0.0.0" "::")) (hasPrefix "${env:" $host)) -}}
+{{- if not (or (has $bare (list "" "0.0.0.0" "::")) (hasPrefix "${env:" $host) $bracketedEnv) -}}
 {{- fail (printf "%s is %q; the Service and the kubelet reach the pod IP, so bind 0.0.0.0 or [::]%s" .key (default .host .endpoint) (default "" .hint)) -}}
 {{- end -}}
 {{- end -}}

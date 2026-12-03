@@ -680,6 +680,32 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
+  - it: accepts a bracketed env placeholder on the profiler_dumps endpoint for an IPv6 pod IP
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: discard
+      config.extensions.profiler_dumps.endpoint: "[${env:MY_POD_IP}]:8080"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a bracketed env placeholder on the OTLP gRPC endpoint for an IPv6 pod IP
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.grpc.endpoint: "[${env:MY_POD_IP}]:4317"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a bracketed env placeholder as the metrics reader host with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "[${env:MY_POD_IP}]", port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'prometheus.host is "\[\$\{env:MY_POD_IP\}\]"; the Service'
+
   - it: accepts a metrics reader on 0.0.0.0 with the ServiceMonitor enabled
     template: templates/deployment.yaml
     set:
