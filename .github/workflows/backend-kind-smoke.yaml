@@ -97,4 +97,4 @@ jobs:
           kubectl --context kind-profiler-smoke get pods -A -o wide || true
           kubectl --context kind-profiler-smoke describe pods -l app.kubernetes.io/instance=profiler-backend || true
           kubectl --context kind-profiler-smoke logs -l app.kubernetes.io/instance=profiler-backend --all-containers --tail=200 --prefix || true
-          kubectl --context kind-profiler-smoke logs -l app.kubernetes.io/instance=gateway --tail=200 --prefix || true
+          kubectl --context kind-profiler-smoke logs -l app.kubernetes.io/instance=profiler-smoke-gateway --tail=200 --prefix || true
