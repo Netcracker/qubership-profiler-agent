@@ -23,6 +23,9 @@
           Making a context current only reads identifiers, so neither rule adds its method to the
           call tree. The default implementation declares newScope itself before Brave 5.2.0 and
           inherits it from ThreadLocalCurrentTraceContext from then on.
+          Before 4.6.0 it keeps the context in a field of another type, static from 4.2.0, and
+          closes the scope in a lambda. inheritable() arrived in 4.6.0 with the layout the hooks
+          read, so these releases record started spans only.
         -->
         <rule>
             <class>brave.propagation.ThreadLocalCurrentTraceContext</class>
@@ -33,6 +36,7 @@
         <rule>
             <class>brave.propagation.CurrentTraceContext$Default</class>
             <if-class-declares>newScope(brave.propagation.TraceContext)</if-class-declares>
+            <if-class-declares>inheritable()</if-class-declares>
             <method>newScope(brave.propagation.TraceContext)</method>
             <execute-after>recordCurrentSpan$profiler(p1)</execute-after>
             <do-not-profile/>

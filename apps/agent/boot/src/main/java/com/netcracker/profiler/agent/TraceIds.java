@@ -54,16 +54,30 @@ public final class TraceIds {
     private static final int PARENT_ID_END = 52;
     private static final int B3_SPAN_ID_LENGTH = 16;
 
+    /** The spans current on this thread, or null while no span has been current on it. */
+    private static final ThreadLocal<CurrentSpans> CURRENT_SPANS = new ThreadLocal<CurrentSpans>();
+
     /**
-     * The spans current on this thread, or null while no span has been current on it. A new thread
-     * starts with the spans of the storages that its parent marked inheritable.
+     * The spans of a thread that has held a span of an inheritable storage: the same object as
+     * {@link #CURRENT_SPANS}. A new thread starts with the spans of the storages that its parent
+     * marked inheritable, and takes them over on its first lookup, see {@link #currentSpans}.
+     *
+     * <p>{@code CURRENT_SPANS} is a plain {@code ThreadLocal}, so a thread whose spans no new thread
+     * inherits gets no inheritable thread-local map from the profiler, and its children copy none.</p>
      */
-    private static final ThreadLocal<CurrentSpans> CURRENT_SPANS = new InheritableThreadLocal<CurrentSpans>() {
+    private static final ThreadLocal<CurrentSpans> INHERITED_SPANS = new InheritableThreadLocal<CurrentSpans>() {
         @Override
         protected CurrentSpans childValue(CurrentSpans parent) {
             return parent == null ? null : parent.inheritableCopy();
         }
     };
+
+    /**
+     * Set once a storage has reported a span that new threads inherit. Until then no thread looks
+     * at {@link #INHERITED_SPANS}: a lookup gives a thread that has no inheritable thread-local map
+     * one, even when it finds nothing.
+     */
+    private static volatile boolean inheritanceUsed;
 
     /**
      * Changes on every configuration reload. Spans remembered under an earlier value are ignored,
@@ -178,6 +192,29 @@ public final class TraceIds {
     }
 
     /**
+     * Records the remote parent of a span that a tracer has just started, unless a storage that
+     * ranks before the tracer's own holds a span of another trace, as {@link #recordStartedSpan}
+     * does for the span itself.
+     *
+     * @param storage the storage the tracer makes its spans current in, one of the
+     *     {@code *_STORAGE} constants
+     * @param traceId the trace the caller's span belongs to
+     * @param parentSpanId the caller's span
+     */
+    public static void recordStartedSpanRemoteParent(int storage, String traceId, String parentSpanId) {
+        LocalState state = callState();
+        if (state == null) {
+            return;
+        }
+        recordSpanAtCallStart(state);
+        CurrentSpans spans = currentSpans(false);
+        if (spans != null && spans.outrankedByAnotherTrace(storage, traceId)) {
+            return;
+        }
+        recordRemoteParent(state, traceId, parentSpanId);
+    }
+
+    /**
      * Records the span that has just become current in a context storage, and remembers it for the
      * calls that start on this thread while it stays current.
      *
@@ -230,6 +267,11 @@ public final class TraceIds {
             return;
         }
         spans.inheritable[storage] = inheritable;
+        if (inheritable && traceId != null && !spans.inheritedByNewThreads) {
+            spans.inheritedByNewThreads = true;
+            inheritanceUsed = true;
+            INHERITED_SPANS.set(spans);
+        }
         if (spans.holds(storage, traceId, spanId, remote)) {
             return;
         }
@@ -335,14 +377,27 @@ public final class TraceIds {
      */
     private static CurrentSpans currentSpans(boolean create) {
         CurrentSpans spans = CURRENT_SPANS.get();
+        if (spans == null && inheritanceUsed) {
+            spans = INHERITED_SPANS.get();
+            if (spans != null) {
+                CURRENT_SPANS.set(spans);
+            } else {
+                // get() has left an entry, and a thread whose map has entries passes a copy of the
+                // map to every thread it starts. Java 21 does not copy an empty map.
+                INHERITED_SPANS.remove();
+            }
+        }
         int generation = GENERATION.get();
         if (spans != null && spans.generation == generation) {
             return spans;
         }
-        if (!create) {
-            if (spans != null) {
-                CURRENT_SPANS.remove();
+        if (spans != null) {
+            CURRENT_SPANS.remove();
+            if (spans.inheritedByNewThreads) {
+                INHERITED_SPANS.remove();
             }
+        }
+        if (!create) {
             return null;
         }
         spans = new CurrentSpans(generation);
@@ -668,6 +723,8 @@ public final class TraceIds {
         final boolean[] remote = new boolean[STORAGE_COUNT];
         /** Whether a new thread inherits the span of each storage, see {@link #inheritableCopy}. */
         final boolean[] inheritable = new boolean[STORAGE_COUNT];
+        /** Whether these spans are the value of {@link TraceIds#INHERITED_SPANS} on their thread. */
+        boolean inheritedByNewThreads;
 
         CurrentSpans(int generation) {
             this.generation = generation;
@@ -686,6 +743,7 @@ public final class TraceIds {
                     }
                     copy.set(storage, traceIds[storage], spanIds[storage], remote[storage]);
                     copy.inheritable[storage] = true;
+                    copy.inheritedByNewThreads = true;
                 }
             }
             return copy;

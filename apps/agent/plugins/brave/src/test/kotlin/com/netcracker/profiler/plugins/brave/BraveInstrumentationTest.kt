@@ -23,8 +23,8 @@ class BraveInstrumentationTest : PluginInstrumentationTest() {
         val selected = PluginInstrumentation.selectedMethods(library)
         val version = library.name.substringAfter(' ').split('.').map { it.toInt() }
         val (newScopeOwner, scopes) = when {
-            // 4.0.0 has no current-context class at all
-            version == listOf(4, 0, 0) -> null to emptyList()
+            // 4.0.0 has no current-context class at all, and up to 4.5.0 the hooks cannot read it
+            !atLeast(version, 4, 6, 0) -> null to emptyList()
             !atLeast(version, 5, 2, 0) -> "CurrentTraceContext\$Default" to
                 listOf("CurrentTraceContext\$Default\$1DefaultCurrentTraceContextScope")
             !atLeast(version, 5, 12, 0) -> "ThreadLocalCurrentTraceContext" to

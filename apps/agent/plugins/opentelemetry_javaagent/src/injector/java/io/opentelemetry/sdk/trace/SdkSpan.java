@@ -16,7 +16,9 @@ public class SdkSpan {
 
     /**
      * Records the span as soon as it exists, and its parent when the parent arrived from another
-     * process.
+     * process. The agent's storage ranks last, so neither is recorded while the application's
+     * OpenTelemetry, Brave, or OpenTracing holds a span of another trace, see
+     * {@link TraceIds#recordStartedSpan}.
      */
     public void recordAgentSpan$profiler() {
         SpanContext context = getSpanContext();
@@ -25,8 +27,8 @@ public class SdkSpan {
         }
         SpanContext parent = getParentSpanContext();
         if (parent != null && parent.isValid() && parent.isRemote()) {
-            TraceIds.recordRemoteParent(parent.getTraceId(), parent.getSpanId());
+            TraceIds.recordStartedSpanRemoteParent(TraceIds.AGENT_STORAGE, parent.getTraceId(), parent.getSpanId());
         }
-        TraceIds.recordSpan(context.getTraceId(), context.getSpanId());
+        TraceIds.recordStartedSpan(TraceIds.AGENT_STORAGE, context.getTraceId(), context.getSpanId());
     }
 }

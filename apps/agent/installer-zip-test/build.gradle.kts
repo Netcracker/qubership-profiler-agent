@@ -34,6 +34,13 @@ val legacyOpenTracing = listOf("0.31.0", "0.32.0").associateWith { version ->
     configurations.resolvable(name) { extendsFrom(declared.get()) }
 }
 
+// A Brave release whose CurrentTraceContext.Default the brave plugin leaves alone. The injector still
+// adds its method to the class, and the method reads a field this release lacks, so the plugin's
+// instrumentation test cannot check it. LegacyBraveTest runs it under the agent instead.
+val legacyBraveElements = configurations.dependencyScope("brave4_5_0Elements")
+dependencies.add(legacyBraveElements.name, "io.zipkin.brave:brave:4.5.0")
+val legacyBrave = configurations.resolvable("brave4_5_0") { extendsFrom(legacyBraveElements.get()) }
+
 val installerZip = configurations.resolvable("installerZip") {
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, "javaagent")
@@ -96,6 +103,10 @@ tasks.test {
             CommandLineArgumentProvider { listOf("-Dopentracing.$version.classpath=${classpath.get().asPath}") }
         )
     }
+    inputs.files(legacyBrave).withPropertyName("brave4_5_0").withNormalizer(ClasspathNormalizer::class)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider { listOf("-Dbrave.4.5.0.classpath=${legacyBrave.get().asPath}") }
+    )
     useJUnitPlatform {
         excludeTags(otelJavaagentTag)
     }

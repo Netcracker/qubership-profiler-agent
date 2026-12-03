@@ -2,6 +2,7 @@ package com.netcracker.profiler.tracing
 
 import com.netcracker.profiler.agent.CallInfo
 import com.netcracker.profiler.agent.Profiler
+import com.netcracker.profiler.agent.TraceIds
 import io.opentelemetry.api.GlobalOpenTelemetry
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanContext
@@ -146,6 +147,34 @@ class OpenTelemetryJavaagentTraceIdsTest {
         assertEquals(listOf(remote.traceId), events.values("trace.id"), "trace.id events")
         assertEquals(listOf(remote.spanId), events.values("parent.span.id"), "parent.span.id events")
         assertEquals(listOf(remote.traceId), events.values("end.to.end.id"), "end.to.end.id events")
+    }
+
+    @Test
+    fun `a span started under a Brave span of another trace keeps the Brave trace`() {
+        // Brave's storage ranks before the agent's. It is reported here the way its hook reports it.
+        val braveTraceId = "463ac35c9f6413ad48485a3953bb6124"
+        val braveSpanId = "a2fb4a1d1a96d312"
+        val remote = SpanContext.createFromRemoteParent(
+            "7d3efb1b173fecfa7d3efb1b173fecfa",
+            "1c2b3a4d5e6f7a8b",
+            TraceFlags.getSampled(),
+            TraceState.getDefault()
+        )
+        TraceIds.recordCurrentSpan(TraceIds.BRAVE_STORAGE, braveTraceId, braveSpanId, false)
+        try {
+            profiled {
+                val span = tracer.spanBuilder("server").setParent(Context.root().with(Span.wrap(remote))).startSpan()
+                try {
+                    assertEquals(braveTraceId, callInfo().traceId, "traceId")
+                    assertEquals(braveSpanId, callInfo().spanId, "spanId")
+                    assertNull(callInfo().parentSpanId, "parentSpanId")
+                } finally {
+                    span.end()
+                }
+            }
+        } finally {
+            TraceIds.restoreCurrentSpan(TraceIds.BRAVE_STORAGE, null, null, false)
+        }
     }
 
     @Test
