@@ -34,12 +34,23 @@ val legacyOpenTracing = listOf("0.31.0", "0.32.0").associateWith { version ->
     configurations.resolvable(name) { extendsFrom(declared.get()) }
 }
 
-// A Brave release whose CurrentTraceContext.Default the brave plugin leaves alone. The injector still
-// adds its method to the class, and the method reads a field this release lacks, so the plugin's
-// instrumentation test cannot check it. LegacyBraveTest runs it under the agent instead.
-val legacyBraveElements = configurations.dependencyScope("brave4_5_0Elements")
-dependencies.add(legacyBraveElements.name, "io.zipkin.brave:brave:4.5.0")
-val legacyBrave = configurations.resolvable("brave4_5_0") { extendsFrom(legacyBraveElements.get()) }
+// Brave releases that LegacyBraveTest runs under the agent. The brave plugin leaves the
+// CurrentTraceContext.Default of 4.5.0 alone. The injector still adds its method to the class, and the
+// method reads a field this release lacks, so the plugin's instrumentation test cannot check it.
+// In 4.19.3, start() starts the span without calling start(long). Its Tracing.Builder declares methods
+// that take the optional zipkin v1 and reporter v1 types, and reflection on the class loads them.
+val legacyBrave = mapOf(
+    "4.5.0" to listOf(),
+    "4.19.3" to listOf("io.zipkin.java:zipkin:2.8.4", "io.zipkin.reporter:zipkin-reporter:1.1.2"),
+).mapValues { (version, optional) ->
+    val name = "brave" + version.replace('.', '_')
+    val declared = configurations.dependencyScope("${name}Elements")
+    dependencies.add(declared.name, "io.zipkin.brave:brave:$version")
+    for (dependency in optional) {
+        dependencies.add(declared.name, dependency)
+    }
+    configurations.resolvable(name) { extendsFrom(declared.get()) }
+}
 
 val installerZip = configurations.resolvable("installerZip") {
     attributes {
@@ -103,10 +114,12 @@ tasks.test {
             CommandLineArgumentProvider { listOf("-Dopentracing.$version.classpath=${classpath.get().asPath}") }
         )
     }
-    inputs.files(legacyBrave).withPropertyName("brave4_5_0").withNormalizer(ClasspathNormalizer::class)
-    jvmArgumentProviders.add(
-        CommandLineArgumentProvider { listOf("-Dbrave.4.5.0.classpath=${legacyBrave.get().asPath}") }
-    )
+    for ((version, classpath) in legacyBrave) {
+        inputs.files(classpath).withPropertyName("brave$version").withNormalizer(ClasspathNormalizer::class)
+        jvmArgumentProviders.add(
+            CommandLineArgumentProvider { listOf("-Dbrave.$version.classpath=${classpath.get().asPath}") }
+        )
+    }
     useJUnitPlatform {
         excludeTags(otelJavaagentTag)
     }

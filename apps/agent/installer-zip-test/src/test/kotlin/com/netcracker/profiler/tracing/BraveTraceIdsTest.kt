@@ -2,6 +2,7 @@ package com.netcracker.profiler.tracing
 
 import brave.Span
 import brave.Tracing
+import brave.propagation.TraceContext
 import brave.propagation.ThreadLocalCurrentTraceContext
 import com.netcracker.profiler.agent.CallInfo
 import com.netcracker.profiler.agent.Profiler
@@ -44,13 +45,21 @@ class BraveTraceIdsTest {
 
     private fun current(span: Span) = tracing.currentTraceContext().newScope(span.context())
 
-    /** Runs [body] on a new thread and returns what it returned. */
-    private fun <T> onNewThread(body: () -> T): T? {
+    /** Runs [body] on a new thread and returns what it returned, or throws what it threw. */
+    private fun <T : Any> onNewThread(body: () -> T): T {
         var result: T? = null
-        val thread = Thread { result = body() }
+        var failure: Throwable? = null
+        val thread = Thread {
+            try {
+                result = body()
+            } catch (e: Throwable) {
+                failure = e
+            }
+        }
         thread.start()
         thread.join()
-        return result
+        failure?.let { throw AssertionError("the new thread failed", it) }
+        return result ?: throw AssertionError("the new thread returned no result")
     }
 
     @Test
@@ -75,13 +84,36 @@ class BraveTraceIdsTest {
     }
 
     @Test
+    fun `the brave parameters keep their format when another trace keeps the shared names`() {
+        val applicationTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"
+        val applicationSpanId = "00f067aa0ba902b7"
+        // Low values show the padding: the brave.* span IDs are written without it
+        val child = TraceContext.newBuilder().traceIdHigh(0x1).traceId(0x2).parentId(0x3).spanId(0x4).sampled(true).build()
+        TraceIds.recordCurrentSpan(TraceIds.APPLICATION_STORAGE, applicationTraceId, applicationSpanId, false)
+        try {
+            val events = CallEvents.capture {
+                profiled {
+                    tracer.toSpan(child).start().finish()
+                }
+            }
+            assertEquals(listOf("00000000000000010000000000000002"), events.values("brave.trace_id"), "brave.trace_id events")
+            assertEquals(listOf("4"), events.values("brave.span_id"), "brave.span_id events")
+            assertEquals(listOf("3"), events.values("brave.parent_id"), "brave.parent_id events")
+            assertEquals(listOf(applicationTraceId), events.values("trace.id"), "trace.id events")
+            assertEquals(listOf(applicationSpanId), events.values("span.id"), "span.id events")
+        } finally {
+            TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, null, null, false)
+        }
+    }
+
+    @Test
     fun `a thread started while a context is current records it in its first call`() {
         // Tracing.newBuilder() keeps the context in an InheritableThreadLocal
         val span = tracer.newTrace().name("inherited").start()
         try {
             val call = current(span).use { onNewThread { finishedCall() } }
-            assertEquals(span.context().traceIdString(), call?.traceId, "traceId")
-            assertEquals(span.context().spanIdString(), call?.spanId, "spanId")
+            assertEquals(span.context().traceIdString(), call.traceId, "traceId")
+            assertEquals(span.context().spanIdString(), call.spanId, "spanId")
         } finally {
             span.finish()
         }
@@ -94,8 +126,8 @@ class BraveTraceIdsTest {
             val span = notInherited.tracer().newTrace().name("not inherited").start()
             try {
                 val call = notInherited.currentTraceContext().newScope(span.context()).use { onNewThread { finishedCall() } }
-                assertNull(call?.traceId, "traceId")
-                assertNull(call?.spanId, "spanId")
+                assertNull(call.traceId, "traceId")
+                assertNull(call.spanId, "spanId")
             } finally {
                 span.finish()
             }

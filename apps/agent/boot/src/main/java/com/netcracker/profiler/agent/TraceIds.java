@@ -54,7 +54,10 @@ public final class TraceIds {
     private static final int PARENT_ID_END = 52;
     private static final int B3_SPAN_ID_LENGTH = 16;
 
-    /** The spans current on this thread, or null while no span has been current on it. */
+    /**
+     * The spans current on this thread, or null while no span has been current on it. A thread that
+     * looked for inherited spans and found none holds {@link #NOTHING_INHERITED} instead of null.
+     */
     private static final ThreadLocal<CurrentSpans> CURRENT_SPANS = new ThreadLocal<CurrentSpans>();
 
     /**
@@ -78,6 +81,13 @@ public final class TraceIds {
      * one, even when it finds nothing.
      */
     private static volatile boolean inheritanceUsed;
+
+    /**
+     * The value of {@link #CURRENT_SPANS} on a thread that found no inherited spans and has not held
+     * a span since. A thread inherits only when it is created, so its later lookups skip
+     * {@link #INHERITED_SPANS}.
+     */
+    private static final CurrentSpans NOTHING_INHERITED = new CurrentSpans(-1);
 
     /**
      * Changes on every configuration reload. Spans remembered under an earlier value are ignored,
@@ -385,7 +395,10 @@ public final class TraceIds {
                 // get() has left an entry, and a thread whose map has entries passes a copy of the
                 // map to every thread it starts. Java 21 does not copy an empty map.
                 INHERITED_SPANS.remove();
+                CURRENT_SPANS.set(NOTHING_INHERITED);
             }
+        } else if (spans == NOTHING_INHERITED) {
+            spans = null;
         }
         int generation = GENERATION.get();
         if (spans != null && spans.generation == generation) {

@@ -14,6 +14,16 @@
             <method>start(long)</method>
             <execute-after>logSpanIds$profiler()</execute-after>
         </rule>
+        <!--
+          From Brave 4.11 to 5.1, start() does not call start(long). Other releases delegate, and the
+          span records its IDs once either way.
+        -->
+        <rule>
+            <class>brave.RealSpan</class>
+            <method>start()</method>
+            <execute-after>logSpanIdsAfterStart$profiler()</execute-after>
+            <do-not-profile/>
+        </rule>
         <rule>
             <class>brave.RealSpan</class>
             <method>tag(String, String)</method>
@@ -26,6 +36,8 @@
           Before 4.6.0 it keeps the context in a field of another type, static from 4.2.0, and
           closes the scope in a lambda. inheritable() arrived in 4.6.0 with the layout the hooks
           read, so these releases record started spans only.
+          The hook runs when newScope returns, after Brave has run its ScopeDecorators. A profiled
+          call that starts and finishes inside a decorator records no span from the new scope.
         -->
         <rule>
             <class>brave.propagation.ThreadLocalCurrentTraceContext</class>
