@@ -84,6 +84,29 @@ class BraveTraceIdsTest {
     }
 
     @Test
+    fun `a span started under an application span of the same trace is recorded`() {
+        // Bridged tracers share the trace: the Brave span is a child of the application's span
+        val applicationTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"
+        val applicationSpanId = "00f067aa0ba902b7"
+        val child = TraceContext.newBuilder()
+            .traceIdHigh(0x4bf92f3577b34da6L).traceId(-0x5c316d62f1f1b8caL)
+            .parentId(0x00f067aa0ba902b7L).spanId(0x7).sampled(true).build()
+        assertEquals(applicationTraceId, child.traceIdString(), "trace ID of the Brave span")
+        TraceIds.recordCurrentSpan(TraceIds.APPLICATION_STORAGE, applicationTraceId, applicationSpanId, false)
+        try {
+            val events = CallEvents.capture {
+                profiled {
+                    tracer.toSpan(child).start().finish()
+                }
+            }
+            assertEquals(listOf(applicationTraceId), events.values("trace.id"), "trace.id events")
+            assertEquals(listOf(applicationSpanId, "0000000000000007"), events.values("span.id"), "span.id events")
+        } finally {
+            TraceIds.restoreCurrentSpan(TraceIds.APPLICATION_STORAGE, null, null, false)
+        }
+    }
+
+    @Test
     fun `the brave parameters keep their format when another trace keeps the shared names`() {
         val applicationTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"
         val applicationSpanId = "00f067aa0ba902b7"
