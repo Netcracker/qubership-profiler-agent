@@ -1,7 +1,9 @@
 package com.netcracker.profiler.tracing
 
 import com.netcracker.profiler.agent.Profiler
+import com.netcracker.profiler.agent.ProfilerData
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.net.URLClassLoader
@@ -99,6 +101,42 @@ class LegacyBraveTest {
             assertEquals(listOf(spanId!!.toString().padStart(16, '0')), events.values("span.id"), "span.id events")
             assertEquals(listOf(traceId), events.values("brave.trace_id"), "brave.trace_id events")
             assertEquals(listOf(spanId), events.values("brave.span_id"), "brave.span_id events")
+        } finally {
+            brave.close()
+        }
+    }
+
+    @Test
+    fun `a 4_19 span started twice with a timestamp writes the brave parameters in both calls`() {
+        val brave = Brave("4.19.3")
+        try {
+            val span = brave.newTrace()
+            val start = brave.spanClass.getMethod("start", Long::class.javaPrimitiveType)
+            val first = CallEvents.capture { profiled("first") { start.invoke(span, 1L) } }
+            val second = CallEvents.capture { profiled("second") { start.invoke(span, 2L) } }
+            val spanId = java.lang.Long.toHexString(brave.contextClass.getMethod("spanId").invoke(brave.context(span)) as Long)
+            assertEquals(listOf(spanId), first.values("brave.span_id"), "brave.span_id events of the first call")
+            assertEquals(listOf(spanId), second.values("brave.span_id"), "brave.span_id events of the second call")
+            brave.spanClass.getMethod("finish").invoke(span)
+        } finally {
+            brave.close()
+        }
+    }
+
+    @Test
+    fun `a 4_19 span started outside a profiled call leaves the thread unregistered`() {
+        val brave = Brave("4.19.3")
+        try {
+            var registered = true
+            val thread = Thread {
+                val span = brave.newTrace()
+                brave.spanClass.getMethod("start").invoke(span)
+                registered = ProfilerData.activeThreads.containsKey(Thread.currentThread())
+                brave.spanClass.getMethod("finish").invoke(span)
+            }
+            thread.start()
+            thread.join()
+            assertFalse(registered, "whether the thread has profiler state")
         } finally {
             brave.close()
         }

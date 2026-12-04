@@ -15,12 +15,13 @@
             <execute-after>logSpanIds$profiler()</execute-after>
         </rule>
         <!--
-          From Brave 4.11 to 5.1, start() does not call start(long). Other releases delegate, and the
-          span records its IDs once either way.
+          From Brave 4.11 to 5.1, start() does not call start(long). Other releases delegate, and each
+          start records the IDs of the span once either way.
         -->
         <rule>
             <class>brave.RealSpan</class>
             <method>start()</method>
+            <execute-before>beforeStart$profiler()</execute-before>
             <execute-after>logSpanIdsAfterStart$profiler()</execute-after>
             <do-not-profile/>
         </rule>

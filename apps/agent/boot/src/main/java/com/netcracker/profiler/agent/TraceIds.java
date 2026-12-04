@@ -371,6 +371,15 @@ public final class TraceIds {
     }
 
     /**
+     * Tells whether a profiled call is in progress on this thread. A hook that runs outside the call
+     * tree checks this instead of {@link Profiler#getState}, which registers the thread and gives it
+     * a buffer.
+     */
+    public static boolean inProfiledCall() {
+        return callState() != null;
+    }
+
+    /**
      * Returns the state of the profiled call on this thread, or null when no call is in progress.
      *
      * <p>Unlike {@link Profiler#getState}, this creates no state, and so no buffer, for a thread

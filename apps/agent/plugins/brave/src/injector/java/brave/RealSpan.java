@@ -7,42 +7,49 @@ import brave.propagation.TraceContext;
 
 public abstract class RealSpan extends Span {
     /**
-     * Set once the IDs of this span are written, so a span reported by both start hooks writes them
-     * once.
+     * Set by the {@code start(long)} hook when it writes the IDs, and cleared when {@code start()}
+     * begins. The {@code start()} hook reads it to tell whether {@code start()} delegated to
+     * {@code start(long)}, so a span started once writes its IDs once, and every separate start
+     * writes them again.
      */
     private boolean spanIdsLogged$profiler;
 
     /** Called after {@code start(long)}, which the rule adds to the call tree. */
     void logSpanIds$profiler() {
         if(Profiler.getState().sp <= 1) return; //Do not log traceId/SpanId if it's created under not profiled code
-        logSpanIdsOnce$profiler();
+        spanIdsLogged$profiler = logSpanIdsNow$profiler();
+    }
+
+    /** Called before {@code start()}. */
+    void beforeStart$profiler() {
+        spanIdsLogged$profiler = false;
     }
 
     /**
      * Called after {@code start()}, which the rule leaves out of the call tree. From 4.11 to 5.1,
      * {@code start()} starts the span without calling {@code start(long)}. Other releases delegate
      * to {@code start(long)}, whose hook has written the IDs by the time this one runs.
+     *
+     * <p>{@code start()} can run outside any profiled call, so the check creates no profiler state
+     * for the thread.</p>
      */
     void logSpanIdsAfterStart$profiler() {
-        if (Profiler.getState().sp == 0) {
+        if (spanIdsLogged$profiler || !TraceIds.inProfiledCall()) {
             return;
         }
-        logSpanIdsOnce$profiler();
+        logSpanIdsNow$profiler();
     }
 
-    private void logSpanIdsOnce$profiler() {
-        if (spanIdsLogged$profiler) {
-            return;
-        }
+    /** Writes the IDs of a sampled span and returns whether it wrote them. */
+    private boolean logSpanIdsNow$profiler() {
         TraceContext context = context();
         if (context == null) {
-            return;
+            return false;
         }
         // The decision is null while it is deferred, and such a span is skipped like an unsampled one
         if (!Boolean.TRUE.equals(context.sampled())) {
-            return;
+            return false;
         }
-        spanIdsLogged$profiler = true;
         String traceId = context.traceIdString();
         // The names every tracer plugin shares. The brave.* parameters below predate them and stay
         // for the searches that already use them, so they are written even when the span of
@@ -56,6 +63,7 @@ public abstract class RealSpan extends Span {
             Profiler.event(Long.toHexString(parentId), "brave.parent_id");
         }
         Profiler.event(Long.toHexString(context.spanId()), "brave.span_id");
+        return true;
     }
 
     void logTag$profiler(String name, String value) {

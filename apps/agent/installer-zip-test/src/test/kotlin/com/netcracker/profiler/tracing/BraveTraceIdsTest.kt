@@ -107,6 +107,35 @@ class BraveTraceIdsTest {
     }
 
     @Test
+    fun `a span started again in a later call writes the brave parameters in both calls`() {
+        val span = tracer.newTrace().name("started twice")
+        try {
+            val first = CallEvents.capture { profiled { span.start(1) } }
+            val second = CallEvents.capture { profiled { span.start(2) } }
+            val spanId = java.lang.Long.toHexString(span.context().spanId())
+            assertEquals(listOf(spanId), first.values("brave.span_id"), "brave.span_id events of the first call")
+            assertEquals(listOf(spanId), second.values("brave.span_id"), "brave.span_id events of the second call")
+        } finally {
+            span.finish()
+        }
+    }
+
+    @Test
+    fun `a context whose sampling is deferred records no span when it becomes current`() {
+        val deferred = TraceContext.newBuilder().traceId(0x5).spanId(0x6).build()
+        val events = CallEvents.capture {
+            profiled {
+                tracing.currentTraceContext().newScope(deferred).use {
+                    Profiler.event("value", "test.param")
+                }
+            }
+        }
+        assertEquals(emptyList<Any?>(), events.values("profiler.plugin.exception"), "profiler.plugin.exception events")
+        assertEquals(emptyList<Any?>(), events.values("trace.id"), "trace.id events")
+        assertEquals(emptyList<Any?>(), events.values("span.id"), "span.id events")
+    }
+
+    @Test
     fun `a thread started while a context is current records it in its first call`() {
         // Tracing.newBuilder() keeps the context in an InheritableThreadLocal
         val span = tracer.newTrace().name("inherited").start()
