@@ -11,7 +11,7 @@ public class SdkSpanBuilder {
     /**
      * Records the parent given to the builder when that parent arrived from another process. The
      * span records it too, but only when the sampler keeps the span, as in the {@code opentelemetry}
-     * plugin.
+     * plugin, and is ranked the same way, see {@link SdkSpan#recordAgentSpan$profiler}.
      */
     public void recordAgentRemoteParent$profiler(Context parent) {
         if (parent == null) {
@@ -20,7 +20,7 @@ public class SdkSpanBuilder {
         Span span = Span.fromContextOrNull(parent);
         SpanContext context = span == null ? null : span.getSpanContext();
         if (context != null && context.isValid() && context.isRemote()) {
-            TraceIds.recordRemoteParent(context.getTraceId(), context.getSpanId());
+            TraceIds.recordStartedSpanRemoteParent(TraceIds.AGENT_STORAGE, context.getTraceId(), context.getSpanId());
         }
     }
 }
