@@ -350,15 +350,49 @@ adversarial:
 	@echo "==> Running the pure-Go adversarial decoder gate..."
 	go test -tags adversarial -count=1 -v ./libs/tests/adversarial/...
 
+# Collector smoke for the gateway (libs/tests/gateway): the test Collector
+# image with both extensions, the dumps-collector image, and the diagtools
+# binary, then the smoke test against them. Needs Docker, Helm, and cgo for
+# diagtools. The image build needs the agent installer, which the smoke never
+# downloads, so an empty file stands in when Gradle has not built it. The
+# target removes that file when the build ends or is interrupted, unless
+# Gradle has written the real installer over it in the meantime.
+GATEWAY_SMOKE_DUMPS_IMAGE ?= gateway-smoke/dumps-collector:dev
+GATEWAY_SMOKE_DIAGTOOLS ?= /tmp/gateway-smoke/diagtools
+INSTALLER_ZIP := apps/agent/installer/build/docker/installer.zip
+
+.PHONY: smoke-gateway smoke-gateway-build load-gateway
+smoke-gateway-build:
+	$(MAKE) -C apps/gateway otelcol-gateway-image
+	cd apps/agent/diagtools && go build -o $(GATEWAY_SMOKE_DIAGTOOLS) .
+	stub=; if [ ! -e $(INSTALLER_ZIP) ]; then \
+		mkdir -p $(dir $(INSTALLER_ZIP)) && : > $(INSTALLER_ZIP) && stub=1; \
+	fi; \
+	trap 'if [ -n "$$stub" ] && [ ! -s $(INSTALLER_ZIP) ]; then rm -f $(INSTALLER_ZIP); fi' EXIT; \
+	trap 'exit 130' INT TERM; \
+	docker build -f apps/dumps-collector/Dockerfile -t $(GATEWAY_SMOKE_DUMPS_IMAGE) .
+
+smoke-gateway: smoke-gateway-build
+	GATEWAY_SMOKE_DUMPS_IMAGE=$(GATEWAY_SMOKE_DUMPS_IMAGE) GATEWAY_SMOKE_DIAGTOOLS=$(GATEWAY_SMOKE_DIAGTOOLS) \
+		go test -tags smoke_gateway -count=1 -timeout 20m -v ./libs/tests/gateway/...
+
+# The 10 GB upload test of the gateway, a release check (plan §14.5), after
+# the in-process per-upload memory test, run without -race.
+load-gateway:
+	cd apps/gateway && go test -count=1 -run TestConcurrentUploadsCostLessThan128KiBEach ./internal/dumps/
+	$(MAKE) -C apps/gateway otelcol-gateway-image
+	go test -tags load -count=1 -timeout 60m -v ./libs/tests/gateway/...
+
 # In-cluster smoke on kind (CI target). For OrbStack localdev:
 #   make kind-smoke KIND_CONTEXT=orbstack KIND_SKIP_LOAD=1
 .PHONY: kind-smoke
 kind-smoke:
 	deploy/kind/kind-smoke.sh
 
-# helm template (monitoring objects ON, so the CRD manifests render too)
-# validated by kubeconform: a local binary when present, docker otherwise;
-# CRD schemas come from the datree catalog.
+# helm template (monitoring objects ON, so the CRD manifests render too; the
+# gateway chart also with its defaults) validated by kubeconform: a local
+# binary when present, docker otherwise; CRD schemas come from the datree
+# catalog.
 .PHONY: helm-lint
 helm-lint:
 	@echo "==> helm lint deploy/charts/profiler-backend..."
@@ -370,6 +404,15 @@ helm-lint:
 		--set metrics.serviceMonitor.enabled=true \
 		--set metrics.prometheusRule.enabled=true \
 		--output-dir .helm-render
+	@echo "==> helm lint deploy/charts/gateway..."
+	helm lint deploy/charts/gateway --set image.tag=lint
+	helm template gateway deploy/charts/gateway --set image.tag=lint \
+		--output-dir .helm-render/gateway-default
+	helm template gateway deploy/charts/gateway --set image.tag=lint \
+		--set metrics.serviceMonitor.enabled=true \
+		--set dumps.enabled=true \
+		--set tcp.enabled=true \
+		--output-dir .helm-render/gateway-all
 	@if command -v kubeconform >/dev/null 2>&1; then \
 		kubeconform -strict -summary \
 			-schema-location default \
@@ -496,3 +539,30 @@ help-profiler-backend:
 	@echo "Help for profiler-backend application:"
 	$(MAKE) -C $(APPS_DIR)/profiler-backend help
 
+
+# =============================================================================
+# GO MODULES
+# =============================================================================
+
+# Every Go module in the repository except apps/agent/diagtools, which Gradle
+# builds. CI and go-modules-check read this list; a new go.mod is added here.
+GO_MODULES := . libs/wire apps/gateway
+# Build tags of the root module's tests under libs/tests. Vetting with them
+# keeps those tests compiling.
+GO_VET_TAGS := smoke,smoke_realagent,smoke_realagent_v313,adversarial,integration,smoke_gateway,load
+
+.PHONY: test-go test-go-race vet-go go-modules-check
+test-go:
+	@set -e; for m in $(GO_MODULES); do echo "==> go test $$m"; (cd $$m && go test ./...); done
+
+# The local equivalent of the CI race runs. -race needs cgo, which a local
+# build may lack.
+test-go-race:
+	@set -e; for m in $(GO_MODULES); do echo "==> go test -race $$m"; (cd $$m && go test -race ./...); done
+
+vet-go:
+	go vet -tags $(GO_VET_TAGS) ./...
+	@set -e; for m in $(filter-out .,$(GO_MODULES)); do echo "==> go vet $$m"; (cd $$m && go vet ./...); done
+
+go-modules-check:
+	scripts/go-modules-check.sh $(GO_MODULES)

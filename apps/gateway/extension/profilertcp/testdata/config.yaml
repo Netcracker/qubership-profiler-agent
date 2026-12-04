@@ -1,0 +1,43 @@
+profiler_tcp/custom:
+  endpoint: 127.0.0.1:11715
+  upstream: profiler-collector-agent.profiler.svc.cluster.local.:1715
+  mode: discard
+  connect_timeout: 2s
+  handshake_timeout: 3s
+  upstream_reply_timeout: 20s
+  idle_timeout: 90s
+  upstream_write_timeout: 5m
+  half_close_timeout: 15s
+  max_connections: 64
+  copy_buffer_size: 16KiB
+  discard:
+    rotation_period: 10m
+    required_rotation_size: 8MiB
+  rules:
+    - match: { service: "billing-*" }
+      mode: passthrough
+  rules_file: /etc/gateway/rules/rules.yaml
+profiler_tcp/unknown_key:
+  max_conns: 1
+profiler_tcp/ambiguous_size:
+  copy_buffer_size: 64KB
+profiler_tcp/null_namespace:
+  rules:
+    - match: { namespace: null }
+      mode: discard
+profiler_tcp/null_match:
+  rules:
+    - match: null
+      mode: discard
+profiler_tcp/null_mode:
+  rules:
+    - match: { pod: "a-*" }
+      mode: null
+profiler_tcp/empty_match:
+  rules:
+    - match: {}
+      mode: discard
+profiler_tcp/empty_namespace:
+  rules:
+    - match: { namespace: "" }
+      mode: discard
