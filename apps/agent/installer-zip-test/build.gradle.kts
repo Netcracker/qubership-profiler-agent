@@ -11,6 +11,20 @@ val installerZipElements = configurations.dependencyScope("installerZipElements"
 private inline fun <reified T : Named> AttributeContainer.attribute(attr: Attribute<T>, value: String) =
     attribute(attr, objects.named<T>(value))
 
+val otelJavaagentElements = configurations.dependencyScope("otelJavaagentElements")
+
+val otelJavaagent = configurations.resolvable("otelJavaagent") {
+    extendsFrom(otelJavaagentElements.get())
+}
+
+// The last 1.x release of the Java agent, so that the hooks on its relocated SDK run on that line as
+// well as on the version bom-testing tracks.
+val otelJavaagent1xElements = configurations.dependencyScope("otelJavaagent1xElements")
+
+val otelJavaagent1x = configurations.resolvable("otelJavaagent1x") {
+    extendsFrom(otelJavaagent1xElements.get())
+}
+
 val installerZip = configurations.resolvable("installerZip") {
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, "javaagent")
@@ -26,6 +40,13 @@ dependencies {
     // host application (e.g. Spring Boot) would, then checks whether the agent's plugin logger
     // still reaches that configuration.
     testImplementation("ch.qos.logback:logback-classic")
+    // Runs under the agent, so the opentelemetry plugin instruments it as it would in an application
+    testImplementation("io.opentelemetry:opentelemetry-sdk-trace")
+    // ServletTraceHeadersTest builds a request from the interface at run time
+    testRuntimeOnly("jakarta.servlet:jakarta.servlet-api")
+    otelJavaagentElements(platform(projects.bomTesting))
+    otelJavaagentElements("io.opentelemetry.javaagent:opentelemetry-javaagent")
+    otelJavaagent1xElements("io.opentelemetry.javaagent:opentelemetry-javaagent:1.33.6")
 }
 
 val profilerHome = layout.buildDirectory.dir("profiler-home")
@@ -35,11 +56,17 @@ val extractInstaller by tasks.registering(Sync::class) {
     from(installerZip.get().elements.map { zips -> zips.map { zipTree(it) } })
 }
 
-tasks.test {
+// The tests that need the OpenTelemetry Java agent beside the profiler. They run in a task of their
+// own, because the agent changes what every other test in the JVM sees.
+val otelJavaagentTag = "otel-javaagent"
+
+fun Test.attachProfiler(dumpDirName: String) {
     dependsOn(extractInstaller)
+    // The tests run the agent from here, so a change to the agent has to run them again
+    inputs.dir(profilerHome).withPropertyName("profilerHome")
     systemProperty("com.netcracker.profiler.agent.LocalBuffer.SIZE", "16")
     // Execute tests with profiler
-    val dumpHome = layout.buildDirectory.dir("dump")
+    val dumpHome = layout.buildDirectory.dir(dumpDirName)
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
             listOf(
@@ -48,4 +75,55 @@ tasks.test {
             )
         }
     )
+}
+
+tasks.test {
+    attachProfiler("dump")
+    useJUnitPlatform {
+        excludeTags(otelJavaagentTag)
+    }
+}
+
+fun Test.attachOtelJavaagent(javaagent: Configuration) {
+    group = LifecycleBasePlugin.VERIFICATION_GROUP
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform {
+        // build-logic has already added the caller's includeTestTags filter. Adding this tag beside
+        // it would run the caller's tests with both agents too, so the two are intersected.
+        val callerTags = includeTags.toList()
+        includeTags = setOf(
+            if (callerTags.isEmpty()) otelJavaagentTag else "(${callerTags.joinToString(" | ")}) & $otelJavaagentTag"
+        )
+    }
+    inputs.files(javaagent).withPropertyName("otelJavaagent").withNormalizer(ClasspathNormalizer::class)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-javaagent:${javaagent.files.single { it.name.startsWith("opentelemetry-javaagent-") }.absolutePath}",
+                // Nothing listens for telemetry in a test run
+                "-Dotel.traces.exporter=none",
+                "-Dotel.metrics.exporter=none",
+                "-Dotel.logs.exporter=none",
+            )
+        }
+    )
+}
+
+val otelJavaagentTest by tasks.registering(Test::class) {
+    description = "Runs the tests that need the profiler and the OpenTelemetry Java agent attached together"
+    // The profiler goes first: it has to register its transformer before the OpenTelemetry agent
+    // loads the context classes the opentelemetry plugin instruments.
+    attachProfiler("dump-otel-javaagent")
+    attachOtelJavaagent(otelJavaagent.get())
+}
+
+val otelJavaagent1xTest by tasks.registering(Test::class) {
+    description = "Runs the tests that need the profiler and the OpenTelemetry Java agent 1.33.6 attached together"
+    attachProfiler("dump-otel-javaagent-1x")
+    attachOtelJavaagent(otelJavaagent1x.get())
+}
+
+tasks.check {
+    dependsOn(otelJavaagentTest, otelJavaagent1xTest)
 }
