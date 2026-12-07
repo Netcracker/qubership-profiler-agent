@@ -17,6 +17,9 @@
         <!--
           From Brave 4.11 to 5.1, start() does not call start(long). Other releases delegate, and each
           start records the IDs of the span once either way.
+          The first rule that matches a method wins, so a brave.override.xml rule for start() that
+          follows <include>super</include> never runs. Move such a rule before the include and give
+          it both callbacks of this rule, or spans that start() starts record no IDs.
         -->
         <rule>
             <class>brave.RealSpan</class>

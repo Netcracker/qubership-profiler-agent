@@ -275,6 +275,24 @@ class BraveTraceIdsTest {
     }
 
     @Test
+    fun `a call that starts after the context was cleared records no span`() {
+        val span = tracer.newTrace().name("cleared").start()
+        try {
+            current(span).use {
+                val before = finishedCall()
+                assertEquals(span.context().traceIdString(), before.traceId, "traceId before clear()")
+                assertEquals(span.context().spanIdString(), before.spanId, "spanId before clear()")
+                (tracing.currentTraceContext() as ThreadLocalCurrentTraceContext).clear()
+                val after = finishedCall()
+                assertNull(after.traceId, "traceId after clear()")
+                assertNull(after.spanId, "spanId after clear()")
+            }
+        } finally {
+            span.finish()
+        }
+    }
+
+    @Test
     fun `a call that starts under no context records no span`() {
         val span = tracer.newTrace().name("outer").start()
         try {

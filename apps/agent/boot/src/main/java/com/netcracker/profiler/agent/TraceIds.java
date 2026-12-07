@@ -67,6 +67,12 @@ public final class TraceIds {
      *
      * <p>{@code CURRENT_SPANS} is a plain {@code ThreadLocal}, so a thread whose spans no new thread
      * inherits gets no inheritable thread-local map from the profiler, and its children copy none.</p>
+     *
+     * <p>Once set, the entry stays for the life of the thread, including after the last inheritable
+     * span is cleared. A thread started after that copies the entry with a null value and drops it
+     * on its first lookup. Removing the entry instead would make the next inheritable span set it
+     * again, and {@code ThreadLocalMap.set} allocates a new entry each time. On a pooled worker that
+     * happens at every outermost scope, far more often than the worker starts a thread.</p>
      */
     private static final ThreadLocal<CurrentSpans> INHERITED_SPANS = new InheritableThreadLocal<CurrentSpans>() {
         @Override
