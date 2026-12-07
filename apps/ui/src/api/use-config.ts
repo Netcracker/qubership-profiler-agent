@@ -22,7 +22,10 @@ function useFetchedConfig(enabled: boolean): ConfigState {
     const controller = new AbortController();
     setState({ kind: 'loading' });
     fetchConfig(controller.signal)
-      .then((config) => setState({ kind: 'ready', config }))
+      .then((config) => {
+        if (controller.signal.aborted) return; // unmounted while the body was read
+        setState({ kind: 'ready', config });
+      })
       .catch((e: unknown) => {
         if (controller.signal.aborted) return;
         setState({ kind: 'error', message: e instanceof Error ? e.message : String(e), retry });
