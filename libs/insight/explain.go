@@ -161,10 +161,15 @@ func (c *Client) Explain(ctx context.Context, in ExplainInput) (ExplainResult, e
 		return ExplainResult{}, err
 	}
 	call, partial, err := c.callRow(ctx, ref)
-	if err != nil {
-		return ExplainResult{}, err
-	}
+	var apiErr *APIError
 	switch {
+	case errors.As(err, &apiErr):
+		// The tree is already read; a rejected row lookup costs only the
+		// header metrics, not the explanation.
+		res.Notes = append(res.Notes, "the call's row could not be read ("+apiErr.Error()+
+			"), so CPU and wait times are missing")
+	case err != nil:
+		return ExplainResult{}, err
 	case call == nil && len(partial) > 0:
 		res.Notes = append(res.Notes, "the call's row is missing because a source failed ("+
 			strings.Join(partial, "; ")+"), so CPU and wait times are missing; a retry may find it")
@@ -175,8 +180,9 @@ func (c *Client) Explain(ctx context.Context, in ExplainInput) (ExplainResult, e
 	return res, nil
 }
 
-// callRow finds the call's /calls row: one millisecond of one pod, which no
-// guard rejects and every tier answers cheaply. More than a page of calls can
+// callRow finds the call's /calls row: one millisecond of one pod. The hot
+// tier answers it cheaply, but the cold tier lists every file of the hour,
+// so the cost guard can still reject it. More than a page of calls can
 // share that millisecond, and a page can be empty mid-listing (02 §2.3.1), so
 // it follows next_cursor until the row turns up or the listing ends. It also
 // returns the partial reasons of the pages it read, which explain a row

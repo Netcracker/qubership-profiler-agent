@@ -218,7 +218,8 @@ func (c *Client) getOnce(ctx context.Context, path string, query url.Values, hea
 		req.Header[name] = vs
 	}
 	req.Header.Set("Accept", "application/json")
-	credential, err := c.credential.Credential(ctx)
+	// The lookup runs under the request timeout, like the request itself.
+	credential, err := c.credential.Credential(reqCtx)
 	if err != nil {
 		return nil, errors.Wrap(err, "get credential")
 	}

@@ -186,7 +186,7 @@ func writeExplain(w io.Writer, res insight.ExplainResult) error {
 		if c.Error {
 			errText = ", failed"
 		}
-		out.printf("  duration %d ms, cpu %d ms, wait %d ms, queue %d ms, gc suspension %d ms%s\n",
+		out.printf("  duration %d ms, cpu %d ms, wait %d ms, queue %d ms, suspension %d ms%s\n",
 			c.DurationMs, c.CPUMs, c.WaitMs, c.QueueWaitMs, c.SuspendMs, errText)
 	}
 	out.printf("Focus: #%d %s\n", res.FocusNode, safe(res.Focus))
@@ -234,7 +234,7 @@ func writePath(out *errWriter, n *insight.PathNode, depth int) {
 	indent := strings.Repeat("  ", depth)
 	line := fmt.Sprintf("%s#%d %s  %d, %d, x%d", indent, n.Node, safe(n.Method), n.TotalMs, n.SelfMs, n.Executions)
 	if n.SuspendMs > 0 {
-		line += fmt.Sprintf(", gc %d", n.SuspendMs)
+		line += fmt.Sprintf(", susp %d", n.SuspendMs)
 	}
 	if n.Skipped > 0 {
 		line += fmt.Sprintf("  [%d pass-through frames above]", n.Skipped)

@@ -42,9 +42,12 @@ func (s *Service) hasNarrowingFilter(q model.CallsQuery) bool {
 }
 
 // suggestedFilters lists the narrowing filters the query does not use yet.
-func suggestedFilters(q model.CallsQuery) []string {
+// Identity filters admit a query past the span layer only: cold object keys
+// carry the hour and the class but no pod (01 §7), so they leave the cost
+// layer's estimate unchanged.
+func suggestedFilters(q model.CallsQuery, identity bool) []string {
 	var out []string
-	if !q.IdentityFilter() {
+	if identity && !q.IdentityFilter() {
 		out = append(out, "pod", "namespace", "service")
 	}
 	if _, ok := q.RetentionClassSet(); !ok {
@@ -106,7 +109,7 @@ func (s *Service) guardSpan(q model.CallsQuery, wideLimit, podLimit time.Duratio
 		Layer: guardLayerSpan,
 		Detail: fmt.Sprintf("time span %s exceeds PROFILER_WIDE_RANGE_LIMIT %s and no file-pruning filter is present",
 			spanText(span, overflow), wideLimit),
-		SuggestedFilters: suggestedFilters(q),
+		SuggestedFilters: suggestedFilters(q, true),
 	}
 }
 
@@ -150,7 +153,7 @@ func guardCost(q model.CallsQuery, files []cold.FileRef, maxFiles int, maxBytes 
 		Layer: guardLayerCost,
 		Detail: fmt.Sprintf("estimated scan of %d files / %d bytes exceeds PROFILER_MAX_SCAN_FILES %d / PROFILER_MAX_SCAN_BYTES %d",
 			len(files), totalBytes, maxFiles, maxBytes),
-		SuggestedFilters: suggestedFilters(q),
+		SuggestedFilters: suggestedFilters(q, false),
 		EstimatedFiles:   len(files),
 		EstimatedBytes:   totalBytes,
 		ByClass:          byClass,

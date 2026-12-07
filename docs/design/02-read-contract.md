@@ -916,7 +916,7 @@ Partial results (some sources failed but some succeeded) are NOT errors — `par
 
 The two wide-query rejections (§2.3.2) extend the Problem Details body so a client can render a guided prompt instead of a bare error:
 
-- `suggested_filters` — the narrowing filters that would admit the query (`pod`, `retention_class`, `duration_min_ms`, `error_only`). A build with the filter model (§2.3.3) also suggests `namespace` and `service`;
+- `suggested_filters` — the narrowing filters that would admit the query (`pod`, `retention_class`, `duration_min_ms`, `error_only`). A build with the filter model (§2.3.3) also suggests `namespace` and `service`. The cost layer suggests only the class-axis filters: cold object keys carry no pod (`01-write-contract.md` §7), so an identity filter leaves its estimate unchanged;
 - `estimated_files` / `estimated_bytes` — the scan the query would have cost (cost layer only);
 - `by_class` — `estimated_bytes` split by `retention_class`, so the UI can point at the dominant class.
 

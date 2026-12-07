@@ -365,6 +365,10 @@ func TestQueryTooWideNamesTheDominantClass(t *testing.T) {
 	c, _ := newReplay(t, nil, reply{status: 400, fixture: "problem_query_too_wide.json"})
 	_, err := c.Calls(context.Background(), CallsInput{})
 	assert.ErrorContains(t, err, "Estimated scan by class: short_clean 3072 MiB, long_clean 100 MiB")
+
+	noFilter := &APIError{Code: CodeQueryTooWide, Detail: "estimated scan exceeds the limit"}
+	assert.EqualError(t, noFilter, "the query is too wide to scan: estimated scan exceeds the limit. Shorten the window",
+		"with no filter left to add, the window is what to narrow")
 }
 
 func TestReadBudgetExhaustedIsRetriedOnce(t *testing.T) {
@@ -377,7 +381,7 @@ func TestReadBudgetExhaustedIsRetriedOnce(t *testing.T) {
 
 	c, r = newReplay(t, nil, busy, busy)
 	_, err = c.Calls(context.Background(), CallsInput{})
-	assert.EqualError(t, err, "the profiler is busy: the client already retried once after 0s; "+
+	assert.EqualError(t, err, "the profiler is busy: the client already retried once; "+
 		"narrow the query or retry later (exhausted)")
 	assert.Len(t, r.reqs, 2, "no second retry")
 
@@ -385,6 +389,12 @@ func TestReadBudgetExhaustedIsRetriedOnce(t *testing.T) {
 	_, err = c.Calls(context.Background(), CallsInput{})
 	assert.EqualError(t, err, "the profiler is busy: narrow the query or retry after 1m0s (exhausted)")
 	assert.Len(t, r.reqs, 1, "a Retry-After past the cap fails at once")
+
+	// F45 of the PR 1092 review: the delay is guidance for the next attempt,
+	// not time the client already waited.
+	retried := &APIError{Code: CodeReadBudgetExhausted, Detail: "exhausted", RetryAfter: 9 * time.Second, Retried: true}
+	assert.EqualError(t, retried, "the profiler is busy: the client already retried once; "+
+		"narrow the query or retry after 9s (exhausted)")
 }
 
 // TestReadBudgetRetryWaitsForRetryAfter pins F32 of the PR 1092 review: the
@@ -653,6 +663,41 @@ func TestCredentialSourceCanBeReplaced(t *testing.T) {
 	_, err := c.Services(context.Background(), ServicesInput{})
 	require.NoError(t, err)
 	assert.Equal(t, "Bearer service", r.reqs[0].Header.Get("Authorization"))
+}
+
+type credentialFunc func(context.Context) (string, error)
+
+func (f credentialFunc) Credential(ctx context.Context) (string, error) { return f(ctx) }
+
+// TestCredentialLookupRunsUnderTheRequestTimeout pins F47 of the PR 1092
+// review: a context-aware lookup cannot outlast the request timeout.
+func TestCredentialLookupRunsUnderTheRequestTimeout(t *testing.T) {
+	var deadline time.Time
+	var hasDeadline bool
+	lookup := credentialFunc(func(ctx context.Context) (string, error) {
+		deadline, hasDeadline = ctx.Deadline()
+		return "", nil
+	})
+	c, _ := newReplay(t, []Option{WithCredentialSource(lookup), WithRequestTimeout(time.Minute)}, ok("pods.json"))
+	_, err := c.Services(context.Background(), ServicesInput{})
+	require.NoError(t, err)
+	require.True(t, hasDeadline, "the lookup sees the request timeout")
+	assert.WithinDuration(t, time.Now().Add(time.Minute), deadline, 10*time.Second)
+}
+
+// TestServicesKeepsThePartialWarning pins F46 of the PR 1092 review: a pod
+// that survived and the source that failed both reach the result.
+func TestServicesKeepsThePartialWarning(t *testing.T) {
+	body := []byte(`{"pods": [{"namespace": "prod", "service": "billing", "pod": "billing-7f8c",
+		"restart_time_ms": 1760420000000, "time_min_ms": 1760431000000, "time_max_ms": 1760433600000}],
+		"partial": true, "partial_reasons": ["collector 10.0.0.7 pods: timeout"]}`)
+	c, _ := newReplay(t, nil, reply{status: http.StatusOK, body: body})
+	res, err := c.Services(context.Background(), ServicesInput{})
+	require.NoError(t, err)
+	require.Len(t, res.Namespaces, 1)
+	require.Len(t, res.Namespaces[0].Services, 1)
+	assert.Equal(t, "billing-7f8c", res.Namespaces[0].Services[0].Pods[0].Name)
+	assert.Equal(t, []string{"collector 10.0.0.7 pods: timeout"}, res.Partial)
 }
 
 func TestAuthorizerSeesTheNamespacesOfTheConditions(t *testing.T) {

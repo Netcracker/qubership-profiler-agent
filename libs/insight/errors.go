@@ -62,14 +62,14 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) busyMessage() string {
-	var when string
-	switch {
-	case e.Retried:
-		when = fmt.Sprintf("the client already retried once after %s; narrow the query or retry later", e.RetryAfter)
-	case e.RetryAfter > 0:
+	// RetryAfter is the latest answer's: guidance for the next attempt, not
+	// the time the client already waited.
+	when := "narrow the query or retry later"
+	if e.RetryAfter > 0 {
 		when = fmt.Sprintf("narrow the query or retry after %s", e.RetryAfter)
-	default:
-		when = "narrow the query or retry later"
+	}
+	if e.Retried {
+		when = "the client already retried once; " + when
 	}
 	return "the profiler is busy: " + when + " (" + e.Detail + ")"
 }
@@ -100,6 +100,8 @@ func (e *APIError) tooWideMessage() string {
 		}
 		b.WriteString(". Add one of these conditions or shorten the window: ")
 		b.WriteString(strings.Join(adds, ", "))
+	} else {
+		b.WriteString(". Shorten the window")
 	}
 	if len(e.ByClass) > 0 {
 		classes := make([]string, 0, len(e.ByClass))

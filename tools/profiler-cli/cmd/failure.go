@@ -38,8 +38,8 @@ type failure struct {
 	EstimatedFiles   *int             `json:"estimated_files,omitempty"`
 	EstimatedBytes   *int64           `json:"estimated_bytes,omitempty"`
 	ByClass          map[string]int64 `json:"by_class,omitempty"`
-	// RetryAfterSeconds is the Retry-After of a busy answer; Retried says the
-	// client already retried once after it.
+	// RetryAfterSeconds is the Retry-After of the last busy answer; Retried
+	// says the client already retried once.
 	RetryAfterSeconds *int `json:"retry_after_seconds,omitempty"`
 	Retried           bool `json:"retried,omitempty"`
 }

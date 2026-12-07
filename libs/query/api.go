@@ -382,7 +382,7 @@ func (s *Service) sendBudgetRejection(c echo.Context, endpoint string, cause err
 	p := problem{Problem: httpproblem.New(http.StatusServiceUnavailable,
 		httpproblem.CodeReadBudgetExhausted, "read memory budget exhausted", detail)}
 	if q != nil {
-		p.SuggestedFilters = suggestedFilters(*q)
+		p.SuggestedFilters = suggestedFilters(*q, true)
 	}
 	if disc != nil {
 		files, totalBytes, byClass := scanEstimate(disc.Files)

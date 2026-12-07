@@ -23,8 +23,9 @@ job) with its call tree. The `profiler` CLI reads that data from the profiler's 
    export PROFILER_URL=http://localhost:8080
    ```
 
-3. Check the connection with `profiler services --since 1h`. It lists the namespaces, services, and pods that have
-   data, one row per pod restart.
+3. Check the connection with `profiler services --since 1h`. It lists the namespaces, services, and pods, one row
+   per pod restart whose first-to-last call range overlaps the window. A listed pod can still have no call inside
+   the window.
 
 Add `--json` to any command for the full typed result.
 
@@ -103,8 +104,10 @@ so the CLI checks first and fails with `predates the filter model` rather than l
 ## Reading the output
 
 - **Queue wait** is time the call spent queued before it started, usually behind a full thread pool.
-- **GC suspension.** When it is a large share of the duration, the call was slowed by GC rather than by its own
-  code. A hot-path node that was suspended shows that time as `gc`; a node without `gc` was not suspended.
+- **Suspension** is time the whole JVM was paused while the call ran, in a stop-the-world pause such as GC or JIT.
+  The profiler records when the pauses happened, not their cause, so do not blame GC from this number alone. When it
+  is a large share of the duration, the call was slowed by a pause rather than by its own code. A hot-path node that
+  was suspended shows that time as `susp`; a node without `susp` was not suspended.
 - **Executions.** `x90` is how often the method ran at that place in the tree, for the whole call. On a fast node
   under a slow parent it is a loop or an N+1 query; the cost is the count, not one execution.
 - **Collapsed and hidden nodes.** `[3 pass-through frames above]` means frames that only passed the time down
@@ -138,7 +141,8 @@ so the CLI checks first and fails with `predates the filter model` rather than l
 
 ## Limits
 
-- The profiler has no thread dumps, heap dumps, or GC logs here; GC shows up only as suspension time.
+- The profiler has no thread dumps, heap dumps, or GC logs here; a GC pause shows up only as suspension time,
+  without its cause.
 - Fast successful calls are kept for a short time (two days by default); slow and failed calls are kept longer. An
   old fast call may be gone.
 - `request_id` and `trace_id` exist only when the service received the header or ran under a supported tracer.

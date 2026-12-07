@@ -641,6 +641,21 @@ func TestExplainStopsAtARepeatedCursor(t *testing.T) {
 	assert.Contains(t, res.Notes, "the call's row was not found, so CPU and wait times are missing")
 }
 
+// TestExplainKeepsTheTreeWhenTheRowIsRejected pins F40 of the PR 1092
+// review: a guard that rejects the row lookup costs the header metrics, not
+// the tree already read.
+func TestExplainKeepsTheTreeWhenTheRowIsRejected(t *testing.T) {
+	c, _ := newReplay(t, nil, reply{status: http.StatusOK, body: callRowTree()},
+		reply{status: http.StatusBadRequest, fixture: "problem_query_too_wide.json"})
+	res, err := c.Explain(context.Background(), ExplainInput{Ref: explainRowRef})
+	require.NoError(t, err)
+	assert.Nil(t, res.Call)
+	assert.NotNil(t, res.HotPath)
+	require.Len(t, res.Notes, 1)
+	assert.Contains(t, res.Notes[0], "the call's row could not be read (the query is too wide to scan")
+	assert.Contains(t, res.Notes[0], "so CPU and wait times are missing")
+}
+
 // TestExplainNamesTheFailedSourceOfAMissingRow: a row missing from a partial
 // page is a source failure worth a retry, not a fact about the call.
 func TestExplainNamesTheFailedSourceOfAMissingRow(t *testing.T) {

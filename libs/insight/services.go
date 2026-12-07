@@ -19,8 +19,10 @@ type ServicesInput struct {
 	Filters Filters
 }
 
-// ServicesResult lists the namespaces, services, and pods with profiling data
-// in the window.
+// ServicesResult lists the pod restarts whose observed calls, from the first
+// to the last, span time that overlaps the window, grouped by namespace and
+// service. A restart is listed when its first call is before the window and
+// its last after it, so a listed pod can still have no call in the window.
 type ServicesResult struct {
 	Window     ResolvedWindow `json:"window"`
 	Namespaces []Namespace    `json:"namespaces"`
@@ -57,8 +59,9 @@ type podsResponse struct {
 	PartialReasons []string         `json:"partial_reasons"`
 }
 
-// Services lists what has profiling data in the window: the first step of
-// every investigation, so an agent learns the namespace and service names.
+// Services lists the pod restarts whose observed call range overlaps the
+// window: the first step of every investigation, so an agent learns the
+// namespace and service names.
 func (c *Client) Services(ctx context.Context, in ServicesInput) (ServicesResult, error) {
 	window, err := in.Window.Resolve()
 	if err != nil {
