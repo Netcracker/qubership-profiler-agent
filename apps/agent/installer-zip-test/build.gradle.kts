@@ -25,6 +25,33 @@ val otelJavaagent1x = configurations.resolvable("otelJavaagent1x") {
     extendsFrom(otelJavaagent1xElements.get())
 }
 
+// OpenTracing releases older than the 0.33.0 that jaeger-core brings in. LegacyOpenTracingTest loads
+// each in a class loader of its own, so the scope manager runs under the agent at that release.
+val legacyOpenTracing = listOf("0.31.0", "0.32.0").associateWith { version ->
+    val name = "openTracing" + version.replace('.', '_')
+    val declared = configurations.dependencyScope("${name}Elements")
+    dependencies.add(declared.name, "io.opentracing:opentracing-util:$version")
+    configurations.resolvable(name) { extendsFrom(declared.get()) }
+}
+
+// Brave releases that LegacyBraveTest runs under the agent. The brave plugin leaves the
+// CurrentTraceContext.Default of 4.5.0 alone. The injector still adds its method to the class, and the
+// method reads a field this release lacks, so the plugin's instrumentation test cannot check it.
+// In 4.19.3, start() starts the span without calling start(long). Its Tracing.Builder declares methods
+// that take the optional zipkin v1 and reporter v1 types, and reflection on the class loads them.
+val legacyBrave = mapOf(
+    "4.5.0" to listOf(),
+    "4.19.3" to listOf("io.zipkin.java:zipkin:2.8.4", "io.zipkin.reporter:zipkin-reporter:1.1.2"),
+).mapValues { (version, optional) ->
+    val name = "brave" + version.replace('.', '_')
+    val declared = configurations.dependencyScope("${name}Elements")
+    dependencies.add(declared.name, "io.zipkin.brave:brave:$version")
+    for (dependency in optional) {
+        dependencies.add(declared.name, dependency)
+    }
+    configurations.resolvable(name) { extendsFrom(declared.get()) }
+}
+
 val installerZip = configurations.resolvable("installerZip") {
     attributes {
         attribute(Usage.USAGE_ATTRIBUTE, "javaagent")
@@ -42,6 +69,8 @@ dependencies {
     testImplementation("ch.qos.logback:logback-classic")
     // Runs under the agent, so the opentelemetry plugin instruments it as it would in an application
     testImplementation("io.opentelemetry:opentelemetry-sdk-trace")
+    testImplementation("io.jaegertracing:jaeger-core")
+    testImplementation("io.zipkin.brave:brave")
     // ServletTraceHeadersTest builds a request from the interface at run time
     testRuntimeOnly("jakarta.servlet:jakarta.servlet-api")
     otelJavaagentElements(platform(projects.bomTesting))
@@ -79,6 +108,18 @@ fun Test.attachProfiler(dumpDirName: String) {
 
 tasks.test {
     attachProfiler("dump")
+    for ((version, classpath) in legacyOpenTracing) {
+        inputs.files(classpath).withPropertyName("openTracing$version").withNormalizer(ClasspathNormalizer::class)
+        jvmArgumentProviders.add(
+            CommandLineArgumentProvider { listOf("-Dopentracing.$version.classpath=${classpath.get().asPath}") }
+        )
+    }
+    for ((version, classpath) in legacyBrave) {
+        inputs.files(classpath).withPropertyName("brave$version").withNormalizer(ClasspathNormalizer::class)
+        jvmArgumentProviders.add(
+            CommandLineArgumentProvider { listOf("-Dbrave.$version.classpath=${classpath.get().asPath}") }
+        )
+    }
     useJUnitPlatform {
         excludeTags(otelJavaagentTag)
     }

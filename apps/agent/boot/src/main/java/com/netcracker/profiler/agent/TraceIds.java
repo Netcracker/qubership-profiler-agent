@@ -16,6 +16,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * thread, and a call that stays in the dump records the span it started under. A call shorter than
  * {@code minimal_logged_duration} that writes no event is dropped, and records nothing.</p>
  *
+ * <p>A storage whose context a new thread inherits, as the default one in Brave does, says so when
+ * it reports a span. A thread started while such a span is current starts with that span
+ * remembered, so its first call records it although nothing makes a context current on it.</p>
+ *
  * <p>The remembered span is kept apart from {@link LocalState}, and no method here creates one. A
  * thread that only passes contexts along, such as a virtual thread that runs a single task, gets no
  * profiler buffer.</p>
@@ -26,10 +30,36 @@ public final class TraceIds {
     public static final String PARENT_SPAN_ID = "parent.span.id";
     private static final String END_TO_END_ID = "end.to.end.id";
 
+    /*
+     * The context storages a current span is reported from. Plugin code compiled against a released
+     * agent has their values inlined, so a released value never changes. STORAGES_BY_RANK sets the
+     * order in which a call prefers their spans.
+     */
     /** The default context storage of the OpenTelemetry API that the application brings. */
     public static final int APPLICATION_STORAGE = 0;
     /** The relocated context storage of the OpenTelemetry Java agent. */
     public static final int AGENT_STORAGE = 1;
+    /**
+     * The current trace context of Brave: {@code ThreadLocalCurrentTraceContext}, or
+     * {@code CurrentTraceContext.Default} before Brave 5.2.0.
+     */
+    public static final int BRAVE_STORAGE = 2;
+    /** The default scope manager of OpenTracing, {@code ThreadLocalScopeManager}, which Jaeger uses. */
+    public static final int OPENTRACING_STORAGE = 3;
+    private static final int STORAGE_COUNT = 4;
+
+    /** The storages in the order a call prefers their spans, see {@link CurrentSpans#preferredStorage}. */
+    private static final int[] STORAGES_BY_RANK = {
+            APPLICATION_STORAGE, BRAVE_STORAGE, OPENTRACING_STORAGE, AGENT_STORAGE
+    };
+    /** The position of each storage in {@link #STORAGES_BY_RANK}. */
+    private static final int[] RANKS = new int[STORAGE_COUNT];
+
+    static {
+        for (int rank = 0; rank < STORAGE_COUNT; rank++) {
+            RANKS[STORAGES_BY_RANK[rank]] = rank;
+        }
+    }
 
     private static final int TRACEPARENT_LENGTH = 55;
     private static final int TRACE_ID_START = 3;
@@ -38,8 +68,46 @@ public final class TraceIds {
     private static final int PARENT_ID_END = 52;
     private static final int B3_SPAN_ID_LENGTH = 16;
 
-    /** The spans current on this thread, or null while no span has been current on it. */
+    /**
+     * The spans current on this thread, or null while no span has been current on it. A thread that
+     * looked for inherited spans and found none holds {@link #NOTHING_INHERITED} instead of null.
+     */
     private static final ThreadLocal<CurrentSpans> CURRENT_SPANS = new ThreadLocal<CurrentSpans>();
+
+    /**
+     * The spans of a thread that has held a span of an inheritable storage: the same object as
+     * {@link #CURRENT_SPANS}. A new thread starts with the spans of the storages that its parent
+     * marked inheritable, and takes them over on its first lookup, see {@link #currentSpans}.
+     *
+     * <p>{@code CURRENT_SPANS} is a plain {@code ThreadLocal}, so a thread whose spans no new thread
+     * inherits gets no inheritable thread-local map from the profiler, and its children copy none.</p>
+     *
+     * <p>Once set, the entry stays for the life of the thread, including after the last inheritable
+     * span is cleared. A thread started after that copies the entry with a null value and drops it
+     * on its first lookup. Removing the entry instead would make the next inheritable span set it
+     * again, and {@code ThreadLocalMap.set} allocates a new entry each time. On a pooled worker that
+     * happens at every outermost scope, far more often than the worker starts a thread.</p>
+     */
+    private static final ThreadLocal<CurrentSpans> INHERITED_SPANS = new InheritableThreadLocal<CurrentSpans>() {
+        @Override
+        protected CurrentSpans childValue(CurrentSpans parent) {
+            return parent == null ? null : parent.inheritableCopy();
+        }
+    };
+
+    /**
+     * Set once a storage has reported a span that new threads inherit. Until then no thread looks
+     * at {@link #INHERITED_SPANS}: a lookup gives a thread that has no inheritable thread-local map
+     * one, even when it finds nothing.
+     */
+    private static volatile boolean inheritanceUsed;
+
+    /**
+     * The value of {@link #CURRENT_SPANS} on a thread that found no inherited spans and has not held
+     * a span since. A thread inherits only when it is created, so its later lookups skip
+     * {@link #INHERITED_SPANS}.
+     */
+    private static final CurrentSpans NOTHING_INHERITED = new CurrentSpans(-1);
 
     /**
      * Changes on every configuration reload. Spans remembered under an earlier value are ignored,
@@ -94,6 +162,46 @@ public final class TraceIds {
     }
 
     /**
+     * Records a span that a tracer has just started, unless a storage that ranks before the tracer's
+     * own holds a span of another trace.
+     *
+     * <p>The ranking is the one {@link #recordCurrentSpan} applies. An application can start a span
+     * of one tracer while the span of another tracer is current, and the call then keeps the trace
+     * of the storage that ranks first. A span of the same trace, as a bridge between two tracers
+     * creates, is recorded.</p>
+     *
+     * @param storage the storage the tracer makes its spans current in, one of the
+     *     {@code *_STORAGE} constants
+     * @param traceId the trace the span belongs to
+     * @param spanId the span
+     */
+    public static void recordStartedSpan(int storage, String traceId, String spanId) {
+        LocalState state = callState();
+        if (state == null) {
+            return;
+        }
+        recordSpanAtCallStart(state);
+        CurrentSpans spans = currentSpans(false);
+        if (spans != null && spans.outrankedByAnotherTrace(storage, traceId)) {
+            return;
+        }
+        recordSpan(state, traceId, spanId);
+    }
+
+    /**
+     * Returns the ID as 16 lowercase hex characters, zero-padded on the left: the form that B3 and
+     * W3C Trace Context use on the wire.
+     */
+    public static String toSpanIdString(long spanId) {
+        char[] chars = new char[16];
+        for (int i = 15; i >= 0; i--) {
+            chars[i] = Character.forDigit((int) (spanId & 0xf), 16);
+            spanId >>>= 4;
+        }
+        return new String(chars);
+    }
+
+    /**
      * Records a span whose OpenTelemetry span context is remote, usually the span of the caller that
      * propagated its context to this process. It becomes {@code parent.span.id}.
      *
@@ -114,6 +222,29 @@ public final class TraceIds {
     }
 
     /**
+     * Records the remote parent of a span that a tracer has just started, unless a storage that
+     * ranks before the tracer's own holds a span of another trace, as {@link #recordStartedSpan}
+     * does for the span itself.
+     *
+     * @param storage the storage the tracer makes its spans current in, one of the
+     *     {@code *_STORAGE} constants
+     * @param traceId the trace the caller's span belongs to
+     * @param parentSpanId the caller's span
+     */
+    public static void recordStartedSpanRemoteParent(int storage, String traceId, String parentSpanId) {
+        LocalState state = callState();
+        if (state == null) {
+            return;
+        }
+        recordSpanAtCallStart(state);
+        CurrentSpans spans = currentSpans(false);
+        if (spans != null && spans.outrankedByAnotherTrace(storage, traceId)) {
+            return;
+        }
+        recordRemoteParent(state, traceId, parentSpanId);
+    }
+
+    /**
      * Records the span that has just become current in a context storage, and remembers it for the
      * calls that start on this thread while it stays current.
      *
@@ -124,15 +255,22 @@ public final class TraceIds {
      * <p>Attaching the span that is current already changes nothing, so it records nothing either:
      * the call keeps a span created in it after that span became current.</p>
      *
-     * <p>A span of the agent's storage is remembered but not recorded while the application's
-     * storage holds a span: the two can belong to different traces, and the call records the IDs of
-     * one trace only. The application's span wins because it is the one the application code
-     * sees. A change in the agent's storage then records nothing at all, so a short call that
-     * writes no event is still dropped.</p>
+     * <p>A span is remembered but not recorded while a storage that ranks before its own holds a
+     * span: the storages can belong to different traces, and the call follows one of them at a
+     * time. The application's OpenTelemetry storage ranks first, then Brave and OpenTracing, and the
+     * agent's storage last, because the application code does not see the agent's spans. A change
+     * in an outranked storage records nothing at all, so a short call that writes no event is still
+     * dropped.</p>
      *
-     * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}. The two are tracked
-     *     apart, because the Java agent keeps its own storage beside the application's when its API
-     *     bridge is disabled.
+     * <p>A span that becomes current in a storage that ranks first is recorded even when the call
+     * has recorded a span of another trace already, from a storage that ranks lower or from the
+     * same storage. The call then records both values of {@code trace.id}, which is a list.
+     * {@code span.id} and {@code parent.span.id} keep a single value each, so in such a call they
+     * can belong to different traces.</p>
+     *
+     * @param storage one of the {@code *_STORAGE} constants. Each storage is tracked apart: the Java
+     *     agent keeps its own beside the application's when its API bridge is disabled, and an
+     *     application can use more than one tracer.
      * @param traceId the trace the span belongs to, or null when no span is current anymore
      * @param spanId the span, or null when no span is current anymore
      * @param remote the {@code isRemote} flag of the OpenTelemetry span context, which a context
@@ -140,8 +278,31 @@ public final class TraceIds {
      *     {@code parent.span.id}, the parent of the work on this thread.
      */
     public static void recordCurrentSpan(int storage, String traceId, String spanId, boolean remote) {
+        recordCurrentSpan(storage, traceId, spanId, remote, false);
+    }
+
+    /**
+     * Records the span that has just become current in a context storage, as
+     * {@link #recordCurrentSpan(int, String, String, boolean)} does, for a storage whose context a
+     * new thread may inherit.
+     *
+     * @param inheritable true when the storage keeps its context in an {@link InheritableThreadLocal}.
+     *     A thread started while the span stays current then starts with the span remembered. A
+     *     scope restored later keeps the value the storage last reported.
+     */
+    public static void recordCurrentSpan(int storage, String traceId, String spanId, boolean remote,
+            boolean inheritable) {
         CurrentSpans spans = currentSpans(traceId != null);
-        if (spans == null || spans.holds(storage, traceId, spanId, remote)) {
+        if (spans == null) {
+            return;
+        }
+        spans.inheritable[storage] = inheritable;
+        if (inheritable && traceId != null && !spans.inheritedByNewThreads) {
+            spans.inheritedByNewThreads = true;
+            inheritanceUsed = true;
+            INHERITED_SPANS.set(spans);
+        }
+        if (spans.holds(storage, traceId, spanId, remote)) {
             return;
         }
         if (spans.outranked(storage)) {
@@ -167,10 +328,10 @@ public final class TraceIds {
      *
      * <p>A scope whose context had the same span, such as one that added only baggage, restores
      * the span already remembered. That changes nothing and records nothing, so a short call that
-     * writes no event is still dropped. The same goes for a scope of the agent's storage while the
-     * application's storage holds a span.</p>
+     * writes no event is still dropped. The same goes for a scope of a storage that another storage
+     * outranks.</p>
      *
-     * @param storage {@link #APPLICATION_STORAGE} or {@link #AGENT_STORAGE}
+     * @param storage one of the {@code *_STORAGE} constants
      * @param traceId the trace the span belongs to, or null when no span is current anymore
      * @param spanId the span, or null when no span is current anymore
      * @param remote the {@code isRemote} flag of the OpenTelemetry span context
@@ -230,6 +391,15 @@ public final class TraceIds {
     }
 
     /**
+     * Tells whether a profiled call is in progress on this thread. A hook that runs outside the call
+     * tree checks this instead of {@link Profiler#getState}, which registers the thread and gives it
+     * a buffer.
+     */
+    public static boolean inProfiledCall() {
+        return callState() != null;
+    }
+
+    /**
      * Returns the state of the profiled call on this thread, or null when no call is in progress.
      *
      * <p>Unlike {@link Profiler#getState}, this creates no state, and so no buffer, for a thread
@@ -246,14 +416,30 @@ public final class TraceIds {
      */
     private static CurrentSpans currentSpans(boolean create) {
         CurrentSpans spans = CURRENT_SPANS.get();
+        if (spans == null && inheritanceUsed) {
+            spans = INHERITED_SPANS.get();
+            if (spans != null) {
+                CURRENT_SPANS.set(spans);
+            } else {
+                // get() has left an entry, and a thread whose map has entries passes a copy of the
+                // map to every thread it starts. Java 21 does not copy an empty map.
+                INHERITED_SPANS.remove();
+                CURRENT_SPANS.set(NOTHING_INHERITED);
+            }
+        } else if (spans == NOTHING_INHERITED) {
+            spans = null;
+        }
         int generation = GENERATION.get();
         if (spans != null && spans.generation == generation) {
             return spans;
         }
-        if (!create) {
-            if (spans != null) {
-                CURRENT_SPANS.remove();
+        if (spans != null) {
+            CURRENT_SPANS.remove();
+            if (spans.inheritedByNewThreads) {
+                INHERITED_SPANS.remove();
             }
+        }
+        if (!create) {
             return null;
         }
         spans = new CurrentSpans(generation);
@@ -263,7 +449,7 @@ public final class TraceIds {
 
     /**
      * Records the span that was current when the call started, unless the call has tried already.
-     * Of the two storages, the one {@link CurrentSpans#preferredStorage} picks supplies it.
+     * Of the storages, the one {@link CurrentSpans#preferredStorage} picks supplies it.
      *
      * <p>{@code TraceIds} gets no notice when a call starts, so the spans are recorded on the first
      * of these: another identifier is recorded, a current span changes, or the call reaches
@@ -568,26 +754,49 @@ public final class TraceIds {
     }
 
     /**
-     * The span current in each context storage of a thread, indexed by {@link #APPLICATION_STORAGE}
-     * and {@link #AGENT_STORAGE}. A slot with a null trace ID has no span.
+     * The span current in each context storage of a thread, indexed by the {@code *_STORAGE}
+     * constants. A slot with a null trace ID has no span.
      */
     private static final class CurrentSpans {
         /** The value of {@link TraceIds#GENERATION} the spans were remembered under. */
         final int generation;
-        final String[] traceIds = new String[2];
-        final String[] spanIds = new String[2];
-        final boolean[] remote = new boolean[2];
+        final String[] traceIds = new String[STORAGE_COUNT];
+        final String[] spanIds = new String[STORAGE_COUNT];
+        final boolean[] remote = new boolean[STORAGE_COUNT];
+        /** Whether a new thread inherits the span of each storage, see {@link #inheritableCopy}. */
+        final boolean[] inheritable = new boolean[STORAGE_COUNT];
+        /** Whether these spans are the value of {@link TraceIds#INHERITED_SPANS} on their thread. */
+        boolean inheritedByNewThreads;
 
         CurrentSpans(int generation) {
             this.generation = generation;
         }
 
         /**
-         * The storage whose span a call records: the application's while it holds a span, and the
-         * agent's otherwise. The chosen storage can hold no span.
+         * Returns the spans a thread started now inherits: those of the storages marked inheritable,
+         * or null when none of them holds a span.
+         */
+        CurrentSpans inheritableCopy() {
+            CurrentSpans copy = null;
+            for (int storage = 0; storage < STORAGE_COUNT; storage++) {
+                if (inheritable[storage] && traceIds[storage] != null) {
+                    if (copy == null) {
+                        copy = new CurrentSpans(generation);
+                    }
+                    copy.set(storage, traceIds[storage], spanIds[storage], remote[storage]);
+                    copy.inheritable[storage] = true;
+                    copy.inheritedByNewThreads = true;
+                }
+            }
+            return copy;
+        }
+
+        /**
+         * The storage whose span a call records: the first one that holds a span, in the order of
+         * {@link TraceIds#STORAGES_BY_RANK}. When none holds a span, the last storage is returned.
          */
         int preferredStorage() {
-            return traceIds[APPLICATION_STORAGE] != null ? APPLICATION_STORAGE : AGENT_STORAGE;
+            return STORAGES_BY_RANK[firstHolding(STORAGE_COUNT - 1)];
         }
 
         /**
@@ -595,7 +804,28 @@ public final class TraceIds {
          * of {@code storage}, whatever that span is.
          */
         boolean outranked(int storage) {
-            return storage == AGENT_STORAGE && traceIds[APPLICATION_STORAGE] != null;
+            int rank = RANKS[storage];
+            return firstHolding(rank) < rank;
+        }
+
+        /**
+         * Tells whether a storage that ranks before {@code storage} holds a span of a trace other
+         * than {@code traceId}.
+         */
+        boolean outrankedByAnotherTrace(int storage, String traceId) {
+            int rank = RANKS[storage];
+            int first = firstHolding(rank);
+            return first < rank && !traceIds[STORAGES_BY_RANK[first]].equals(traceId);
+        }
+
+        /** Returns the rank of the first storage ranked before {@code limit} that holds a span, or {@code limit}. */
+        private int firstHolding(int limit) {
+            for (int rank = 0; rank < limit; rank++) {
+                if (traceIds[STORAGES_BY_RANK[rank]] != null) {
+                    return rank;
+                }
+            }
+            return limit;
         }
 
         boolean holds(int storage, String traceId, String spanId, boolean remote) {
