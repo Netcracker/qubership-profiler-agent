@@ -81,7 +81,9 @@ type Call struct {
 	RetentionClass string    `json:"retention_class"`
 	TraceID        string    `json:"trace_id,omitempty"`
 	RequestID      string    `json:"request_id,omitempty"`
-	// HTTP is "<method> <url>" for a call that served an HTTP request.
+	// HTTP is "<method> <url>" for a call that served an HTTP request. The
+	// URL has no query string or fragment: those carry credentials and end
+	// users' data that do not belong in an agent's transcript.
 	HTTP string `json:"http,omitempty"`
 	// Truncated is why the collector dropped the call tree; explain then
 	// fails.
@@ -269,6 +271,8 @@ func toCall(row model.CallJSON) Call {
 		RequestID:      firstParam(row.Params, model.RequestIDParams...),
 	}
 	if u := firstParam(row.Params, "web.url"); u != "" {
+		u, _, _ = strings.Cut(u, "#")
+		u, _, _ = strings.Cut(u, "?")
 		call.HTTP = strings.TrimSpace(firstParam(row.Params, "web.method") + " " + u)
 	}
 	if row.TruncatedReason != nil {

@@ -284,6 +284,42 @@ func TestCallsPageFiltersAndLimit(t *testing.T) {
 	}
 }
 
+// TestCallsPagePushesDownEveryPod pins F36 of the PR 1092 review: a pod
+// list pushes down one prefix per pod, each under the selected service.
+func TestCallsPagePushesDownEveryPod(t *testing.T) {
+	store, err := Open(Config{DataDir: t.TempDir()})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	bucket := store.cfg.Bucket(janitorCallTs)
+	base := store.cfg.BucketStartMs(bucket)
+
+	otherService := indexRow("pod-b", base+10, 4, 50, false)
+	otherService.PodRestart = fmt.Sprintf("ns/other/pod-b/%d", janitorCallTs)
+	for _, row := range []CallIndexRow{
+		indexRow("pod-a", base+10, 1, 50, false),
+		indexRow("pod-b", base+10, 2, 50, false),
+		indexRow("pod-c", base+10, 3, 50, false),
+		otherService,
+	} {
+		require.NoError(t, store.db.InsertCall(bucket, row))
+	}
+
+	rows, err := store.CallsPage(context.Background(), bucket, model.CallsQuery{FromMs: base, ToMs: base + 1000,
+		Filters: []model.Condition{
+			{Field: "namespace", Op: model.OpEq, Values: []string{"ns"}},
+			{Field: "service", Op: model.OpEq, Values: []string{"svc"}},
+			{Field: "pod", Op: model.OpIn, Values: []string{"pod-b", "pod-c"}},
+		}}, base, base+1000, 10)
+	require.NoError(t, err)
+	got := make([]string, 0, len(rows))
+	for _, row := range rows {
+		got = append(got, row.PodRestart)
+	}
+	assert.ElementsMatch(t, []string{
+		fmt.Sprintf("ns/svc/pod-b/%d", janitorCallTs), fmt.Sprintf("ns/svc/pod-c/%d", janitorCallTs),
+	}, got)
+}
+
 // TestCallsPageDurationAboveTheInt32Maximum checks the SQL bounds for a
 // threshold past the largest duration a call can have: each one keeps the
 // meaning of its comparison.

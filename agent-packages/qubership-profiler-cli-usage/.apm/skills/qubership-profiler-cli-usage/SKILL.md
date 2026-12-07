@@ -93,8 +93,8 @@ so the CLI checks first and fails with `predates the filter model` rather than l
 
 3. Go deeper only where the time is. Every hot-path node starts with its node ID, such as `#12`; rerun `explain`
    on the same call with `--node 12` to re-root the explanation at exactly that node. `--focus <text>` is a shortcut
-   when the method is unique: it takes the slowest node whose method contains the text, and when several match, a
-   note lists the others' IDs for `--node`. `--threshold 0.01` shows nodes down to 1% of the time (`0` shows every
+   when the method is unique: it takes the slowest node whose method contains the text. When several match, a note
+   lists up to five other IDs for `--node` and counts any remaining matches. `--threshold 0.01` shows nodes down to 1% of the time (`0` shows every
    node that took time), and `--max-nodes 100` widens the hot path. When the threshold or `--max-nodes` hid
    hot-path nodes, a `Notes` section says how many and which flag shows them; no `Notes` section means the hot path
    is complete. The top self-time and top SQL lists show at most ten entries each; a cut list says so in its heading,

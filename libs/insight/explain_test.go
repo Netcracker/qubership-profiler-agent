@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -551,11 +552,12 @@ func TestExplainRejectsATreeFormatItCannotRead(t *testing.T) {
 func TestExplainRejectsBadInputBeforeAnyRequest(t *testing.T) {
 	c, r := newReplay(t, nil)
 	negative, zero := -1, 0
-	tooHigh, belowZero := 1.5, -0.1
+	tooHigh, belowZero, notANumber := 1.5, -0.1, math.NaN()
 	for _, in := range []ExplainInput{
 		{Ref: "nope"},
 		{Ref: "a:b:c:1:1:1:1@1@any_error", Threshold: &tooHigh},
 		{Ref: "a:b:c:1:1:1:1@1@any_error", Threshold: &belowZero},
+		{Ref: "a:b:c:1:1:1:1@1@any_error", Threshold: &notANumber},
 		{Ref: "a:b:c:1:1:1:1@1@any_error", MaxNodes: MaxNodesCap + 1},
 		{Ref: "a:b:c:1:1:1:1@1@any_error", FocusNode: &negative},
 		{Ref: "a:b:c:1:1:1:1@1@any_error", FocusNode: &zero, Focus: "Repo.load"},

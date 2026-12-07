@@ -191,6 +191,13 @@ func TestCallsSendsTheFiltersUnchangedAndMapsRows(t *testing.T) {
 	assert.Equal(t, "abc123", call.RequestID)
 	assert.Equal(t, "POST http://billing:8080/charges", call.HTTP)
 	assert.Equal(t, "buffer_full", res.Calls[1].Truncated)
+
+	// F33 of the PR 1092 review: a query string or fragment can hold
+	// credentials or end users' data, so it does not reach the output.
+	withQuery := toCall(model.CallJSON{Params: map[string][]string{
+		"web.method": {"GET"}, "web.url": {"http://billing:8080/search?token=s3cret&email=a@b.c#top"},
+	}})
+	assert.Equal(t, "GET http://billing:8080/search", withQuery.HTTP)
 	assert.Empty(t, res.Calls[1].HTTP)
 	cur, err := decodeCallsCursor(res.NextCursor)
 	require.NoError(t, err)

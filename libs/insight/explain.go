@@ -254,7 +254,8 @@ func (in ExplainInput) reduceOptions() (reduceOptions, error) {
 		node := *in.FocusNode
 		o.node = &node
 	}
-	if o.threshold < 0 || o.threshold >= 1 {
+	// Written as a range test, so that NaN fails it too.
+	if !(o.threshold >= 0 && o.threshold < 1) {
 		return o, errors.Errorf("threshold must be a share from 0 up to but not including 1, such as 0.05")
 	}
 	if o.maxNodes == 0 {
