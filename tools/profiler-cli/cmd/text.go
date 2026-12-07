@@ -118,7 +118,13 @@ func writeCalls(w io.Writer, res insight.CallsResult) error {
 	}
 	writePartial(out, res.Partial)
 	if len(res.Calls) == 0 {
-		out.println("No calls match.")
+		if res.NextCursor != "" {
+			// The server can end a page before it finds a match, so an empty
+			// page with a cursor does not mean the listing is exhausted.
+			out.println("No calls on this page; follow the cursor below before you conclude that none match.")
+		} else {
+			out.println("No calls match.")
+		}
 		for _, f := range res.ParamFields {
 			out.printf("%q is not a built-in field, so it matched a call parameter of that name; "+
 				"the nearest built-in field is %s.\n", f.Name, f.NearestField)

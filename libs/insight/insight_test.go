@@ -41,6 +41,7 @@ type replay struct {
 	mu         sync.Mutex
 	replies    []reply
 	reqs       []*http.Request
+	reqTimes   []time.Time // when each of reqs arrived
 	config     []byte
 	configReqs int
 }
@@ -65,6 +66,7 @@ func (r *replay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.reqs = append(r.reqs, req.Clone(context.Background()))
+	r.reqTimes = append(r.reqTimes, time.Now())
 	require.NotEmpty(r.t, r.replies, "unexpected request %s", req.URL)
 	next := r.replies[0]
 	r.replies = r.replies[1:]
@@ -376,6 +378,17 @@ func TestReadBudgetExhaustedIsRetriedOnce(t *testing.T) {
 	_, err = c.Calls(context.Background(), CallsInput{})
 	assert.EqualError(t, err, "the profiler is busy: narrow the query or retry after 1m0s (exhausted)")
 	assert.Len(t, r.reqs, 1, "a Retry-After past the cap fails at once")
+}
+
+// TestReadBudgetRetryWaitsForRetryAfter pins F32 of the PR 1092 review: the
+// retry starts no earlier than the server's Retry-After.
+func TestReadBudgetRetryWaitsForRetryAfter(t *testing.T) {
+	busy := reply{status: http.StatusServiceUnavailable, retryAfter: "1", fixture: "problem_read_budget_exhausted.json"}
+	c, r := newReplay(t, nil, busy, ok("calls.json"))
+	_, err := c.Calls(context.Background(), CallsInput{})
+	require.NoError(t, err)
+	require.Len(t, r.reqTimes, 2)
+	assert.GreaterOrEqual(t, r.reqTimes[1].Sub(r.reqTimes[0]), time.Second, "the retry waits for Retry-After")
 }
 
 // TestReadBudgetRetryFitsTheDeadline pins that the client does not sleep

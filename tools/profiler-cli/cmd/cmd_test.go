@@ -90,6 +90,14 @@ func TestCallsText(t *testing.T) {
 	require.NoError(t, writeCalls(&b, insight.CallsResult{Restarted: true, Window: &window}))
 	assert.Contains(t, b.String(), "The cursor was stale")
 	assert.Contains(t, b.String(), "No calls match.")
+
+	// F31 of the PR 1092 review: an empty page that still has a cursor is
+	// not an empty listing.
+	b.Reset()
+	require.NoError(t, writeCalls(&b, insight.CallsResult{Window: &window, NextCursor: "cursor-page-2"}))
+	assert.NotContains(t, b.String(), "No calls match.")
+	assert.Contains(t, b.String(), "No calls on this page; follow the cursor below")
+	assert.Contains(t, b.String(), "More calls: --cursor cursor-page-2")
 }
 
 // TestCallsTextEscapesControlCharacters pins F18 of the second PR 1092

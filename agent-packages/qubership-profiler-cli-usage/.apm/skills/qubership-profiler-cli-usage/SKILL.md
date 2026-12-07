@@ -65,6 +65,9 @@ so the CLI checks first and fails with `predates the filter model` rather than l
    The list is newest first, 20 calls per page. When it ends with `More calls:`, the slowest call may be on a later
    page: raise the duration bound or `--limit` (up to 1000) before you pick the slowest.
 
+   An empty page that ends with `More calls:` is not an empty result: run the printed `--cursor` until the output
+   says `No calls match.` or lists calls.
+
    `request_id` reads the `x-request-id` header only. When it finds nothing (`No calls match.`), the service may
    record its request ID under a call parameter of its own. The CLI does not print other parameters, so list the
    parameter names of a few recent calls of the service:

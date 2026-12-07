@@ -98,10 +98,12 @@ func New(opts Options) *Service {
 		LogError:    true,
 		HandleError: true,
 		// The log names the path only: a query string carries filter values,
-		// such as request and session IDs, that do not belong in logs.
+		// such as request and session IDs, that do not belong in logs. The
+		// path stays escaped, so a control character in it cannot split the
+		// log line.
 		LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
 			ctx := c.Request().Context()
-			path := c.Request().URL.Path
+			path := c.Request().URL.EscapedPath()
 			switch {
 			case v.Error == nil:
 				log.Debug(ctx, "request, path = %s, status = %d", path, v.Status)
