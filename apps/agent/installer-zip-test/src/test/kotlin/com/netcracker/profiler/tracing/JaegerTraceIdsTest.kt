@@ -91,10 +91,16 @@ class JaegerTraceIdsTest {
         try {
             profiled {
                 assertNotEquals(span.context().toSpanId(), callInfo().spanId, "spanId before the span is active")
-                tracer.activateSpan(span).use {
-                    assertEquals(span.context().toTraceId(), callInfo().traceId, "traceId")
-                    assertEquals(span.context().toSpanId(), callInfo().spanId, "spanId")
+                val events = CallEvents.capture {
+                    tracer.activateSpan(span).use {
+                        assertEquals(span.context().toTraceId(), callInfo().traceId, "traceId")
+                        assertEquals(span.context().toSpanId(), callInfo().spanId, "spanId")
+                    }
                 }
+                // Activation only reads the span, so it adds no frame to the call tree. The entry of
+                // this call is written late, with its first event, so it can fall in the capture.
+                val entered = events.methodsEntered().filter { it != "JaegerTraceIdsTest.profiled" }
+                assertEquals(emptyList<String>(), entered, "methods entered")
             }
         } finally {
             span.finish()
