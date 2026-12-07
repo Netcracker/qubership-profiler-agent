@@ -180,4 +180,12 @@ class TraceIdsTest {
         assertEquals("0000000000000001", TraceIds.toSpanIdString(1L))
         assertEquals("ffffffffffffffff", TraceIds.toSpanIdString(-1L))
     }
+
+    @Test
+    fun `storage IDs keep their released values`() {
+        // Plugin code inlines these constants, so a plugin built against a released agent passes
+        // the released values to a newer boot runtime
+        assertEquals(0, TraceIds.APPLICATION_STORAGE, "APPLICATION_STORAGE, released in 4.0.11")
+        assertEquals(1, TraceIds.AGENT_STORAGE, "AGENT_STORAGE, released in 4.0.11")
+    }
 }

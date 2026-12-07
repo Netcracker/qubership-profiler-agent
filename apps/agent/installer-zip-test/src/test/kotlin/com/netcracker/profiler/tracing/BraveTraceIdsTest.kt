@@ -107,6 +107,33 @@ class BraveTraceIdsTest {
     }
 
     @Test
+    fun `a Java agent span of another trace leaves the current Brave span recorded`() {
+        // The Java agent's storage ranks after Brave's. It is reported here the way its hook reports it.
+        val span = tracer.newTrace().name("current").start()
+        try {
+            current(span).use {
+                val events = try {
+                    CallEvents.capture {
+                        profiled {
+                            TraceIds.recordCurrentSpan(TraceIds.AGENT_STORAGE, "11111111111111111111111111111111", "2222222222222222", false)
+                            TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false)
+                            Profiler.event("value", "test.param")
+                        }
+                    }
+                } finally {
+                    // Before asserting, so that a failure leaves no span for the next test
+                    TraceIds.restoreCurrentSpan(TraceIds.AGENT_STORAGE, null, null, false)
+                }
+                assertEquals(listOf(span.context().traceIdString()), events.values("trace.id"), "trace.id events")
+                assertEquals(listOf(span.context().spanIdString()), events.values("span.id"), "span.id events")
+                assertEquals(span.context().spanIdString(), finishedCall().spanId, "spanId of the next call")
+            }
+        } finally {
+            span.finish()
+        }
+    }
+
+    @Test
     fun `the brave parameters keep their format when another trace keeps the shared names`() {
         val applicationTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"
         val applicationSpanId = "00f067aa0ba902b7"

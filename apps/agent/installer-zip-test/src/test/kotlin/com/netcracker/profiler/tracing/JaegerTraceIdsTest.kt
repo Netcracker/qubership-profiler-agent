@@ -1,5 +1,6 @@
 package com.netcracker.profiler.tracing
 
+import brave.Tracing
 import com.netcracker.profiler.agent.CallInfo
 import com.netcracker.profiler.agent.Profiler
 import io.jaegertracing.internal.JaegerTracer
@@ -71,6 +72,30 @@ class JaegerTraceIdsTest {
             } finally {
                 span.finish()
             }
+        }
+    }
+
+    @Test
+    fun `a span started under a current Brave span of another trace keeps Brave's trace`() {
+        // Brave's storage ranks before OpenTracing's
+        val brave = Tracing.newBuilder().traceId128Bit(true).build()
+        try {
+            val braveSpan = brave.tracer().newTrace().name("current").start()
+            try {
+                brave.currentTraceContext().newScope(braveSpan.context()).use {
+                    val events = CallEvents.capture {
+                        profiled {
+                            tracer.buildSpan("started").start().finish()
+                        }
+                    }
+                    assertEquals(listOf(braveSpan.context().traceIdString()), events.values("trace.id"), "trace.id events")
+                    assertEquals(listOf(braveSpan.context().spanIdString()), events.values("span.id"), "span.id events")
+                }
+            } finally {
+                braveSpan.finish()
+            }
+        } finally {
+            brave.close()
         }
     }
 

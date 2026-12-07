@@ -31,21 +31,35 @@ public final class TraceIds {
     private static final String END_TO_END_ID = "end.to.end.id";
 
     /*
-     * The context storages a current span is reported from. A storage with a lower number ranks
-     * first, see CurrentSpans.preferredStorage.
+     * The context storages a current span is reported from. Plugin code compiled against a released
+     * agent has their values inlined, so a released value never changes. STORAGES_BY_RANK sets the
+     * order in which a call prefers their spans.
      */
     /** The default context storage of the OpenTelemetry API that the application brings. */
     public static final int APPLICATION_STORAGE = 0;
+    /** The relocated context storage of the OpenTelemetry Java agent. */
+    public static final int AGENT_STORAGE = 1;
     /**
      * The current trace context of Brave: {@code ThreadLocalCurrentTraceContext}, or
      * {@code CurrentTraceContext.Default} before Brave 5.2.0.
      */
-    public static final int BRAVE_STORAGE = 1;
+    public static final int BRAVE_STORAGE = 2;
     /** The default scope manager of OpenTracing, {@code ThreadLocalScopeManager}, which Jaeger uses. */
-    public static final int OPENTRACING_STORAGE = 2;
-    /** The relocated context storage of the OpenTelemetry Java agent. */
-    public static final int AGENT_STORAGE = 3;
+    public static final int OPENTRACING_STORAGE = 3;
     private static final int STORAGE_COUNT = 4;
+
+    /** The storages in the order a call prefers their spans, see {@link CurrentSpans#preferredStorage}. */
+    private static final int[] STORAGES_BY_RANK = {
+            APPLICATION_STORAGE, BRAVE_STORAGE, OPENTRACING_STORAGE, AGENT_STORAGE
+    };
+    /** The position of each storage in {@link #STORAGES_BY_RANK}. */
+    private static final int[] RANKS = new int[STORAGE_COUNT];
+
+    static {
+        for (int rank = 0; rank < STORAGE_COUNT; rank++) {
+            RANKS[STORAGES_BY_RANK[rank]] = rank;
+        }
+    }
 
     private static final int TRACEPARENT_LENGTH = 55;
     private static final int TRACE_ID_START = 3;
@@ -779,10 +793,10 @@ public final class TraceIds {
 
         /**
          * The storage whose span a call records: the first one that holds a span, in the order of
-         * the storage numbers. When none holds a span, the last storage is returned.
+         * {@link TraceIds#STORAGES_BY_RANK}. When none holds a span, the last storage is returned.
          */
         int preferredStorage() {
-            return firstHolding(STORAGE_COUNT - 1);
+            return STORAGES_BY_RANK[firstHolding(STORAGE_COUNT - 1)];
         }
 
         /**
@@ -790,7 +804,8 @@ public final class TraceIds {
          * of {@code storage}, whatever that span is.
          */
         boolean outranked(int storage) {
-            return firstHolding(storage) < storage;
+            int rank = RANKS[storage];
+            return firstHolding(rank) < rank;
         }
 
         /**
@@ -798,15 +813,16 @@ public final class TraceIds {
          * than {@code traceId}.
          */
         boolean outrankedByAnotherTrace(int storage, String traceId) {
-            int first = firstHolding(storage);
-            return first < storage && !traceIds[first].equals(traceId);
+            int rank = RANKS[storage];
+            int first = firstHolding(rank);
+            return first < rank && !traceIds[STORAGES_BY_RANK[first]].equals(traceId);
         }
 
-        /** Returns the first storage before {@code limit} that holds a span, or {@code limit}. */
+        /** Returns the rank of the first storage ranked before {@code limit} that holds a span, or {@code limit}. */
         private int firstHolding(int limit) {
-            for (int storage = 0; storage < limit; storage++) {
-                if (traceIds[storage] != null) {
-                    return storage;
+            for (int rank = 0; rank < limit; rank++) {
+                if (traceIds[STORAGES_BY_RANK[rank]] != null) {
+                    return rank;
                 }
             }
             return limit;
