@@ -47,8 +47,8 @@ func (s *Store) HotWindowOldestMs() (int64, bool, error) {
 // SQL and the result bounded to the top `limit` ts values plus the boundary
 // tie group, newest first (№15). Ties still need the caller's component-wise
 // sort — the scalar pod_restart string does not collate like the PK.
-func (s *Store) CallsPage(bucket int64, q model.CallsQuery, fromMs, toMs int64, limit int) ([]CallIndexRow, error) {
-	return s.db.CallsPage(bucket, q, fromMs, toMs, limit)
+func (s *Store) CallsPage(ctx context.Context, bucket int64, q model.CallsQuery, fromMs, toMs int64, limit int) ([]CallIndexRow, error) {
+	return s.db.CallsPage(ctx, bucket, q, fromMs, toMs, limit)
 }
 
 // FindCall looks one call up by its PK across the partitions (/internal/v1

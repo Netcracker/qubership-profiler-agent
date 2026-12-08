@@ -52,7 +52,7 @@ func New(store *hotstore.Store) *API {
 	// quotes a truncated snippet of the body (02 §7.4).
 	e.HTTPErrorHandler = func(err error, c echo.Context) {
 		if !httpproblem.IsClientSide(err) {
-			log.Error(c.Request().Context(), err, "internal API request failed, uri = %s", c.Request().RequestURI)
+			log.Error(c.Request().Context(), err, "internal API request failed, path = %s", c.Request().URL.Path)
 		}
 		httpproblem.ErrorHandler(err, c)
 	}
@@ -134,7 +134,7 @@ func (a *API) handleCalls(c echo.Context) error {
 		limit = v
 	}
 
-	rows, err := a.queryCalls(q, after, limit)
+	rows, err := a.queryCalls(c.Request().Context(), q, after, limit)
 	if err != nil {
 		return err
 	}
@@ -163,6 +163,10 @@ func parseAfter(tsRaw, pkRaw string) (*model.Position, string) {
 	return &model.Position{TsMs: tsMs, PK: pk}, ""
 }
 
+// maxHotPage bounds the rows one CallsPage reads, which queryCalls holds in
+// memory at once.
+const maxHotPage = 4096
+
 // queryCalls walks the call partitions newest-first. Partitions are disjoint
 // ts ranges, so their per-partition sorted runs concatenate into the global
 // (ts_ms DESC, pk ASC) order and the walk stops at limit. The SQL-pushable
@@ -174,9 +178,13 @@ func parseAfter(tsRaw, pkRaw string) (*model.Position, string) {
 // pod_restart string, whose byte order diverges from the component-wise
 // §2.3.1 collation (a pod name that prefixes another compares through the
 // '/' separator, and restart_time_ms would compare as text).
-func (a *API) queryCalls(q model.CallsQuery, after *model.Position, limit int) ([]model.CallRow, error) {
+func (a *API) queryCalls(ctx context.Context, q model.CallsQuery, after *model.Position, limit int) ([]model.CallRow, error) {
 	cfg := a.store.Config()
 	buckets, err := a.store.Buckets()
+	if err != nil {
+		return nil, err
+	}
+	matcher, err := q.Matcher()
 	if err != nil {
 		return nil, err
 	}
@@ -194,9 +202,17 @@ func (a *API) queryCalls(q model.CallsQuery, after *model.Position, limit int) (
 		}
 		var rows []model.CallRow
 		pageToMs := toMs
+		fetch := limit - len(out)
 		for len(out)+len(rows) < limit {
-			want := limit - len(out) - len(rows)
-			idxRows, err := a.store.CallsPage(bucket, q, q.FromMs, pageToMs, want)
+			// A page the Go-side filters thin out is followed by a larger
+			// one, so a rare match costs a logarithmic number of SQL pages
+			// over the window rather than one page per `limit` rows.
+			if err := ctx.Err(); err != nil {
+				return nil, err // query stopped waiting; do not walk the rest
+			}
+			want := max(limit-len(out)-len(rows), fetch)
+			fetch = min(2*fetch, maxHotPage)
+			idxRows, err := a.store.CallsPage(ctx, bucket, q, q.FromMs, pageToMs, want)
 			if err != nil {
 				return nil, err
 			}
@@ -208,7 +224,7 @@ func (a *API) queryCalls(q model.CallsQuery, after *model.Position, limit int) (
 				if err != nil {
 					return nil, err
 				}
-				if !q.Match(row) {
+				if !matcher.Match(&row) {
 					continue
 				}
 				if after != nil && !row.Position().After(*after) {
