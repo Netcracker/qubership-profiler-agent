@@ -245,7 +245,7 @@ export function SettingsCards({ settings, availablePlugins, startup, onChange }:
 
         <SettingsCard
           title="Call parameters"
-          help="Values the agent attaches to a call. An indexed parameter can be used as a filter on the Calls screen. A listed parameter is shown in the calls list."
+          help="Values the agent attaches to a call. In this preview, Indexed and Listed are saved with the config and do not change the Calls screen."
         >
           <div>
             {settings.params.map((param, i) => (
