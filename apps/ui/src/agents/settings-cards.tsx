@@ -158,8 +158,8 @@ export function SettingsCards({ settings, availablePlugins, startup, onChange }:
         title="Packages"
         help={
           <>
-            <span className="pf-mono">**</span> matches any subpackage. Methods smaller than the minimum size, in
-            bytecode instructions, are not instrumented.
+            <span className="pf-mono">**</span> matches any subpackage. The minimum size is the estimated size of a
+            method&apos;s bytecode, in bytes. Smaller methods are not instrumented.
           </>
         }
       >
