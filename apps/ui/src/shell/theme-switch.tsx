@@ -21,6 +21,9 @@ export function ThemeSwitch() {
       size="small"
       className={styles.switch}
       aria-label="Color theme"
+      // The group is a tab stop of its own by default, where the arrow keys do
+      // nothing; take it out, so Tab lands on the selected radio.
+      tabIndex={-1}
       value={preference}
       onChange={setThemePreference}
       options={OPTIONS.map(({ value, name, title, Icon }) => ({

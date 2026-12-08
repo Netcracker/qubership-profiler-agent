@@ -60,9 +60,14 @@ describe('external hosts', () => {
     }
   });
 
-  // `npm run build` output, when present: the same check on what the binary embeds.
+  // The same check on what the binary embeds: the `npm run build` output. A
+  // local run skips it when there is no build; CI builds first and sets
+  // REQUIRE_UI_BUNDLE=1, so a missing bundle fails instead of skipping.
   const dist = join(process.cwd(), 'dist');
-  it.runIf(existsSync(join(dist, 'index.html')))('the built bundle loads nothing from another host', () => {
+  const bundleRequired = process.env.REQUIRE_UI_BUNDLE === '1';
+  const hasBundle = existsSync(join(dist, 'index.html'));
+  it.runIf(bundleRequired || hasBundle)('the built bundle loads nothing from another host', () => {
+    expect(hasBundle, 'dist/index.html is missing: run `npm run build` first').toBe(true);
     expect(externalHtmlRefs(readFileSync(join(dist, 'index.html'), 'utf8'))).toEqual([]);
     const assets = join(dist, 'assets');
     for (const name of readdirSync(assets).filter((file) => file.endsWith('.css'))) {

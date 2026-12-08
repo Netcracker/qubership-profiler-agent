@@ -19,7 +19,7 @@ function stubFetch(index: string, js = APP_JS, css = '.hljs{color:red}'): void {
     vi.fn(async (url: string) => {
       const u = String(url);
       const body = u.endsWith('index.html') ? index : u.endsWith('.css') ? css : js;
-      return { ok: true, status: 200, statusText: 'OK', text: async () => body } as Response;
+      return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
     }),
   );
 }
@@ -89,7 +89,7 @@ describe('buildExportHtml', () => {
             : u.endsWith('vendor.js')
               ? VENDOR
               : ENTRY;
-        return { ok: true, status: 200, statusText: 'OK', text: async () => body } as Response;
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
       }),
     );
 
@@ -124,7 +124,7 @@ describe('buildExportHtml', () => {
         fetched.push(new URL(u).pathname);
         const body = u.endsWith('index.html') ? INDEX : u.endsWith('.css') ? CSS : APP_JS;
         const bytes = new Uint8Array([1, 2, 3]);
-        return { ok: true, status: 200, statusText: 'OK', text: async () => body, arrayBuffer: async () => bytes.buffer } as Response;
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body, arrayBuffer: async () => bytes.buffer } as Response;
       }),
     );
 
@@ -148,11 +148,26 @@ describe('buildExportHtml', () => {
       'fetch',
       vi.fn(async (url: string) => {
         const u = String(url);
-        if (u.endsWith('.woff2')) return { ok: false, status: 404, statusText: 'Not Found' } as Response;
+        if (u.endsWith('.woff2')) return { ok: false, status: 404, statusText: 'Not Found', headers: new Headers() } as Response;
         const body = u.endsWith('index.html') ? INDEX : u.endsWith('.css') ? '@font-face{src:url(./gone.woff2)}' : APP_JS;
-        return { ok: true, status: 200, statusText: 'OK', text: async () => body } as Response;
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
       }),
     );
     await expect(buildExportHtml(payload())).rejects.toThrow(/cannot read .*gone\.woff2: 404 Not Found/);
+  });
+
+  it('fails loudly when the server answers a font with its HTML fallback', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        const html = new Headers({ 'content-type': 'text/html; charset=utf-8' });
+        if (u.endsWith('.woff2')) return { ok: true, status: 200, statusText: 'OK', headers: html } as Response;
+        const body = u.endsWith('index.html') ? INDEX : u.endsWith('.css') ? '@font-face{src:url(./old.woff2)}' : APP_JS;
+        const headers = new Headers(u.endsWith('index.html') ? html : {});
+        return { ok: true, status: 200, statusText: 'OK', headers, text: async () => body } as Response;
+      }),
+    );
+    await expect(buildExportHtml(payload())).rejects.toThrow(/cannot read .*old\.woff2: the server returned an HTML page/);
   });
 });

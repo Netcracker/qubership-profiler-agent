@@ -1,20 +1,25 @@
 /* The header's time-range control. White on the header color in both themes,
-   so these are fixed colors, not theme variables. */
+   so these are fixed colors, not theme variables. The button surface is darker
+   than the header, not lighter: on the light theme's #0068ff a lighter surface
+   leaves white text below 4.5:1, and a darker one raises it (6.3:1 at rest,
+   7.3:1 on hover). */
 .range {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .rangeCaption {
   font-size: 12px;
-  opacity: 0.85;
   white-space: nowrap;
 }
 
+/* min-width: 0 down to the label, so the label shrinks in a narrow header. */
 .group {
   display: flex;
   align-items: stretch;
+  min-width: 0;
 }
 
 .headerBtn {
@@ -24,7 +29,7 @@
   justify-content: center;
   gap: 8px;
   border: 1px solid rgba(255, 255, 255, 0.32);
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.16);
   color: #fff;
   font: inherit;
   white-space: nowrap;
@@ -32,7 +37,7 @@
 }
 
 .headerBtn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.26);
+  background: rgba(0, 0, 0, 0.24);
 }
 
 .headerBtn:focus-visible {
@@ -59,17 +64,20 @@
 }
 
 .step {
+  flex: none;
   width: 28px;
   padding: 0;
 }
 
 .trigger {
+  min-width: 0;
   padding: 0 12px;
   font-weight: 500;
 }
 
+/* 0.9 keeps the offset at 5.4:1 or more on the button surface. */
 .zone {
-  opacity: 0.8;
+  opacity: 0.9;
 }
 
 .icon {
@@ -81,8 +89,11 @@
   stroke-linejoin: round;
 }
 
+/* The popover adds 12 px of padding on each side; keep the whole panel inside
+   a narrow viewport. */
 .panel {
   width: 540px;
+  max-width: calc(100vw - 40px);
 }
 
 .columns {
@@ -173,6 +184,7 @@
    ("YYYY-MM-DD HH:mm:ss to …"), so this holds it whatever the font size,
    while a short quick-range label keeps its natural width. */
 .triggerLabel {
+  min-width: 0;
   max-width: 42ch;
   overflow: hidden;
   text-overflow: ellipsis;

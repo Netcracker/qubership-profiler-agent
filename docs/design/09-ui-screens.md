@@ -29,7 +29,7 @@ they share are specified once in §5.
 | Region | Contents |
 |--------|----------|
 | Header | One blue bar on the data screens: the product name, the screen name, the screen's controls, and the theme switch at the far right. The call-tree route replaces it with a context header (§3). |
-| Header controls | A slot that the active screen fills. Calls and Pods Info put the time range there: shift back, the period picker, shift forward, and zoom out (§2.2). |
+| Header controls | A slot that the active screen fills. Calls and Pods Info put the time range there: shift back, the period picker, shift forward, zoom out, and zoom in (§2.2). |
 | Navigation rail | Links to `Calls` and `Pods Info`. 196 px open, 52 px collapsed to icons; the state is kept in `localStorage`. Switching screens keeps the query string, so the time range and the selection carry over. Hidden on the tree route. |
 | Discovery rail | The `namespace → service → pod` tree (§2.1), inside the screen. Collapsible. |
 | Content | The active screen. |
@@ -79,9 +79,9 @@ must stay reachable.
 ### 2.2 Controls
 
 The time range lives in the header (§1): the period picker with an absolute range, quick ranges, and the display
-time zone, between the shift-back and shift-forward buttons, followed by zoom out. A shift moves the window by
-half its width, and zoom out doubles it around its center. Both commit an absolute window. Choosing a time range
-applies at once (Grafana-style refetch on a range change).
+time zone, between the shift-back and shift-forward buttons, followed by zoom out and zoom in. A shift moves the
+window by half its width; zoom out doubles it and zoom in halves it, around its center. Each commits an absolute
+window. Choosing a time range applies at once (Grafana-style refetch on a range change).
 
 `Apply` sits above the calls toolbar and carries only rail-selection edits. Only the rail service/pod selection is
 `Apply`-gated — expanding a service into `pod` tuples is the expensive fan-out (02 §2.3). The toolbar's narrowing
@@ -123,8 +123,8 @@ not lose the list.
 ### 3.1 Context header
 
 Replaces the top bar. Shows the breadcrumb (`service / pod`), the call identity chip (`time · duration`), the
-`trace_id` chip, and the deep-link-out buttons (`Open trace · Tempo`, `Logs · Grafana`). The links are the
-correlation seam — provisioned, wiring deferred (07 §3.4).
+`trace_id` chip, and the deep-link-out buttons (`Open trace · Tempo`, `Logs · Grafana`). The links come from
+the `/config` link templates (`02-read-contract.md` §2.8, 07 §3.4).
 
 ### 3.2 Tabs and toolbar
 

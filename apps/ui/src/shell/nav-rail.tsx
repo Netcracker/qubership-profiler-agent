@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router';
+import { NavLink, matchPath, useLocation } from 'react-router';
 
 import { isAgentConfigEnabled } from '../agents/api';
 import { useConfig } from '../api/use-config';
@@ -60,6 +60,15 @@ export function useScreens(): readonly Screen[] {
   return agents ? SCREENS : SCREENS.filter((screen) => screen.path !== AGENTS_PATH);
 }
 
+/**
+ * The screen of `screens` a router pathname shows. It matches the way the
+ * router does: whole segments, case ignored, so `/CALLS` shows Calls and
+ * `/callsx` shows nothing.
+ */
+export function screenAt(pathname: string, screens: readonly Screen[] = SCREENS): Screen | undefined {
+  return screens.find((screen) => matchPath({ path: screen.path, end: false }, pathname) !== null);
+}
+
 const STORAGE_KEY = 'profiler.navRail.collapsed';
 
 function loadCollapsed(): boolean {
@@ -90,7 +99,7 @@ export function NavRail() {
   // The search string each URL scheme last had. A link to a screen of another
   // scheme restores that scheme's own string, so a visit to Agents does not
   // cost Calls its window and filters.
-  const current = screens.find((screen) => location.pathname.startsWith(screen.path))?.urlScheme;
+  const current = screenAt(location.pathname, screens)?.urlScheme;
   const lastSearch = useRef(new Map<Screen['urlScheme'], string>());
   useEffect(() => {
     if (current !== undefined) lastSearch.current.set(current, location.search);

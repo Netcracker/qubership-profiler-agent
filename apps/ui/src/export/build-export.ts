@@ -10,16 +10,27 @@ import type { RestorePayload } from './restore';
 // modules, so an export made there is not self-contained — the button targets
 // a deployed build.
 
-async function fetchText(url: string): Promise<string> {
+/**
+ * Fetches one file of the built app. The server answers an unknown path under
+ * the base with index.html and HTTP 200 (the SPA fallback), for example on a
+ * replica that runs a different build during a rollout. That HTML is never a
+ * script, a stylesheet, or a font, so only the index itself may be HTML.
+ */
+async function fetchFile(url: string, html: 'html' | 'not-html'): Promise<Response> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`cannot read ${url}: ${res.status} ${res.statusText}`);
-  return res.text();
+  if (html === 'not-html' && (res.headers.get('content-type') ?? '').startsWith('text/html')) {
+    throw new Error(`cannot read ${url}: the server returned an HTML page, not the file`);
+  }
+  return res;
+}
+
+async function fetchText(url: string, html: 'html' | 'not-html' = 'not-html'): Promise<string> {
+  return (await fetchFile(url, html)).text();
 }
 
 async function fetchBytes(url: string): Promise<Uint8Array> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`cannot read ${url}: ${res.status} ${res.statusText}`);
-  return new Uint8Array(await res.arrayBuffer());
+  return new Uint8Array(await (await fetchFile(url, 'not-html')).arrayBuffer());
 }
 
 const ASSET_TYPES: Record<string, string> = {
@@ -164,7 +175,7 @@ async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<strin
 export async function buildExportHtml(payload: RestorePayload): Promise<string> {
   const base = import.meta.env.BASE_URL; // the build-time UI base: '/' by default, or '/ui/' under a sub-path
   const indexUrl = new URL(`${base}index.html`, location.origin).href;
-  const doc = new DOMParser().parseFromString(await fetchText(indexUrl), 'text/html');
+  const doc = new DOMParser().parseFromString(await fetchText(indexUrl, 'html'), 'text/html');
 
   const styles: string[] = [];
   for (const link of doc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]')) {
