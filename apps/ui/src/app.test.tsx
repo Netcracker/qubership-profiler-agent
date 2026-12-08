@@ -1,5 +1,6 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
+import { HttpResponse, http } from 'msw';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -51,16 +52,35 @@ describe('the route table', () => {
     expect(document.body.textContent).toBe('');
   });
 
-  it('asks for /config once, however many readers it has', async () => {
+  it('asks for /config once and gives its answer to Pods Info', async () => {
     let requests = 0;
     server.events.on('request:start', ({ request }) => {
       if (new URL(request.url).pathname === '/api/v1/config') requests += 1;
     });
-    renderApp('/pods');
-    await waitFor(() => expect(requests).toBe(1));
+    const to = Date.now();
+    renderApp(`/pods?from=${to - 15 * 60 * 1000}&to=${to}&duration_min_ms=0`);
+
+    await screen.findAllByRole('link', { name: 'Thread dumps' }, { timeout: 5000 });
+    expect(screen.getAllByRole('link', { name: 'Top dumps' }).length).toBeGreaterThan(0);
     // Give a second, unshared request the time to show up.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(requests).toBe(1);
+  });
+
+  it('asks for /config again when Pods Info opens after a failed request', async () => {
+    let requests = 0;
+    server.events.on('request:start', ({ request }) => {
+      if (new URL(request.url).pathname === '/api/v1/config') requests += 1;
+    });
+    server.use(http.get('/api/v1/config', () => new HttpResponse(null, { status: 503 }), { once: true }));
+    const to = Date.now();
+    const search = `?from=${to - 15 * 60 * 1000}&to=${to}&duration_min_ms=0`;
+    const router = renderApp(`/calls${search}`);
+    await waitFor(() => expect(requests).toBe(1));
+
+    await act(() => router.navigate(`/pods${search}`));
+    await screen.findAllByRole('link', { name: 'Thread dumps' }, { timeout: 5000 });
+    expect(requests).toBe(2);
   });
 });
 
