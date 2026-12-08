@@ -4,10 +4,24 @@ export type Loadable<T> = { kind: 'loading' } | { kind: 'ready'; data: T } | { k
 
 export interface LoadableResult<T> {
   state: Loadable<T>;
+  /**
+   * The data of the last successful answer for the current key. A failed
+   * refetch keeps it, so a caller can go on showing what it last knew next to
+   * the error. Null before the first answer and after {@link reload}.
+   */
+  latest: T | null;
   /** Loads again and keeps showing the current data until the answer arrives. */
   refetch: () => void;
+  /** Drops the current data and loads again: `state` is `loading` until the answer arrives. */
+  reload: () => void;
   /** Replaces the data with an answer the caller already has, such as the body of a save. */
   set: (data: T) => void;
+}
+
+interface Stored<T> {
+  key: string;
+  state: Loadable<T>;
+  latest: T | null;
 }
 
 /**
@@ -17,7 +31,7 @@ export interface LoadableResult<T> {
  * lets a poll run without a flicker.
  */
 export function useLoadable<T>(key: string, load: (signal: AbortSignal) => Promise<T>): LoadableResult<T> {
-  const [stored, setStored] = useState<{ key: string; state: Loadable<T> }>({ key, state: { kind: 'loading' } });
+  const [stored, setStored] = useState<Stored<T>>({ key, state: { kind: 'loading' }, latest: null });
   const [epoch, setEpoch] = useState(0);
   // The caller passes a new closure on every render; only `key` and a refetch
   // start a load.
@@ -28,15 +42,27 @@ export function useLoadable<T>(key: string, load: (signal: AbortSignal) => Promi
     const controller = new AbortController();
     loadRef
       .current(controller.signal)
-      .then((data) => setStored({ key, state: { kind: 'ready', data } }))
+      .then((data) => setStored({ key, state: { kind: 'ready', data }, latest: data }))
       .catch((e: unknown) => {
         if (controller.signal.aborted) return;
-        setStored({ key, state: { kind: 'error', message: e instanceof Error ? e.message : String(e) } });
+        const message = e instanceof Error ? e.message : String(e);
+        setStored((old) => ({ key, state: { kind: 'error', message }, latest: old.key === key ? old.latest : null }));
       });
     return () => controller.abort();
   }, [key, epoch]);
 
   const refetch = useCallback(() => setEpoch((n) => n + 1), []);
-  const set = useCallback((data: T) => setStored({ key, state: { kind: 'ready', data } }), [key]);
-  return { state: stored.key === key ? stored.state : { kind: 'loading' }, refetch, set };
+  const reload = useCallback(() => {
+    setStored({ key, state: { kind: 'loading' }, latest: null });
+    setEpoch((n) => n + 1);
+  }, [key]);
+  const set = useCallback((data: T) => setStored({ key, state: { kind: 'ready', data }, latest: data }), [key]);
+  const current = stored.key === key;
+  return {
+    state: current ? stored.state : { kind: 'loading' },
+    latest: current ? stored.latest : null,
+    refetch,
+    reload,
+    set,
+  };
 }

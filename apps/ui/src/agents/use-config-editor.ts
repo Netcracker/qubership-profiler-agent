@@ -16,7 +16,11 @@ interface Edits {
 export interface ConfigEditor {
   /** The config as the server last answered it. */
   config: Loadable<AgentConfigResponse>;
-  /** Loads the config again and drops the edits. */
+  /**
+   * Drops the edits and the loaded config, and loads it again. Until the answer
+   * arrives the config is `loading`, so nothing can be edited or applied against
+   * the old settings.
+   */
   reload: () => void;
   /** The loaded settings with the edits on top; null until the config loads. */
   settings: AgentConfigSettings | null;
@@ -69,7 +73,11 @@ const messageOf = (e: unknown): string => (e instanceof Error ? e.message : Stri
  * config, and the page asks before it lets that happen with edits pending.
  */
 export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
-  const { state: config, refetch, set } = useLoadable(`config:${scope}`, (signal) => fetchAgentConfig(scope, signal));
+  const {
+    state: config,
+    reload: reloadConfig,
+    set,
+  } = useLoadable(`config:${scope}`, (signal) => fetchAgentConfig(scope, signal));
   const [stored, setStored] = useState<Edits>({ scope });
   // Edits of another scope are dropped for good, so they do not come back when
   // that scope is opened again.
@@ -108,12 +116,15 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
   const editRawXml = useCallback((xml: string) => setStored({ ...edits, rawXml: xml }), [edits]);
   const discardRawXml = useCallback(() => setStored({ ...edits, rawXml: null }), [edits]);
   const discard = useCallback(() => setStored({ scope }), [scope]);
+  // After a conflict the loaded settings are stale: an edit made on them while
+  // the reload runs would be applied against the new revision and undo what the
+  // other writer saved. So the reload drops them instead of keeping them on show.
   const reload = useCallback(() => {
     setStored({ scope });
     setError(null);
     setConflict(false);
-    refetch();
-  }, [scope, refetch]);
+    reloadConfig();
+  }, [scope, reloadConfig]);
 
   /**
    * Sends one write and takes its answer as the loaded config. Clears the edits

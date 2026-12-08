@@ -485,6 +485,10 @@ describe('applying changes', () => {
         name: 'Reload',
       }),
     );
+    // The old settings leave at once: an edit made on them before the new
+    // revision arrives would undo the other save.
+    expect(screen.queryByRole('group', { name: 'Profiling' })).not.toBeInTheDocument();
+    expect(applyBar()).not.toBeInTheDocument();
 
     expect(await screen.findByText('revision 15')).toBeInTheDocument();
     expect(applyBar()).not.toBeInTheDocument();

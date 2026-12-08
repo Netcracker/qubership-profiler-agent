@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { useLoadable } from './use-loadable';
@@ -7,5 +7,35 @@ describe('useLoadable', () => {
   it('reports a load that rejects with something other than an Error as its text', async () => {
     const { result } = renderHook(() => useLoadable('key', () => Promise.reject('offline')));
     await waitFor(() => expect(result.current.state).toEqual({ kind: 'error', message: 'offline' }));
+  });
+
+  it('keeps the last data through a failed refetch', async () => {
+    let fail = false;
+    const { result } = renderHook(() =>
+      useLoadable('key', () => (fail ? Promise.reject('offline') : Promise.resolve(1))),
+    );
+    await waitFor(() => expect(result.current.latest).toBe(1));
+
+    fail = true;
+    act(() => result.current.refetch());
+    await waitFor(() => expect(result.current.state).toEqual({ kind: 'error', message: 'offline' }));
+    expect(result.current.latest).toBe(1);
+  });
+
+  it('drops the data on reload until the answer arrives', async () => {
+    let answer = 1;
+    let release = (): void => {};
+    const { result } = renderHook(() =>
+      useLoadable('key', () => new Promise<number>((resolve) => (release = () => resolve(answer)))),
+    );
+    act(() => release());
+    await waitFor(() => expect(result.current.latest).toBe(1));
+
+    answer = 2;
+    act(() => result.current.reload());
+    expect(result.current.state).toEqual({ kind: 'loading' });
+    expect(result.current.latest).toBeNull();
+    act(() => release());
+    await waitFor(() => expect(result.current.state).toEqual({ kind: 'ready', data: 2 }));
   });
 });
