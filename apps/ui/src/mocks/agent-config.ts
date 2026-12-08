@@ -69,7 +69,7 @@ const STARTUP: AgentStartupValue[] = [
     value: 'profiler-collector.profiler:1715',
     source: 'REMOTE_DUMP_HOST, REMOTE_DUMP_PORT_PLAIN',
   },
-  { label: 'Trace buffer size', value: '4096', source: '-Dcom.netcracker.profiler.util.LocalBuffer.SIZE' },
+  { label: 'Trace buffer size', value: '4096', source: '-Dcom.netcracker.profiler.agent.LocalBuffer.SIZE' },
   { label: 'Agent log level', value: 'INFO', source: 'ESC_LOG_LEVEL' },
   { label: 'Config file on the pod', value: '/app/diag/config/_config.xml', source: '-Dprofiler.config' },
 ];
