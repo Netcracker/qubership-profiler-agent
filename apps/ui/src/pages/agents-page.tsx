@@ -123,7 +123,10 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
   const loaded = config.kind === 'ready' ? config.data : null;
   const hasOwnConfig = loaded !== null && loaded.owner === loaded.scope;
   const scopeRows = scopes.latest?.scopes ?? null;
-  const fallback = inheritedOwner(scopeRows ?? [], scope);
+  // Without the scope list every ancestor looks config-less, which would name
+  // Default even under a namespace with its own config. So the way back to the
+  // inherited config waits for the list.
+  const fallback = scopeRows === null ? null : inheritedOwner(scopeRows, scope);
   // Only the agents that get the new revision are counted: not the ones that
   // cannot pull config, and not the ones below a scope with its own config.
   const managedAgents =

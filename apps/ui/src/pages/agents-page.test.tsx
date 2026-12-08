@@ -445,6 +445,29 @@ describe('applying changes', () => {
     await waitFor(() => expect(router.state.location.search).toContain('tab=agents'));
   });
 
+  it('offers the inherited config only once the scope list names the scope it comes from', async () => {
+    // The service gets an own config under staging-orders, which has one too.
+    const scope = 'staging-orders/order-processing';
+    const inherited = await fetchAgentConfig(scope);
+    await saveAgentConfig(scope, { expected_revision: inherited.revision, settings: inherited.settings });
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get('/api/v1/agent-config/scopes', async () => {
+        await released;
+      }),
+    );
+    renderAgentsPage(`/agents?scope=${encodeURIComponent(scope)}`);
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use inherited config' })).not.toBeInTheDocument();
+
+    release();
+    fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
+    expect(await screen.findByText(/Its agents get the config of staging-orders\./)).toBeInTheDocument();
+  });
+
   it('keeps a config that someone saved after the page loaded when asked to delete it', async () => {
     const scope = 'prod-orders/order-processing';
     renderAgentsPage(`/agents?scope=${encodeURIComponent(scope)}`);
