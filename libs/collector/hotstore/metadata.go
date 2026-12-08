@@ -1,7 +1,9 @@
 package hotstore
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1138,32 +1140,47 @@ func (m *metaDb) MinTsMs(bucket int64) (*int64, error) {
 
 // callsQueryWhere renders the SQL-pushable predicates of q (№15): the ts
 // window, the duration bounds, the error flag, the retention classes, and
-// the pod filter (pod_restart is "<pod_id>/<restartMs>", so a pod matches by
-// prefix). The method filter stays in Go — it matches the
-// dictionary-resolved name, which SQL does not have.
+// the pod and identity filters, each read through a CallsQuery accessor
+// (DurationBounds, ErrorRequired, RetentionClassSet, PodTuples,
+// IdentityPrefixes). Every other condition, the method filter among them,
+// stays in Go: it matches the dictionary-resolved name, which SQL does not
+// have.
 func callsQueryWhere(q model.CallsQuery, fromMs, toMs int64) (string, []any) {
 	where := "ts_ms >= ? AND ts_ms < ?"
 	args := []any{fromMs, toMs}
-	if q.DurationMinMs > 0 {
+	minMs, maxMs := q.DurationBounds()
+	if minMs > 0 {
 		where += " AND duration_ms >= ?"
-		args = append(args, q.DurationMinMs)
+		args = append(args, minMs)
 	}
-	if q.DurationMaxMs > 0 {
+	if maxMs < math.MaxInt64 {
 		where += " AND duration_ms <= ?"
-		args = append(args, q.DurationMaxMs)
+		args = append(args, maxMs)
 	}
-	if q.ErrorOnly {
+	if q.ErrorRequired() {
 		where += " AND error_flag = 1"
 	}
-	if len(q.RetentionClasses) > 0 {
-		where += " AND retention_class IN (?" + strings.Repeat(",?", len(q.RetentionClasses)-1) + ")"
-		for _, c := range q.RetentionClasses {
+	if classes, ok := q.RetentionClassSet(); ok {
+		if len(classes) == 0 {
+			return where + " AND 0", args
+		}
+		where += " AND retention_class IN (?" + strings.Repeat(",?", len(classes)-1) + ")"
+		for _, c := range classes {
 			args = append(args, c)
 		}
 	}
-	if len(q.Pods) > 0 {
-		parts := make([]string, len(q.Pods))
-		for i, p := range q.Pods {
+	// pod_restart is "<pod_id>/<restartMs>", so a pod tuple, a pod, a
+	// service, or a namespace matches by prefix.
+	for _, view := range []func() ([]string, bool){q.PodTuples, q.IdentityPrefixes} {
+		prefixes, ok := view()
+		if !ok {
+			continue
+		}
+		if len(prefixes) == 0 {
+			return where + " AND 0", args
+		}
+		parts := make([]string, len(prefixes))
+		for i, p := range prefixes {
 			parts[i] = `pod_restart LIKE ? ESCAPE '\'`
 			args = append(args, escapeLikePrefix(p)+"/%")
 		}
@@ -1185,28 +1202,44 @@ func escapeLikePrefix(s string) string {
 // caller can finish the (ts_ms DESC, pk ASC) order with the shared
 // comparator and page further down with toMs = the last row's ts_ms. Fewer
 // than `limit` rows back means the window is exhausted.
-func (m *metaDb) CallsPage(bucket int64, q model.CallsQuery, fromMs, toMs int64, limit int) ([]CallIndexRow, error) {
+func (m *metaDb) CallsPage(ctx context.Context, bucket int64, q model.CallsQuery, fromMs, toMs int64, limit int) ([]CallIndexRow, error) {
 	where, args := callsQueryWhere(q, fromMs, toMs)
-	// The subquery finds the ts of the limit-th newest matching row; the outer
-	// SELECT takes everything at or above it, so a tie group is never split
-	// across pages (splitting one would break the keyset order at the cut).
-	sql := `SELECT pod_restart, trace_file_index, buffer_offset, record_index,
+	var rows []CallIndexRow
+	err := m.withPartition(bucket, func(db *gorm.DB) error {
+		// First the ts of the limit-th newest matching row, then everything
+		// from it up to toMs, so a tie group is never split across pages
+		// (splitting one would break the keyset order at the cut). The two
+		// steps are separate statements because SQLite does not take a
+		// subquery's value as an index bound: inlined, the outer scan starts
+		// at fromMs and a page costs time in the rows below it, not in the page.
+		// One read transaction keeps both on the same snapshot, so a call
+		// committed between them cannot make the page look exhausted.
+		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var err error
+			rows, err = callsPageTx(tx, q, where, args, toMs, limit)
+			return err
+		})
+	})
+	return rows, err
+}
+
+// callsPageTx runs the two reads of CallsPage on db.
+func callsPageTx(db *gorm.DB, q model.CallsQuery, where string, args []any, toMs int64, limit int) ([]CallIndexRow, error) {
+	var cutoff *int64
+	err := db.Raw(`SELECT MIN(ts_ms) FROM (
+		SELECT ts_ms FROM call_index WHERE `+where+` ORDER BY ts_ms DESC LIMIT ?)`,
+		append(args, limit)...).Scan(&cutoff).Error
+	if err != nil || cutoff == nil {
+		return nil, err
+	}
+	pageWhere, pageArgs := callsQueryWhere(q, *cutoff, toMs)
+	var rows []CallIndexRow
+	err = db.Raw(`SELECT pod_restart, trace_file_index, buffer_offset, record_index,
 		ts_ms, duration_ms, method_id, thread_name, retention_class, error_flag,
 		cpu_time_ms, wait_time_ms, memory_used, queue_wait_ms, suspend_ms, child_calls,
 		transactions, logs_generated, logs_written, file_read, file_written,
 		net_read, net_written, params_json, calls_wal_offset, method_text
-		FROM call_index WHERE ` + where + `
-		AND ts_ms >= COALESCE((SELECT MIN(ts_ms) FROM (
-			SELECT ts_ms FROM call_index WHERE ` + where + ` ORDER BY ts_ms DESC LIMIT ?)), ?)
-		ORDER BY ts_ms DESC`
-	allArgs := make([]any, 0, 2*len(args)+2)
-	allArgs = append(allArgs, args...)
-	allArgs = append(allArgs, args...)
-	allArgs = append(allArgs, limit, fromMs)
-	var rows []CallIndexRow
-	err := m.withPartition(bucket, func(db *gorm.DB) error {
-		return db.Raw(sql, allArgs...).Scan(&rows).Error
-	})
+		FROM call_index WHERE `+pageWhere+` ORDER BY ts_ms DESC`, pageArgs...).Scan(&rows).Error
 	return rows, err
 }
 
