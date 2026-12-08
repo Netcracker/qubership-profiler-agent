@@ -3,7 +3,7 @@ import { Navigate, Route, RouterProvider, Routes, createBrowserRouter } from 're
 
 import { isAgentConfigEnabled } from './agents/api';
 import { ConfigProvider, useConfig } from './api/use-config';
-import { AgentsPage } from './pages/agents-page';
+import { AgentsFeatureCheck, AgentsPage } from './pages/agents-page';
 import { CallsPage } from './pages/calls-page';
 import { PodsPage } from './pages/pods-page';
 import { TreePage } from './pages/tree-page';
@@ -19,7 +19,9 @@ const basename = import.meta.env.BASE_URL.replace(/\/+$/, '') || undefined;
  * One SPA served under the base: {base}calls, {base}pods under the shell, and
  * {base}tree/:pk standalone — it opens in a new tab and carries its own header.
  * {base}agents exists only when /config reports the agent-configuration
- * feature. Without it the path matches nothing, like any unknown path.
+ * feature. Without it the path matches nothing, like any unknown path. Until
+ * /config answers, the path shows that the check is running or has failed, so
+ * a saved link does not stay blank.
  */
 export function AppRoutes() {
   const config = useConfig();
@@ -29,7 +31,11 @@ export function AppRoutes() {
       <Route element={<AppShell />}>
         <Route path="/calls" element={<CallsPage />} />
         <Route path="/pods" element={<PodsPage />} />
-        {agents ? <Route path={AGENTS_PATH} element={<AgentsPage />} /> : null}
+        {agents ? (
+          <Route path={AGENTS_PATH} element={<AgentsPage />} />
+        ) : config.kind === 'ready' ? null : (
+          <Route path={AGENTS_PATH} element={<AgentsFeatureCheck />} />
+        )}
         <Route path="/" element={<Navigate to="/calls" replace />} />
       </Route>
       <Route path="/tree/:pk" element={<TreePage />} />

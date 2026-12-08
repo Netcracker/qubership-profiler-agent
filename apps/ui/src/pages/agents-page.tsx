@@ -22,6 +22,7 @@ import type { AgentConfigScopeId } from '../agents/types';
 import { useConfigEditor } from '../agents/use-config-editor';
 import { useLoadable } from '../agents/use-loadable';
 import { useUnsavedGuard } from '../agents/use-unsaved-guard';
+import { useConfig, useRetryConfig } from '../api/use-config';
 import { agentsSearchToParams, parseAgentsSearch } from '../url/search-params';
 import type { AgentsTab } from '../url/search-params';
 import styles from './agents-page.module.css';
@@ -43,6 +44,30 @@ function LoadError({ what, message, onRetry }: { what: string; message: string; 
       description={message}
       action={<Button onClick={onRetry}>Retry</Button>}
     />
+  );
+}
+
+/**
+ * What the Agents path shows until /config says whether the deployment has
+ * agent configuration: nothing while the request runs, and an error with a
+ * retry once it fails. Mounting it retries a failed request once, as any
+ * screen that reads /config does.
+ */
+export function AgentsFeatureCheck() {
+  const config = useConfig();
+  const retry = useRetryConfig();
+  if (config.kind !== 'error') return null;
+  return (
+    <Layout.Content className={styles.page}>
+      <div className={styles.column}>
+        <Alert
+          type="error"
+          showIcon
+          title="Could not check whether agent configuration is available."
+          action={<Button onClick={retry}>Retry</Button>}
+        />
+      </div>
+    </Layout.Content>
   );
 }
 

@@ -71,6 +71,19 @@ describe('the /agents route', () => {
     expect(document.body.textContent).toBe('');
   });
 
+  it('reports a failed /config check and opens the page once a retry gets through', async () => {
+    let down = true;
+    server.use(
+      http.get('/api/v1/config', () => (down ? new HttpResponse(null, { status: 503 }) : undefined)),
+    );
+    renderApp('/agents?scope=prod-billing');
+
+    expect(await screen.findByText('Could not check whether agent configuration is available.')).toBeInTheDocument();
+    down = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: /^Scope/ })).toHaveTextContent('prod-billing');
+  });
+
   it('asks for /config once, for the routes, the rail, and Pods Info', async () => {
     let requests = 0;
     server.events.on('request:start', ({ request }) => {
