@@ -1,5 +1,5 @@
 import { Alert, Button, Layout, Modal, Popconfirm, Skeleton, Tabs } from 'antd';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 
 import { AgentsTable } from '../agents/agents-table';
@@ -62,12 +62,15 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
   const config = editor.config;
   const agents = useLoadable(`agents:${scope}`, (signal) => fetchAgentConfigAgents(scope, signal));
 
-  const agentRows = agents.state.kind === 'ready' ? agents.state.data.agents : null;
+  // The rows of the last answer that came through. A failed poll keeps them, so
+  // a rollout stays pending until an answer confirms it.
+  const agentRows = agents.latest?.agents ?? null;
   const counts = useMemo(() => countByStatus(agentRows ?? []), [agentRows]);
 
-  // Poll only while an agent is pending. Each answer is a new `agentRows`, which
-  // arms the next request, so a slow answer is never cut off by the next one.
-  // The scope tree is asked again too: its dots show the same statuses.
+  // Poll only while an agent is pending. Each answer, data or error, is a new
+  // `agents.state`, which arms the next request, so a slow answer is never cut
+  // off by the next one. The scope tree is asked again too: its dots show the
+  // same statuses.
   const pending = counts.pending > 0;
   const refetchAgents = agents.refetch;
   const refetchScopes = scopes.refetch;
@@ -78,14 +81,23 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
       refetchScopes();
     }, pollIntervalMs);
     return () => clearTimeout(timer);
-  }, [pending, agentRows, pollIntervalMs, refetchAgents, refetchScopes]);
+  }, [pending, agents.state, pollIntervalMs, refetchAgents, refetchScopes]);
+
+  // The last poll may read the scope tree just before the last agent reports
+  // and the agents just after. Once the rollout settles, read the tree once more
+  // so that its dots do not stay pending.
+  const wasPending = useRef(false);
+  useEffect(() => {
+    if (wasPending.current && !pending) refetchScopes();
+    wasPending.current = pending;
+  }, [pending, refetchScopes]);
 
   const openScope = (next: AgentConfigScopeId): void => setSearchParams(agentsSearchToParams({ scope: next, tab }));
   const openTab = (next: AgentsTab): void => setSearchParams(agentsSearchToParams({ scope, tab: next }));
 
   const loaded = config.kind === 'ready' ? config.data : null;
   const hasOwnConfig = loaded !== null && loaded.owner === loaded.scope;
-  const scopeRows = scopes.state.kind === 'ready' ? scopes.state.data.scopes : null;
+  const scopeRows = scopes.latest?.scopes ?? null;
   const fallback = inheritedOwner(scopeRows ?? [], scope);
   // Only the agents that get the new revision are counted: not the ones that
   // cannot pull config, and not the ones below a scope with its own config.
@@ -114,7 +126,7 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
           <ScopePicker
             scopes={scopeRows ?? []}
             value={scope}
-            status={worstStatus(counts)}
+            status={agentRows === null ? null : worstStatus(counts)}
             onChange={openScope}
             onOpen={refetchScopes}
           />
@@ -151,6 +163,9 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
         ) : null}
         {config.kind === 'error' ? (
           <LoadError what={`the config of ${scopeLabel(scope)}`} message={config.message} onRetry={editor.reload} />
+        ) : null}
+        {agents.state.kind === 'error' ? (
+          <LoadError what="the agents" message={agents.state.message} onRetry={agents.refetch} />
         ) : null}
         {editor.error === null ? null : (
           <Alert type="error" showIcon closable title={editor.error} onClose={editor.clearError} />
@@ -216,12 +231,7 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
             {
               key: 'agents',
               label: agentRows === null ? 'Agents' : `Agents (${agentRows.length})`,
-              children:
-                agents.state.kind === 'error' ? (
-                  <LoadError what="the agents" message={agents.state.message} onRetry={agents.refetch} />
-                ) : (
-                  <AgentsTable agents={agentRows ?? []} loading={agents.state.kind === 'loading'} />
-                ),
+              children: <AgentsTable agents={agentRows ?? []} loading={agents.state.kind === 'loading'} />,
             },
           ]}
         />

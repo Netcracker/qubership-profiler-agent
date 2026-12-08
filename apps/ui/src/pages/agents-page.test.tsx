@@ -264,6 +264,47 @@ describe('Agents tab', () => {
     expect(requests()).toBe(settled);
   });
 
+  it('keeps polling a pending rollout through a failed request and reports it on every tab', async () => {
+    renderAgentsPage('/agents?scope=prod-orders%2Forder-processing', POLL_MS);
+    expect(await screen.findByText('1 pending')).toBeInTheDocument();
+
+    server.use(
+      http.get('/api/v1/agent-config/scopes/:scope/agents', () => new HttpResponse(null, { status: 503 }), {
+        once: true,
+      }),
+    );
+    // Seen from Settings: the error is above the tabs, and the rollout stays pending.
+    expect(await screen.findByText('Could not load the agents')).toBeInTheDocument();
+    expect(screen.getByText('1 pending')).toBeInTheDocument();
+    expect(scopeButton().querySelector('[data-status]')).toHaveAttribute('data-status', 'failed');
+
+    // The poll goes on, and the next answer clears the error.
+    vi.setSystemTime(Date.now() + AGENT_APPLY_DELAY_MS);
+    await waitFor(() => expect(screen.queryByText('1 pending')).not.toBeInTheDocument());
+    expect(screen.queryByText('Could not load the agents')).not.toBeInTheDocument();
+  });
+
+  it('reads the scope tree once more after the rollout settles', async () => {
+    // The last poll may read the tree before the last agent reports, so a read
+    // that starts after the settled answer of the agents is the one that counts.
+    let advanced = false;
+    let settled = false;
+    let treeReadsAfter = 0;
+    server.events.on('response:mocked', ({ request }) => {
+      if (advanced && new URL(request.url).pathname.endsWith('/agents')) settled = true;
+    });
+    server.events.on('request:start', ({ request }) => {
+      if (settled && new URL(request.url).pathname === '/api/v1/agent-config/scopes') treeReadsAfter += 1;
+    });
+    renderAgentsPage('/agents?scope=prod-orders%2Forder-processing&tab=agents', POLL_MS);
+    expect(await screen.findByText('Pending')).toBeInTheDocument();
+
+    vi.setSystemTime(Date.now() + AGENT_APPLY_DELAY_MS);
+    advanced = true;
+    await waitFor(() => expect(screen.queryByText('Pending')).not.toBeInTheDocument());
+    await waitFor(() => expect(treeReadsAfter).toBeGreaterThan(0));
+  });
+
   it('does not poll a scope without a pending agent', async () => {
     const requests = countAgentRequests();
     renderAgentsPage('/agents?scope=prod-billing&tab=agents', POLL_MS);

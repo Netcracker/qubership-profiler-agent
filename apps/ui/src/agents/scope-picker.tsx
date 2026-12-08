@@ -16,8 +16,11 @@ interface ScopePickerProps {
   /** The scope tree in tree order; empty until it loads. */
   scopes: readonly AgentConfigScope[];
   value: AgentConfigScopeId;
-  /** The worst status among the agents of `value`, for the dot on the button. */
-  status: AgentStatus;
+  /**
+   * The worst status among the agents of `value`, for the dot on the button.
+   * Null until the agents load, which shows no dot.
+   */
+  status: AgentStatus | null;
   onChange: (scope: AgentConfigScopeId) => void;
   /** Called when the list opens, so the caller can refresh the tree. */
   onOpen?: () => void;
@@ -76,7 +79,7 @@ export function ScopePicker({ scopes, value, status, onChange, onOpen }: ScopePi
     >
       <Button className={styles.trigger} aria-haspopup="listbox" aria-expanded={open}>
         <span className={styles.caption}>Scope</span>
-        <StatusDot status={status} />
+        {status === null ? null : <StatusDot status={status} />}
         <span className={styles.current}>{scopeLabel(value)}</span>
         <svg className={styles.chevron} width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
           <path d="M2.5 4.5 6 8l3.5-3.5" />
