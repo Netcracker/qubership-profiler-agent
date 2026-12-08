@@ -112,7 +112,7 @@ describe('saving', () => {
       settings: SETTINGS,
     });
     expect(saved.owner).toBe('prod-billing/billing-core');
-    expect(saved.revision).toBe(before.revision + 1);
+    expect(saved.revision).toBeGreaterThan(before.revision);
     expect(saved.settings).toEqual(SETTINGS);
     // The sibling service still inherits from Default.
     expect((await fetchAgentConfig('prod-billing/invoice-renderer')).revision).toBe(before.revision);
@@ -142,6 +142,29 @@ describe('saving', () => {
     expect(afterDelete.settings).toEqual(inherited.settings);
     const { scopes } = await fetchAgentConfigScopes();
     expect(scopes.find((s) => s.id === 'prod-billing')?.has_own_config).toBe(false);
+  });
+
+  it('gives each seeded config a revision of its own', async () => {
+    const revisions = await Promise.all(
+      ['default', 'staging-orders', 'prod-orders/order-processing'].map(
+        async (id) => (await fetchAgentConfig(id)).revision,
+      ),
+    );
+    expect(new Set(revisions).size).toBe(3);
+  });
+
+  it('rejects a stale save after a delete returned the scope to the inherited config', async () => {
+    const own = await fetchAgentConfig('staging-orders');
+    await deleteAgentConfig('staging-orders');
+
+    // The save still holds the revision of the deleted config, so it must not
+    // bring that config back.
+    const error = await saveAgentConfig('staging-orders', {
+      expected_revision: own.revision,
+      settings: own.settings,
+    }).catch((e: unknown) => e);
+    expect(isRevisionConflict(error)).toBe(true);
+    expect((await fetchAgentConfig('staging-orders')).owner).toBe('default');
   });
 
   it('refuses to delete the Default config', async () => {
@@ -204,6 +227,42 @@ describe('agents', () => {
     }
     const { scopes } = await fetchAgentConfigScopes();
     expect(scopes.find((s) => s.id === 'prod-billing')?.agents.applied).toBe(4);
+  });
+
+  it('starts each agent on the revision of the config in effect for it', async () => {
+    vi.setSystemTime(Date.now() + ROLLOUT_MS);
+    const staging = await fetchAgentConfig('staging-orders/order-processing');
+    const billing = await fetchAgentConfig('prod-billing');
+    expect(staging.revision).not.toBe(billing.revision);
+    for (const [scope, revision] of [
+      ['staging-orders/order-processing', staging.revision],
+      ['prod-billing', billing.revision],
+    ] as const) {
+      for (const a of (await fetchAgentConfigAgents(scope)).agents) {
+        expect(a).toMatchObject({ status: 'applied', revision, target_revision: revision });
+      }
+    }
+  });
+
+  it('rolls agents out to the inherited config after a delete', async () => {
+    const inherited = await fetchAgentConfig('prod-billing');
+    const saved = await saveAgentConfig('prod-billing', { expected_revision: inherited.revision, settings: SETTINGS });
+    vi.setSystemTime(Date.now() + ROLLOUT_MS);
+    for (const a of (await fetchAgentConfigAgents('prod-billing')).agents) {
+      expect(a).toMatchObject({ status: 'applied', revision: saved.revision });
+    }
+
+    await deleteAgentConfig('prod-billing');
+    const pending = (await fetchAgentConfigAgents('prod-billing')).agents;
+    expect(pending).toHaveLength(4);
+    for (const a of pending) {
+      expect(a).toMatchObject({ status: 'pending', revision: saved.revision, target_revision: inherited.revision });
+    }
+
+    vi.setSystemTime(Date.now() + ROLLOUT_MS);
+    for (const a of (await fetchAgentConfigAgents('prod-billing')).agents) {
+      expect(a).toMatchObject({ status: 'applied', revision: inherited.revision, target_revision: inherited.revision });
+    }
   });
 
   it('keeps one failed and one unmanaged agent in the seed data', async () => {

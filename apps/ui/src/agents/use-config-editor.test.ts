@@ -99,6 +99,7 @@ describe('useConfigEditor', () => {
     rerender({ id: 'prod-billing' });
     await waitFor(() => expect(result.current.config).toMatchObject({ data: { scope: 'prod-billing' } }));
     expect(result.current.saving).toBe(false);
+    const { revision } = await fetchAgentConfig('prod-billing');
 
     del.release();
     let reverted: boolean | undefined;
@@ -107,7 +108,7 @@ describe('useConfigEditor', () => {
     });
 
     expect(reverted).toBe(false);
-    expect(result.current.config).toMatchObject({ kind: 'ready', data: { scope: 'prod-billing', revision: 14 } });
+    expect(result.current.config).toMatchObject({ kind: 'ready', data: { scope: 'prod-billing', revision } });
     expect(result.current.error).toBeNull();
   });
 

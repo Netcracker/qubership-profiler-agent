@@ -27,7 +27,14 @@ export const AGENT_APPLY_DELAY_MS = 4000;
 export const AGENT_APPLY_STAGGER_MS = 1500;
 const APPLY_WAVES = 3;
 
-const SEED_REVISION = 14;
+// Each seeded config has its own revision, as each save would have given it.
+// Gaps leave room for the revision that a behind agent still runs: one below
+// its target, a revision no other config has.
+const SEED_REVISIONS: Record<string, number> = {
+  [DEFAULT_SCOPE]: 10,
+  'staging-orders': 12,
+  'prod-orders/order-processing': 14,
+};
 const PENDING_DETAIL = 'Waiting for the agent to pull the new revision.';
 
 // Every plugin the agents know. The XML lists enabled plugins in this order.
@@ -168,19 +175,23 @@ interface Store {
 function createStore(nowMs: number): Store {
   const configs = new Map<string, StoredConfig>();
   for (const [scope, settings] of Object.entries(seedSettings())) {
-    configs.set(scope, { revision: SEED_REVISION, settings, rawXml: null });
+    const revision = SEED_REVISIONS[scope];
+    if (revision === undefined) throw new Error(`mock seed has no revision for ${scope}`);
+    configs.set(scope, { revision, settings, rawXml: null });
   }
   const agents = SEED_AGENTS.map(([scope, pod, version, state, agoS]): MockAgent => {
     const managed = state !== 'unsupported';
     const behind = state === 'failed' || state === 'pending';
+    // The revision of the config in effect for the agent, as rollOut hands it out.
+    const target = configs.get(ownerIn(configs, scope))?.revision ?? null;
     return {
       scope,
       pod,
       version,
       managed,
       alwaysFails: state === 'failed',
-      revision: managed ? SEED_REVISION - (behind ? 1 : 0) : null,
-      target: managed ? SEED_REVISION : null,
+      revision: managed && target !== null ? target - (behind ? 1 : 0) : null,
+      target: managed ? target : null,
       applyAtMs: state === 'pending' ? nowMs + AGENT_APPLY_DELAY_MS : null,
       failed: state === 'failed',
       lastReportMs: nowMs - agoS * 1000,
@@ -190,7 +201,7 @@ function createStore(nowMs: number): Store {
   for (const namespace of new Set(agents.map((a) => parentOf(a.scope)))) {
     scopeIds.push(namespace, ...new Set(agents.filter((a) => parentOf(a.scope) === namespace).map((a) => a.scope)));
   }
-  return { configs, agents, scopeIds, lastRevision: SEED_REVISION };
+  return { configs, agents, scopeIds, lastRevision: Math.max(...Object.values(SEED_REVISIONS)) };
 }
 
 let store: Store | null = null;
@@ -219,10 +230,14 @@ function kindOf(scope: string): AgentConfigScopeKind {
 }
 
 /** The scope's own config, else its namespace's, else Default. */
-function ownerOf(s: Store, scope: string): string {
+function ownerIn(configs: Map<string, StoredConfig>, scope: string): string {
   let id = scope;
-  while (!s.configs.has(id)) id = parentOf(id);
+  while (!configs.has(id)) id = parentOf(id);
   return id;
+}
+
+function ownerOf(s: Store, scope: string): string {
+  return ownerIn(s.configs, scope);
 }
 
 function agentsIn(s: Store, scope: string): MockAgent[] {

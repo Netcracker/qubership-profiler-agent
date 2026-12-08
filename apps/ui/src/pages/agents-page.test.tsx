@@ -100,7 +100,7 @@ describe('AgentsPage frame', () => {
     expect(scopeButton()).toHaveTextContent('Default');
     expect(screen.getByText('Applies to every agent without a more specific config')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true');
-    expect(await screen.findByText('revision 14')).toBeInTheDocument();
+    expect(await screen.findByText('revision 10')).toBeInTheDocument();
     expect(await screen.findByRole('tab', { name: 'Agents (13)' })).toBeInTheDocument();
   });
 
@@ -375,7 +375,7 @@ describe('applying changes', () => {
     expect(writes[0]).toMatchObject({
       method: 'PUT',
       path: '/api/v1/agent-config/scopes/prod-orders/order-api-gateway',
-      body: { expected_revision: 14 },
+      body: { expected_revision: 10 },
     });
     expect(screen.getByText('revision 15')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Use inherited config' })).toBeInTheDocument();
@@ -421,14 +421,14 @@ describe('applying changes', () => {
 
     fireEvent.click(option(await openScopeList(), 'prod-billing'));
     await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing'));
-    expect(await screen.findByText('revision 14')).toBeInTheDocument();
+    expect(await screen.findByText('revision 10')).toBeInTheDocument();
     release();
 
     // The answer arrives without taking the page back to the scope it deleted.
     await waitFor(() => expect(answered).toBe(true));
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(router.state.location.search).toBe('?scope=prod-billing');
-    expect(screen.getByText('revision 14')).toBeInTheDocument();
+    expect(screen.getByText('revision 10')).toBeInTheDocument();
     expect(screen.getByText(/This scope has no config of its own/)).toBeInTheDocument();
   });
 
@@ -453,7 +453,7 @@ describe('applying changes', () => {
 
   it('offers no way back to an inherited config on Default', async () => {
     renderAgentsPage('/agents');
-    expect(await screen.findByText('revision 14')).toBeInTheDocument();
+    expect(await screen.findByText('revision 10')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Use inherited config' })).not.toBeInTheDocument();
   });
 
@@ -463,7 +463,7 @@ describe('applying changes', () => {
     await screen.findByRole('tab', { name: 'Agents (4)' });
     await toggleRecording();
 
-    // Someone else saves the scope while this page holds revision 14.
+    // Someone else saves the scope while this page holds revision 10.
     const theirs = await fetchAgentConfig(scope);
     await saveAgentConfig(scope, {
       expected_revision: theirs.revision,
@@ -477,7 +477,7 @@ describe('applying changes', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(applyBar()).toBeInTheDocument();
     expect(within(screen.getByRole('group', { name: 'Profiling' })).getByRole('switch')).not.toBeChecked();
-    expect(screen.getByText('revision 14')).toBeInTheDocument();
+    expect(screen.getByText('revision 10')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Apply to 4 agents' }));
     fireEvent.click(
@@ -656,7 +656,7 @@ describe('Raw config tab', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Apply to 4 agents' }));
     await waitFor(() => expect(writes).toHaveLength(1));
-    expect(writes[0]).toMatchObject({ method: 'PUT', body: { expected_revision: 14, raw_xml: HAND_XML } });
+    expect(writes[0]).toMatchObject({ method: 'PUT', body: { expected_revision: 10, raw_xml: HAND_XML } });
 
     // The saved override comes back from the server and still reads as a hand edit.
     await waitFor(() => expect(applyBar()).not.toBeInTheDocument());
