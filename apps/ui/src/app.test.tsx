@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import { HttpResponse, http } from 'msw';
 import { RouterProvider, createMemoryRouter } from 'react-router';
@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { ConfigProvider } from './api/use-config';
 import { APP_ROUTES, App } from './app';
 import { server } from './mocks/node';
+import { darkPalette, lightPalette } from './theme/profiler-theme';
+import { syncThemeMode } from './ui/theme-mode';
 
 // The route table under the app's own providers.
 
@@ -16,6 +18,7 @@ afterEach(() => {
   server.resetHandlers();
   server.events.removeAllListeners();
   localStorage.clear();
+  syncThemeMode(); // the theme store is a module singleton; return it to the default
   vi.unstubAllEnvs();
   window.history.pushState({}, '', '/');
 });
@@ -90,6 +93,18 @@ describe('App', () => {
     render(<App />);
     await waitFor(() => expect(window.location.pathname).toBe('/calls'));
     expect(screen.getByRole('link', { name: 'Calls' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('hands the chosen theme to the antd components of the active route', async () => {
+    window.history.pushState({}, '', '/');
+    render(<App />);
+    // The Calls page renders the time range control, so it reads the tokens a route sees.
+    const control = await screen.findByRole('button', { name: 'Time range' }, { timeout: 5000 });
+    const ground = (): string => getComputedStyle(control).getPropertyValue('--ant-color-bg-layout');
+    expect(ground()).toBe(lightPalette.ground);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Dark' }));
+    await waitFor(() => expect(ground()).toBe(darkPalette.ground));
   });
 
   it('mounts the routes under a non-root build base', async () => {
