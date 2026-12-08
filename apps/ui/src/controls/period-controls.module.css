@@ -4,6 +4,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .rangeCaption {
@@ -12,9 +13,11 @@
   white-space: nowrap;
 }
 
+/* min-width: 0 down to the label, so the label shrinks in a narrow header. */
 .group {
   display: flex;
   align-items: stretch;
+  min-width: 0;
 }
 
 .headerBtn {
@@ -59,11 +62,13 @@
 }
 
 .step {
+  flex: none;
   width: 28px;
   padding: 0;
 }
 
 .trigger {
+  min-width: 0;
   padding: 0 12px;
   font-weight: 500;
 }
@@ -173,6 +178,7 @@
    ("YYYY-MM-DD HH:mm:ss to …"), so this holds it whatever the font size,
    while a short quick-range label keeps its natural width. */
 .triggerLabel {
+  min-width: 0;
   max-width: 42ch;
   overflow: hidden;
   text-overflow: ellipsis;
