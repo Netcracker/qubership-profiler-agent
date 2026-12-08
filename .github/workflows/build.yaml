@@ -74,6 +74,20 @@ jobs:
         working-directory: apps/ui
         # language=bash
         run: npm run test:coverage
+      # The external-hosts test also scans the built CSS and HTML, but only once a
+      # bundle exists, and the coverage run above comes before any build. Build
+      # with the base path the binary serves, then run that test again with the
+      # bundle required.
+      - name: Build the UI bundle
+        working-directory: apps/ui
+        # language=bash
+        run: UI_BASE_PATH=/ui/ npm run build
+      - name: Check the UI bundle for external hosts
+        working-directory: apps/ui
+        env:
+          REQUIRE_UI_BUNDLE: '1'
+        # language=bash
+        run: npx vitest run src/theme/no-external-hosts.test.ts
       # Codecov refuses a tokenless upload once the branch is protected, so
       # CODECOV_TOKEN is what keeps these steps green. A pull request from a fork
       # sees an empty token, because GitHub withholds secrets from those runs;
