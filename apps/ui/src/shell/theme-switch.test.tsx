@@ -36,6 +36,12 @@ describe('ThemeSwitch', () => {
     expect(localStorage.getItem('profiler.theme')).toBeNull();
   });
 
+  it('leaves the group out of the Tab order, so Tab reaches the selected radio', () => {
+    render(<ThemeSwitch />);
+    expect(screen.getByRole('radiogroup', { name: 'Color theme' })).toHaveAttribute('tabindex', '-1');
+    expect(screen.getByRole('radio', { name: 'Auto' })).not.toHaveAttribute('tabindex', '-1');
+  });
+
   it('follows a choice made elsewhere', () => {
     render(<ThemeSwitch />);
     act(() => setThemePreference('dark'));
