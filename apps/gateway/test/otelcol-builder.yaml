@@ -1,0 +1,38 @@
+# ocb manifest for the test Collector: the trace components of
+# deploy/charts/gateway/ci/otelcol-traces.yaml, at the same versions, plus both
+# gateway extensions from the working tree. The Collector smoke test and the
+# kind smoke run it. Build it with `make -C apps/gateway otelcol-gateway`: ocb
+# copies replaces into the generated go.mod as written, so the target rewrites
+# the repository-relative paths below to absolute ones.
+dist:
+  name: otelcol-gateway
+  description: Test Collector with the gateway extensions
+  output_path: /tmp/otelcol-gateway
+
+receivers:
+  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v0.163.0
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/jaegerreceiver v0.163.0
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/zipkinreceiver v0.163.0
+
+processors:
+  - gomod: go.opentelemetry.io/collector/processor/batchprocessor v0.163.0
+  - gomod: go.opentelemetry.io/collector/processor/memorylimiterprocessor v0.163.0
+
+exporters:
+  - gomod: go.opentelemetry.io/collector/exporter/otlpexporter v0.163.0
+  - gomod: go.opentelemetry.io/collector/exporter/nopexporter v0.163.0
+
+extensions:
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/extension/healthcheckextension v0.163.0
+  - gomod: github.com/Netcracker/qubership-profiler-agent/apps/gateway v0.0.0
+    import: github.com/Netcracker/qubership-profiler-agent/apps/gateway/extension/profilerdumps
+  - gomod: github.com/Netcracker/qubership-profiler-agent/apps/gateway v0.0.0
+    import: github.com/Netcracker/qubership-profiler-agent/apps/gateway/extension/profilertcp
+
+providers:
+  - gomod: go.opentelemetry.io/collector/confmap/provider/envprovider v1.69.0
+  - gomod: go.opentelemetry.io/collector/confmap/provider/fileprovider v1.69.0
+
+replaces:
+  - github.com/Netcracker/qubership-profiler-agent/apps/gateway => ./apps/gateway
+  - github.com/Netcracker/qubership-profiler-agent/libs/wire => ./libs/wire

@@ -1,0 +1,714 @@
+suite: render-time guards
+templates:
+  - templates/deployment.yaml
+  - templates/service.yaml
+release:
+  name: test
+set:
+  image.tag: ci
+tests:
+  - it: fails without an image tag or digest
+    template: templates/deployment.yaml
+    set:
+      image.tag: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "set image.tag .* or image.digest"
+
+  - it: renders the image by tag
+    template: templates/deployment.yaml
+    set:
+      image.tag: 1.5.0
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-open-telemetry-collector:1.5.0
+
+  - it: renders the image by digest
+    template: templates/deployment.yaml
+    set:
+      image.tag: 1.5.0
+      image.digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-open-telemetry-collector@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+  - it: fails on an unknown trace mode
+    template: templates/deployment.yaml
+    set:
+      traces.zipkin.mode: drop
+    asserts:
+      - failedTemplate:
+          errorPattern: 'traces.zipkin.mode is "drop"; use passthrough or discard'
+
+  - it: accepts both trace modes
+    template: templates/deployment.yaml
+    set:
+      traces.otlp.mode: passthrough
+      traces.zipkin.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails when every trace protocol is disabled
+    template: templates/deployment.yaml
+    set:
+      traces.otlp.enabled: false
+      traces.jaeger.enabled: false
+      traces.zipkin.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "every trace protocol is disabled"
+
+  - it: accepts a single enabled trace protocol
+    template: templates/deployment.yaml
+    set:
+      traces.otlp.enabled: false
+      traces.jaeger.enabled: false
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a Service name that contains esc-static-service
+    template: templates/service.yaml
+    set:
+      serviceName: my-esc-static-service
+    asserts:
+      - failedTemplate:
+          errorPattern: 'contains "esc-static-service"'
+
+  - it: accepts esc-collector-service as the Service name
+    template: templates/service.yaml
+    set:
+      serviceName: esc-collector-service
+    asserts:
+      - equal:
+          path: metadata.name
+          value: esc-collector-service
+
+  - it: fails without a memory limit
+    template: templates/deployment.yaml
+    set:
+      resources.limits.memory: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "set resources.limits.memory"
+
+  - it: accepts a memory limit
+    template: templates/deployment.yaml
+    set:
+      resources.limits.memory: 1Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 1Gi
+
+  - it: fails on an unknown dumps mode
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: drop
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps mode is "drop"; use passthrough or discard'
+
+  - it: accepts the discard dumps mode
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails when the grace period does not cover the default drain_timeout
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      terminationGracePeriodSeconds: 44
+    asserts:
+      - failedTemplate:
+          errorPattern: "terminationGracePeriodSeconds is 44, below the profiler_dumps drain_timeout 30s plus 15 seconds .*; set it to at least 45"
+
+  - it: accepts a grace period of drain_timeout plus 15 seconds
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      terminationGracePeriodSeconds: 45
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: reads drain_timeout from config for the grace period
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.drain_timeout: 2m
+    asserts:
+      - failedTemplate:
+          errorPattern: "terminationGracePeriodSeconds is 60, below the profiler_dumps drain_timeout 2m .*; set it to at least 135"
+
+  - it: accepts a grace period that covers a drain_timeout in hours
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.drain_timeout: 1h
+      terminationGracePeriodSeconds: 3615
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a drain_timeout the chart cannot parse
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.drain_timeout: 1m30s
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps drain_timeout is "1m30s"; the chart accepts an integer followed by s, m, or h'
+
+  - it: fails on dumps passthrough without an upstream
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.upstream: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "dumps.mode is passthrough and dumps.upstream is empty"
+
+  - it: accepts dumps discard without an upstream
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.upstream: ""
+      dumps.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a static prefix under path_prefix
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.static_path_prefixes: [/api/v1/, /diagnostic/tools/]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'static_path_prefixes entry "/diagnostic/tools/" overlaps path_prefix "/diagnostic"'
+
+  - it: fails on a static prefix that contains path_prefix
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.path_prefix: /api/v1/diagnostic
+    asserts:
+      - failedTemplate:
+          errorPattern: 'static_path_prefixes entry "/api/v1/" overlaps path_prefix "/api/v1/diagnostic"'
+
+  - it: accepts static prefixes outside path_prefix
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.static_path_prefixes: [/api/v1/, /diagnostics/]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a profiler_dumps endpoint port other than 8080
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.endpoint: 0.0.0.0:9090
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps endpoint is "0.0.0.0:9090"; its port must be 8080'
+
+  - it: accepts a profiler_dumps endpoint on another address with port 8080
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.endpoint: ":8080"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a max body size given as a plain integer
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.maxBodySize: 1073741824
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps max_body_size is 1\.073741824e\+09, not a string'
+
+  - it: fails on a per-type size given as a plain integer
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.maxBodySizePerType.hprof: 21474836480
+    asserts:
+      - failedTemplate:
+          errorPattern: "profiler_dumps max_body_size_per_type.hprof is .*, not a string"
+
+  - it: accepts sizes given as strings
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.maxBodySize: "1073741824"
+      dumps.maxBodySizePerType.hprof: 20GiB
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on an unknown tcp mode
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.mode: reject
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_tcp mode is "reject"; use passthrough or discard'
+
+  - it: accepts the discard tcp mode
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on tcp passthrough without an upstream
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.upstream: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "tcp.mode is passthrough and tcp.upstream is empty"
+
+  - it: accepts tcp discard without an upstream
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.upstream: ""
+      tcp.mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a profiler_tcp endpoint port other than 1715
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.endpoint: 0.0.0.0:1716
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_tcp endpoint is "0.0.0.0:1716"; its port must be 1715'
+
+  - it: accepts a profiler_tcp endpoint on another address with port 1715
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.endpoint: ":1715"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a profiler_tcp size given as a plain integer
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.discard.required_rotation_size: 4194304
+    asserts:
+      - failedTemplate:
+          errorPattern: "profiler_tcp discard.required_rotation_size is .*, not a string"
+
+  - it: accepts profiler_tcp sizes given as strings
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.copy_buffer_size: 64KiB
+      config.extensions.profiler_tcp.discard.required_rotation_size: "4194304"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on an unknown profiler_dumps mode set through config
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config:
+        extensions:
+          profiler_dumps:
+            mode: drop
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps mode is "drop"; use passthrough or discard'
+
+  - it: accepts a profiler_dumps mode set through config
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config:
+        extensions:
+          profiler_dumps:
+            mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on an unknown profiler_tcp mode set through config
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config:
+        extensions:
+          profiler_tcp:
+            mode: drop
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_tcp mode is "drop"; use passthrough or discard'
+
+  - it: accepts a profiler_tcp mode set through config
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config:
+        extensions:
+          profiler_tcp:
+            mode: discard
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails when config replaces service.extensions without profiler_dumps
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config:
+        service:
+          extensions: [health_check]
+    asserts:
+      - failedTemplate:
+          errorPattern: "dumps.enabled is true, and service.extensions in config: does not list profiler_dumps"
+
+  - it: accepts a service.extensions list in config that names profiler_dumps
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config:
+        service:
+          extensions: [health_check, profiler_dumps]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails when config replaces service.extensions without profiler_tcp
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config:
+        service:
+          extensions: [health_check]
+    asserts:
+      - failedTemplate:
+          errorPattern: "tcp.enabled is true, and service.extensions in config: does not list profiler_tcp"
+
+  - it: accepts a service.extensions list in config that names profiler_tcp
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config:
+        service:
+          extensions: [health_check, profiler_tcp]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a profiler_dumps endpoint with no host:port form
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      config.extensions.profiler_dumps.endpoint: "8080"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_dumps endpoint is "8080"; use the host:port form'
+
+  - it: fails on a profiler_tcp endpoint with no host:port form
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      config.extensions.profiler_tcp.endpoint: "1715"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'profiler_tcp endpoint is "1715"; use the host:port form'
+
+  - it: fails when service.extensions does not list health_check
+    template: templates/deployment.yaml
+    set:
+      config.service.extensions: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "service.extensions in config: does not list health_check"
+
+  - it: fails on a health_check endpoint port other than ports.probes
+    template: templates/deployment.yaml
+    set:
+      config.extensions.health_check.endpoint: 0.0.0.0:13133
+    asserts:
+      - failedTemplate:
+          errorPattern: 'health_check endpoint is "0.0.0.0:13133"; its port must be ports.probes \(8888\)'
+
+  - it: fails on a health_check path other than /probes/ready
+    template: templates/deployment.yaml
+    set:
+      config.extensions.health_check.path: /
+    asserts:
+      - failedTemplate:
+          errorPattern: 'health_check path is "/"; it must be /probes/ready'
+
+  - it: fails on a Prometheus reader port other than ports.metrics
+    template: templates/deployment.yaml
+    set:
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: 0.0.0.0, port: 9999 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: "serves port.s. .9999.; it must serve ports.metrics .8889."
+
+  - it: accepts probe and metrics settings that follow the ports
+    template: templates/deployment.yaml
+    set:
+      ports.probes: 9000
+      ports.metrics: 9001
+      dumps.enabled: true
+      tcp.enabled: true
+      config.service.extensions: [health_check, profiler_dumps, profiler_tcp, pprof]
+      config.extensions.pprof: {}
+      config.extensions.health_check.endpoint: ":9000"
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: 127.0.0.1, port: 9001 } } }
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on an OTLP gRPC receiver port other than 4317
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.grpc.endpoint: 0.0.0.0:4417
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.otlp.protocols.grpc.endpoint is "0.0.0.0:4417"; its port must be 4317, the otel-grpc container and Service port'
+
+  - it: fails on an OTLP HTTP receiver port other than 4318
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.http.endpoint: 0.0.0.0:4418
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.otlp.protocols.http.endpoint is "0.0.0.0:4418"; its port must be 4318'
+
+  - it: fails on a Jaeger gRPC receiver port other than 14250
+    template: templates/deployment.yaml
+    set:
+      config.receivers.jaeger.protocols.grpc.endpoint: 0.0.0.0:14251
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.jaeger.protocols.grpc.endpoint is "0.0.0.0:14251"; its port must be 14250'
+
+  - it: fails on a Jaeger Thrift HTTP receiver port other than 14268
+    template: templates/deployment.yaml
+    set:
+      config.receivers.jaeger.protocols.thrift_http.endpoint: 0.0.0.0:14269
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.jaeger.protocols.thrift_http.endpoint is "0.0.0.0:14269"; its port must be 14268'
+
+  - it: fails on a Zipkin receiver port other than 9411
+    template: templates/deployment.yaml
+    set:
+      config.receivers.zipkin.endpoint: 0.0.0.0:9412
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.zipkin.endpoint is "0.0.0.0:9412"; its port must be 9411, the zipkin container and Service port'
+
+  - it: accepts receiver endpoints on another address with the chart ports
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.grpc.endpoint: "[::]:4317"
+      config.receivers.otlp.protocols.http.endpoint: "[::]:4318"
+      config.receivers.jaeger.protocols.grpc.endpoint: "[::]:14250"
+      config.receivers.jaeger.protocols.thrift_http.endpoint: "[::]:14268"
+      config.receivers.zipkin.endpoint: "[::]:9411"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: does not check the receiver of a disabled protocol
+    template: templates/deployment.yaml
+    set:
+      traces.zipkin.enabled: false
+      config.receivers.otlp.protocols.grpc.endpoint: 0.0.0.0:4317
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a loopback OTLP gRPC receiver
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.grpc.endpoint: 127.0.0.2:4317
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.otlp.protocols.grpc.endpoint is "127.0.0.2:4317"; the Service and the kubelet reach the pod IP, so bind 0.0.0.0 or \[::\]'
+
+  - it: fails on an OTLP gRPC receiver on the long form of ::1
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.grpc.endpoint: "[0:0:0:0:0:0:0:1]:4317"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.otlp.protocols.grpc.endpoint is "\[0:0:0:0:0:0:0:1\]:4317"; the Service'
+
+  - it: fails on an OTLP HTTP receiver on a fixed IP
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.http.endpoint: 10.0.0.5:4318
+    asserts:
+      - failedTemplate:
+          errorPattern: 'receivers.otlp.protocols.http.endpoint is "10.0.0.5:4318"; the Service'
+
+  - it: fails on a loopback profiler_dumps endpoint
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: discard
+      config.extensions.profiler_dumps.endpoint: "[::1]:8080"
+    asserts:
+      - failedTemplate:
+          errorPattern: 'extensions.profiler_dumps.endpoint is "\[::1\]:8080"; the Service'
+
+  - it: fails on a profiler_dumps endpoint on a fixed IP
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: discard
+      config.extensions.profiler_dumps.endpoint: 10.0.0.5:8080
+    asserts:
+      - failedTemplate:
+          errorPattern: 'extensions.profiler_dumps.endpoint is "10.0.0.5:8080"; the Service'
+
+  - it: fails on a loopback profiler_tcp endpoint
+    template: templates/deployment.yaml
+    set:
+      tcp.enabled: true
+      tcp.mode: discard
+      config.extensions.profiler_tcp.endpoint: 127.0.0.1:1715
+    asserts:
+      - failedTemplate:
+          errorPattern: 'extensions.profiler_tcp.endpoint is "127.0.0.1:1715"; the Service'
+
+  - it: fails on a loopback health_check endpoint
+    template: templates/deployment.yaml
+    set:
+      config.extensions.health_check.endpoint: localhost:8888
+    asserts:
+      - failedTemplate:
+          errorPattern: 'extensions.health_check.endpoint is "localhost:8888"; the Service'
+
+  - it: fails on a 127.0.0.2 metrics reader with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: 127.0.0.2, port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'service.telemetry.metrics.readers\[0\].pull.exporter.prometheus.host is "127.0.0.2"; .*, or disable metrics.serviceMonitor.enabled'
+
+  - it: fails on a [::1] metrics reader with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "[::1]", port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'prometheus.host is "\[::1\]"; the Service'
+
+  - it: fails on a long-form ::1 metrics reader with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "0:0:0:0:0:0:0:1", port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'prometheus.host is "0:0:0:0:0:0:0:1"; the Service'
+
+  - it: fails on an IPv4-mapped loopback metrics reader with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "::ffff:7f00:1", port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'prometheus.host is "::ffff:7f00:1"; the Service'
+
+  - it: accepts a loopback metrics reader without the ServiceMonitor
+    template: templates/deployment.yaml
+    set:
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "0:0:0:0:0:0:0:1", port: 8889 } } }
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts listeners on 0.0.0.0 and [::] with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      dumps.enabled: true
+      dumps.mode: discard
+      tcp.enabled: true
+      tcp.mode: discard
+      config.receivers.otlp.protocols.grpc.endpoint: 0.0.0.0:4317
+      config.receivers.otlp.protocols.http.endpoint: "[::]:4318"
+      config.extensions.profiler_dumps.endpoint: "[::]:8080"
+      config.extensions.profiler_tcp.endpoint: 0.0.0.0:1715
+      config.extensions.health_check.endpoint: "[::]:8888"
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "::", port: 8889 } } }
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts listeners on an empty host and on an env placeholder with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      dumps.enabled: true
+      dumps.mode: discard
+      tcp.enabled: true
+      tcp.mode: discard
+      config.receivers.otlp.protocols.grpc.endpoint: ":4317"
+      config.receivers.otlp.protocols.http.endpoint: "${env:MY_POD_IP}:4318"
+      config.extensions.profiler_dumps.endpoint: "${env:MY_POD_IP}:8080"
+      config.extensions.profiler_tcp.endpoint: ":1715"
+      config.extensions.health_check.endpoint: "${env:MY_POD_IP}:8888"
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "${env:MY_POD_IP}", port: 8889 } } }
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a bracketed env placeholder on the profiler_dumps endpoint for an IPv6 pod IP
+    template: templates/deployment.yaml
+    set:
+      dumps.enabled: true
+      dumps.mode: discard
+      config.extensions.profiler_dumps.endpoint: "[${env:MY_POD_IP}]:8080"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a bracketed env placeholder on the OTLP gRPC endpoint for an IPv6 pod IP
+    template: templates/deployment.yaml
+    set:
+      config.receivers.otlp.protocols.grpc.endpoint: "[${env:MY_POD_IP}]:4317"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails on a bracketed env placeholder as the metrics reader host with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+      config.service.telemetry.metrics.readers:
+        - pull: { exporter: { prometheus: { host: "[${env:MY_POD_IP}]", port: 8889 } } }
+    asserts:
+      - failedTemplate:
+          errorPattern: 'prometheus.host is "\[\$\{env:MY_POD_IP\}\]"; the Service'
+
+  - it: accepts a metrics reader on 0.0.0.0 with the ServiceMonitor enabled
+    template: templates/deployment.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+    asserts:
+      - notFailedTemplate: {}

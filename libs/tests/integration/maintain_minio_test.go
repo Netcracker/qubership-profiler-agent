@@ -18,9 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Netcracker/qubership-profiler-backend/libs/log"
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	"github.com/Netcracker/qubership-profiler-backend/libs/maintain"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query"
+	"github.com/Netcracker/qubership-profiler-backend/libs/query/budget"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/cold"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
 	storageparquet "github.com/Netcracker/qubership-profiler-backend/libs/storage/parquet"
@@ -317,7 +318,7 @@ func TestMaintainMinio(t *testing.T) {
 	require.Zero(t, disc.FailedPrefixes)
 	require.Len(t, disc.Files, 1, "only the compacted object overlaps the point window")
 	require.Equal(t, cold.MaintainReplica, disc.Files[0].Replica, "the surviving object is a maintain compaction")
-	row, ok, err := cold.FetchCall(ctx, coldStore, disc.Files, targetPK)
+	row, ok, err := coldSource.FetchCall(ctx, disc.Files, targetPK, budget.New(64<<20, time.Second, budget.Hooks{}).NewLease(), cold.TraceColumns)
 	require.NoError(t, err)
 	require.True(t, ok, "point fetch must find a PK that now lives only in the compacted object")
 	assert.Equal(t, target.TraceBlob, row.TraceBlob, "the compacted row carries its trace_blob")

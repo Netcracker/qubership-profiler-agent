@@ -1,0 +1,15 @@
+apiVersion: v2
+name: gateway
+description: >-
+  Diagnostic gateway on the qubership-otec OpenTelemetry Collector that forwards
+  or discards traces, dump uploads, and profiler agent sessions.
+type: application
+version: 0.1.0
+# No appVersion: no qubership-otec release ships the `nop` exporter, the
+# `memory_limiter` processor, and the profiler_dumps and profiler_tcp
+# extensions yet. The release that adds them sets appVersion and pins the image.
+
+home: https://github.com/Netcracker/qubership-profiler-agent/
+maintainers:
+  - name: NetCracker
+    email: opensourcegroup@netcracker.com
