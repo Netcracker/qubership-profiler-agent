@@ -34,9 +34,9 @@
   white-space: nowrap;
 }
 
+/* Full white: any transparency drops it below 4.5:1 on the light header. */
 .screen {
   margin-left: 20px;
-  opacity: 0.78;
   white-space: nowrap;
 }
 

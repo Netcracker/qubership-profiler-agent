@@ -1,5 +1,8 @@
 /* The header's time-range control. White on the header color in both themes,
-   so these are fixed colors, not theme variables. */
+   so these are fixed colors, not theme variables. The button surface is darker
+   than the header, not lighter: on the light theme's #0068ff a lighter surface
+   leaves white text below 4.5:1, and a darker one raises it (6.3:1 at rest,
+   7.3:1 on hover). */
 .range {
   display: flex;
   align-items: center;
@@ -9,7 +12,6 @@
 
 .rangeCaption {
   font-size: 12px;
-  opacity: 0.85;
   white-space: nowrap;
 }
 
@@ -27,7 +29,7 @@
   justify-content: center;
   gap: 8px;
   border: 1px solid rgba(255, 255, 255, 0.32);
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.16);
   color: #fff;
   font: inherit;
   white-space: nowrap;
@@ -35,7 +37,7 @@
 }
 
 .headerBtn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.26);
+  background: rgba(0, 0, 0, 0.24);
 }
 
 .headerBtn:focus-visible {
@@ -73,8 +75,9 @@
   font-weight: 500;
 }
 
+/* 0.9 keeps the offset at 5.4:1 or more on the button surface. */
 .zone {
-  opacity: 0.8;
+  opacity: 0.9;
 }
 
 .icon {
