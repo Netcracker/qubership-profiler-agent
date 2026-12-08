@@ -16,8 +16,8 @@ import type { RestorePayload } from './restore';
  * replica that runs a different build during a rollout. That HTML is never a
  * script, a stylesheet, or a font, so only the index itself may be HTML.
  */
-async function fetchFile(url: string, html: 'html' | 'not-html'): Promise<Response> {
-  const res = await fetch(url);
+async function fetchFile(url: string, html: 'html' | 'not-html', signal: AbortSignal): Promise<Response> {
+  const res = await fetch(url, { signal });
   if (!res.ok) throw new Error(`cannot read ${url}: ${res.status} ${res.statusText}`);
   if (html === 'not-html' && (res.headers.get('content-type') ?? '').startsWith('text/html')) {
     throw new Error(`cannot read ${url}: the server returned an HTML page, not the file`);
@@ -25,13 +25,16 @@ async function fetchFile(url: string, html: 'html' | 'not-html'): Promise<Respon
   return res;
 }
 
-async function fetchText(url: string, html: 'html' | 'not-html' = 'not-html'): Promise<string> {
-  return (await fetchFile(url, html)).text();
+async function fetchText(url: string, signal: AbortSignal, html: 'html' | 'not-html' = 'not-html'): Promise<string> {
+  return (await fetchFile(url, html, signal)).text();
 }
 
-async function fetchBytes(url: string): Promise<Uint8Array> {
-  return new Uint8Array(await (await fetchFile(url, 'not-html')).arrayBuffer());
+async function fetchBytes(url: string, signal: AbortSignal): Promise<Uint8Array> {
+  return new Uint8Array(await (await fetchFile(url, 'not-html', signal)).arrayBuffer());
 }
+
+/** How long an export may spend fetching and reading the app's files. */
+export const EXPORT_TIMEOUT_MS = 60_000;
 
 const ASSET_TYPES: Record<string, string> = {
   woff2: 'font/woff2',
@@ -52,7 +55,7 @@ function assetType(url: string): string {
  * the bundled woff2 fonts, which a downloaded copy could not otherwise reach.
  * A reference that already is a data: URL, or a `#fragment`, stays as it is.
  */
-async function inlineCssAssets(css: string, cssUrl: string): Promise<string> {
+async function inlineCssAssets(css: string, cssUrl: string, signal: AbortSignal): Promise<string> {
   const pattern = /url\(\s*(['"]?)([^'")]+)\1\s*\)/g;
   const refs = new Set<string>();
   for (const match of css.matchAll(pattern)) {
@@ -63,7 +66,7 @@ async function inlineCssAssets(css: string, cssUrl: string): Promise<string> {
   await Promise.all(
     [...refs].map(async (ref) => {
       const url = new URL(ref, cssUrl).href;
-      dataUrls.set(ref, `data:${assetType(url)};base64,${bytesToBase64(await fetchBytes(url))}`);
+      dataUrls.set(ref, `data:${assetType(url)};base64,${bytesToBase64(await fetchBytes(url, signal))}`);
     }),
   );
   return css.replace(pattern, (whole: string, _quote: string, ref: string) => {
@@ -108,7 +111,7 @@ function toDataUrl(js: string): string {
  * Falls back to a plain inline when there is a single chunk and nothing to
  * rewrite, matching the pre-split output.
  */
-async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<string[]> {
+async function inlineModuleGraph(doc: Document, indexUrl: string, signal: AbortSignal): Promise<string[]> {
   const entryUrls = [...doc.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')].map(
     (s) => new URL(s.getAttribute('src')!, indexUrl).href,
   );
@@ -128,7 +131,7 @@ async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<strin
   const nameToUrl = new Map<string, string>();
   await Promise.all(
     chunkUrls.map(async (url) => {
-      sources.set(url, await fetchText(url));
+      sources.set(url, await fetchText(url, signal));
       nameToUrl.set(url.slice(url.lastIndexOf('/') + 1), url);
     }),
   );
@@ -171,19 +174,42 @@ async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<strin
  * as base64 data: URLs rather than inline text, because the minified bundle
  * contains `<script` and `<!--` substrings that would derail the HTML parser's
  * script-data states — a data: URL sidesteps all of them.
+ *
+ * The whole build has one deadline, `timeoutMs`, that covers each request and
+ * the reading of its body. A stalled request would otherwise keep the
+ * download button busy with no way to retry. When the deadline passes, the
+ * build aborts every open request and rejects.
  */
-export async function buildExportHtml(payload: RestorePayload): Promise<string> {
+export async function buildExportHtml(payload: RestorePayload, timeoutMs = EXPORT_TIMEOUT_MS): Promise<string> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`the app's files did not arrive within ${timeoutMs / 1000} s; try again`);
+      controller.abort(error);
+      reject(error);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([assembleExportHtml(payload, controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort(); // a failed file leaves the others in flight; stop them
+  }
+}
+
+async function assembleExportHtml(payload: RestorePayload, signal: AbortSignal): Promise<string> {
   const base = import.meta.env.BASE_URL; // the build-time UI base: '/' by default, or '/ui/' under a sub-path
   const indexUrl = new URL(`${base}index.html`, location.origin).href;
-  const doc = new DOMParser().parseFromString(await fetchText(indexUrl, 'html'), 'text/html');
+  const doc = new DOMParser().parseFromString(await fetchText(indexUrl, signal, 'html'), 'text/html');
 
   const styles: string[] = [];
   for (const link of doc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]')) {
     const cssUrl = new URL(link.getAttribute('href')!, indexUrl).href;
-    styles.push(`<style>${await inlineCssAssets(await fetchText(cssUrl), cssUrl)}</style>`);
+    styles.push(`<style>${await inlineCssAssets(await fetchText(cssUrl, signal), cssUrl, signal)}</style>`);
   }
 
-  const scripts = await inlineModuleGraph(doc, indexUrl);
+  const scripts = await inlineModuleGraph(doc, indexUrl, signal);
 
   const json = escapeForInlineScript(JSON.stringify(payload));
 

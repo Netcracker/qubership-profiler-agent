@@ -107,6 +107,27 @@ describe('App', () => {
     await waitFor(() => expect(ground()).toBe(darkPalette.ground));
   });
 
+  it('shares one /config answer across visits to Pods Info', async () => {
+    let requests = 0;
+    server.events.on('request:start', ({ request }) => {
+      if (new URL(request.url).pathname === '/api/v1/config') requests += 1;
+    });
+    const to = Date.now();
+    window.history.pushState({}, '', `/pods?from=${to - 15 * 60 * 1000}&to=${to}&duration_min_ms=0`);
+    // The router is created once per module load, so a fresh copy starts at this URL.
+    vi.resetModules();
+    const { App: FreshApp } = await import('./app');
+    render(<FreshApp />);
+    await screen.findAllByRole('link', { name: 'Thread dumps' }, { timeout: 5000 });
+
+    fireEvent.click(screen.getByRole('link', { name: 'Calls' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/calls'));
+    fireEvent.click(screen.getByRole('link', { name: 'Pods Info' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/pods'));
+    await screen.findAllByRole('link', { name: 'Thread dumps' }, { timeout: 5000 });
+    expect(requests).toBe(1);
+  });
+
   it('mounts the routes under a non-root build base', async () => {
     // The router is created once per module load, so a fresh copy reads the stubbed base.
     vi.stubEnv('BASE_URL', '/ui/');

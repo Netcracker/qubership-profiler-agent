@@ -170,4 +170,36 @@ describe('buildExportHtml', () => {
     );
     await expect(buildExportHtml(payload())).rejects.toThrow(/cannot read .*old\.woff2: the server returned an HTML page/);
   });
+
+  it('gives up on a font request that never answers, and aborts it', async () => {
+    let fontSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (u.endsWith('.woff2')) {
+          fontSignal = init?.signal ?? undefined;
+          return new Promise<Response>(() => undefined); // stalls, as a hung connection would
+        }
+        const body = u.endsWith('index.html') ? INDEX : u.endsWith('.css') ? '@font-face{src:url(./slow.woff2)}' : APP_JS;
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
+      }),
+    );
+    await expect(buildExportHtml(payload(), 50)).rejects.toThrow(/did not arrive within 0\.05 s; try again/);
+    expect(fontSignal?.aborted).toBe(true);
+  });
+
+  it('gives up on a response body that stops arriving', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        const text = u.endsWith('index.html')
+          ? async () => INDEX
+          : () => new Promise<string>(() => undefined); // headers arrived, the body never finishes
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text } as Response;
+      }),
+    );
+    await expect(buildExportHtml(payload(), 50)).rejects.toThrow(/did not arrive within/);
+  });
 });
