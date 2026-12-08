@@ -700,6 +700,29 @@ describe('Raw config tab', () => {
     expect(applyBar()).not.toBeInTheDocument();
   });
 
+  it('keeps the field read-only until the generated XML arrives', async () => {
+    const expected = await generatedXml();
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.post('/api/v1/agent-config/render', async () => {
+        await released;
+      }),
+    );
+    renderAgentsPage(`/agents?scope=${SCOPE}&tab=raw`);
+
+    // A keystroke here would save the partial text as the override.
+    const area = await xmlArea();
+    expect(area).toHaveAttribute('readonly');
+    expect(area).toHaveValue('');
+
+    release();
+    await waitFor(() => expect(area).toHaveValue(expected));
+    expect(area).not.toHaveAttribute('readonly');
+  });
+
   it('renders the unsaved settings, not only the saved ones', async () => {
     const expected = await generatedXml({ enabled: false });
     renderAgentsPage(`/agents?scope=${SCOPE}`);
