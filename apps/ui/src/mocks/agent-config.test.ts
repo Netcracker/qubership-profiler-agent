@@ -134,9 +134,9 @@ describe('saving', () => {
 
   it('returns a scope to the inherited config on delete', async () => {
     const inherited = await fetchAgentConfig('prod-billing');
-    await saveAgentConfig('prod-billing', { expected_revision: inherited.revision, settings: SETTINGS });
+    const saved = await saveAgentConfig('prod-billing', { expected_revision: inherited.revision, settings: SETTINGS });
 
-    const afterDelete = await deleteAgentConfig('prod-billing');
+    const afterDelete = await deleteAgentConfig('prod-billing', saved.revision);
     expect(afterDelete.owner).toBe('default');
     expect(afterDelete.revision).toBe(inherited.revision);
     expect(afterDelete.settings).toEqual(inherited.settings);
@@ -155,7 +155,7 @@ describe('saving', () => {
 
   it('rejects a stale save after a delete returned the scope to the inherited config', async () => {
     const own = await fetchAgentConfig('staging-orders');
-    await deleteAgentConfig('staging-orders');
+    await deleteAgentConfig('staging-orders', own.revision);
 
     // The save still holds the revision of the deleted config, so it must not
     // bring that config back.
@@ -167,8 +167,22 @@ describe('saving', () => {
     expect((await fetchAgentConfig('staging-orders')).owner).toBe('default');
   });
 
+  it('rejects a delete against a stale revision and keeps the newer config', async () => {
+    const inherited = await fetchAgentConfig('prod-billing');
+    const first = await saveAgentConfig('prod-billing', { expected_revision: inherited.revision, settings: SETTINGS });
+    const newer = await saveAgentConfig('prod-billing', {
+      expected_revision: first.revision,
+      settings: { ...SETTINGS, enabled: false },
+    });
+
+    const error = await deleteAgentConfig('prod-billing', first.revision).catch((e: unknown) => e);
+    expect(isRevisionConflict(error)).toBe(true);
+    expect(await fetchAgentConfig('prod-billing')).toMatchObject({ owner: 'prod-billing', revision: newer.revision });
+  });
+
   it('refuses to delete the Default config', async () => {
-    const error = await deleteAgentConfig('default').catch((e: unknown) => e);
+    const { revision } = await fetchAgentConfig('default');
+    const error = await deleteAgentConfig('default', revision).catch((e: unknown) => e);
     expect((error as ApiError).status).toBe(400);
   });
 });
@@ -252,7 +266,7 @@ describe('agents', () => {
       expect(a).toMatchObject({ status: 'applied', revision: saved.revision });
     }
 
-    await deleteAgentConfig('prod-billing');
+    await deleteAgentConfig('prod-billing', saved.revision);
     const pending = (await fetchAgentConfigAgents('prod-billing')).agents;
     expect(pending).toHaveLength(4);
     for (const a of pending) {

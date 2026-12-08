@@ -315,7 +315,7 @@ describe('Agents tab', () => {
   });
 });
 
-/** Records the requests that change a config: the method, the path, and the JSON body. */
+/** Records the requests that change a config: the method, the path with its query, and the JSON body. */
 function recordWrites(): { method: string; path: string; body: unknown }[] {
   const writes: { method: string; path: string; body: unknown }[] = [];
   server.events.on('request:start', async ({ request }) => {
@@ -323,7 +323,7 @@ function recordWrites(): { method: string; path: string; body: unknown }[] {
     const text = await request.clone().text();
     writes.push({
       method: request.method,
-      path: decodeURIComponent(new URL(request.url).pathname),
+      path: decodeURIComponent(new URL(request.url).pathname) + new URL(request.url).search,
       body: text === '' ? null : JSON.parse(text),
     });
   });
@@ -435,10 +435,28 @@ describe('applying changes', () => {
     const banner = await screen.findByText(/This scope has no config of its own/);
     expect(within(banner).getByText('Default')).toBeInTheDocument();
     expect(writes).toEqual([
-      { method: 'DELETE', path: '/api/v1/agent-config/scopes/prod-orders/order-processing', body: null },
+      {
+        method: 'DELETE',
+        path: '/api/v1/agent-config/scopes/prod-orders/order-processing?expected_revision=14',
+        body: null,
+      },
     ]);
     expect(screen.queryByRole('button', { name: 'Use inherited config' })).not.toBeInTheDocument();
     await waitFor(() => expect(router.state.location.search).toContain('tab=agents'));
+  });
+
+  it('keeps a config that someone saved after the page loaded when asked to delete it', async () => {
+    const scope = 'prod-orders/order-processing';
+    renderAgentsPage(`/agents?scope=${encodeURIComponent(scope)}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
+
+    // Someone else saves the scope while this page holds revision 14.
+    const theirs = await fetchAgentConfig(scope);
+    await saveAgentConfig(scope, { expected_revision: theirs.revision, settings: { ...theirs.settings, enabled: false } });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
+    await findDialog('Someone else saved this scope first');
+    expect(await fetchAgentConfig(scope)).toMatchObject({ owner: scope, revision: 15 });
   });
 
   it('stays on the scope the user opened while a return to the inherited config was on its way', async () => {

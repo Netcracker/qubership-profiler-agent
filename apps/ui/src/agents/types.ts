@@ -89,7 +89,11 @@ export interface AgentStartupValue {
   source: string;
 }
 
-/** GET, PUT, and DELETE /agent-config/scopes/{scope} body: the config in effect for the scope. */
+/**
+ * GET, PUT, and DELETE /agent-config/scopes/{scope} body: the config in effect
+ * for the scope. DELETE takes `?expected_revision=` and answers `409`
+ * `revision_conflict` as a save does.
+ */
 export interface AgentConfigResponse {
   scope: AgentConfigScopeId;
   /** The scope whose config is in effect. Equal to `scope` when the scope has its own config. */

@@ -404,6 +404,19 @@ function configBody(s: Store, scope: string): AgentConfigResponse {
   };
 }
 
+/** The `409` of a write whose expected revision is not the one in effect for the scope; null when it is. */
+function revisionConflict(s: Store, scope: string, expected: unknown): Response | null {
+  const inEffect = s.configs.get(ownerOf(s, scope))?.revision;
+  if (expected === inEffect) return null;
+  return problem({
+    type: 'about:blank',
+    title: 'revision conflict',
+    status: 409,
+    code: 'revision_conflict',
+    detail: `scope ${scope} is at revision ${inEffect}, and the request expected ${String(expected)}`,
+  });
+}
+
 // --- Handlers ---
 
 const BASE = '/api/v1/agent-config';
@@ -453,16 +466,8 @@ export const agentConfigHandlers = [
     const rawXml = body?.raw_xml ?? null;
     if (rawXml !== null && typeof rawXml !== 'string') return badRequest('raw_xml must be a string or null');
 
-    const inEffect = s.configs.get(ownerOf(s, scope))?.revision;
-    if (body?.expected_revision !== inEffect) {
-      return problem({
-        type: 'about:blank',
-        title: 'revision conflict',
-        status: 409,
-        code: 'revision_conflict',
-        detail: `scope ${scope} is at revision ${inEffect}, and the request expected ${body?.expected_revision}`,
-      });
-    }
+    const conflict = revisionConflict(s, scope, body?.expected_revision);
+    if (conflict !== null) return conflict;
 
     s.lastRevision += 1;
     s.configs.set(scope, { revision: s.lastRevision, settings: clone(body?.settings as AgentConfigSettings), rawXml });
@@ -474,13 +479,19 @@ export const agentConfigHandlers = [
     return HttpResponse.json(configBody(s, scope));
   }),
 
-  http.delete(`${BASE}/scopes/:scope`, async ({ params }) => {
+  http.delete(`${BASE}/scopes/:scope`, async ({ params, request }) => {
     await pace();
     const nowMs = Date.now();
     const s = current(nowMs);
     const scope = scopeOrProblem(s, params['scope']);
     if (typeof scope !== 'string') return scope;
     if (scope === DEFAULT_SCOPE) return badRequest('the default scope has no config to inherit');
+    const expected = Number(new URL(request.url).searchParams.get('expected_revision') ?? NaN);
+    if (!Number.isInteger(expected)) return badRequest('expected_revision must be an integer');
+    // The same check as a save: a delete sent from an older revision must not
+    // remove a config that someone saved since.
+    const conflict = revisionConflict(s, scope, expected);
+    if (conflict !== null) return conflict;
 
     // Deleting a config the scope does not have changes nothing, so no agent
     // goes pending.

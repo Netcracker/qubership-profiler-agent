@@ -158,8 +158,11 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     return write(() => saveAgentConfig(scope, body), 'Could not apply the changes');
   };
 
-  const revertToInherited = (): Promise<boolean> =>
-    write(() => deleteAgentConfig(scope), 'Could not return to the inherited config');
+  const revertToInherited = async (): Promise<boolean> => {
+    if (loaded === null) return false;
+    const revision = loaded.revision;
+    return write(() => deleteAgentConfig(scope, revision), 'Could not return to the inherited config');
+  };
 
   return {
     config,

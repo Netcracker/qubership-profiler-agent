@@ -58,9 +58,19 @@ export function saveAgentConfig(
   return sendJson<AgentConfigResponse>('PUT', scopeUrl(scope), body, signal);
 }
 
-/** Drops the scope's own config and resolves to the inherited one now in effect. */
-export function deleteAgentConfig(scope: AgentConfigScopeId, signal?: AbortSignal): Promise<AgentConfigResponse> {
-  return sendJson<AgentConfigResponse>('DELETE', scopeUrl(scope), undefined, signal);
+/**
+ * Drops the scope's own config and resolves to the inherited one now in effect.
+ * Like a save, it rejects with an error that {@link isRevisionConflict}
+ * recognizes when `expectedRevision` is stale, so it never removes a config
+ * that someone saved after the page loaded.
+ */
+export function deleteAgentConfig(
+  scope: AgentConfigScopeId,
+  expectedRevision: number,
+  signal?: AbortSignal,
+): Promise<AgentConfigResponse> {
+  const query = new URLSearchParams({ expected_revision: String(expectedRevision) });
+  return sendJson<AgentConfigResponse>('DELETE', `${scopeUrl(scope)}?${query}`, undefined, signal);
 }
 
 /** Renders unsaved settings into the XML that agents would receive. */
