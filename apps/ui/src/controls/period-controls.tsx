@@ -287,7 +287,16 @@ function TimeRangePicker({ value, onCommit }: { value: TimeRange; onCommit: (tok
   );
 
   return (
-    <Popover trigger="click" placement="bottomRight" open={open} onOpenChange={setOpen} content={content}>
+    // shiftX: when the header wraps on a narrow viewport, the trigger sits too
+    // far left for a right-aligned panel; shift it back inside the viewport.
+    <Popover
+      trigger="click"
+      placement="bottomRight"
+      align={{ overflow: { adjustX: true, adjustY: true, shiftX: true } }}
+      open={open}
+      onOpenChange={setOpen}
+      content={content}
+    >
       <button type="button" className={`${styles.headerBtn} ${styles.trigger}`} aria-label="Time range">
         <svg className={styles.icon} width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="8" cy="8" r="6" />

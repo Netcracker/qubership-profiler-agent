@@ -89,8 +89,11 @@
   stroke-linejoin: round;
 }
 
+/* The popover adds 12 px of padding on each side; keep the whole panel inside
+   a narrow viewport. */
 .panel {
   width: 540px;
+  max-width: calc(100vw - 40px);
 }
 
 .columns {
