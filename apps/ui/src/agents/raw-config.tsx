@@ -59,8 +59,10 @@ export function RawConfig({ settings, rawXml, onEdit, onDiscardRaw }: RawConfigP
         {edited ? <Button onClick={onDiscardRaw}>Discard raw edits</Button> : null}
       </div>
       <div className={styles.help}>
-        The XML the agents in this scope receive, in the same format as <span className="pf-mono">_config.xml</span>.
-        It is generated from Settings until you edit it. After that it is sent as written, and Settings stops applying.
+        The XML follows the structure of <span className="pf-mono">_config.xml</span>. In this mock preview,
+        recording, minimum duration, and plugins appear as placeholder properties that the agent does not read. The
+        XML is generated from Settings until you edit it. After that it is saved as written, and Settings stops
+        applying.
       </div>
       {!edited && generated.kind === 'error' ? (
         <Alert
