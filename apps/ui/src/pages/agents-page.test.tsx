@@ -125,10 +125,13 @@ describe('AgentsPage frame', () => {
     expect(screen.queryByText(/This scope has no config of its own/)).not.toBeInTheDocument();
   });
 
-  it('reports an unknown scope and offers a retry', async () => {
-    renderAgentsPage('/agents?scope=no-such-namespace');
-    expect(await screen.findByText('Could not load the config of no-such-namespace')).toBeInTheDocument();
+  // `scopes` and `render` are also fixed words of the API: they must reach the
+  // per-scope endpoints like any other id, not the scope list or the renderer.
+  it.each(['no-such-namespace', 'scopes', 'render'])('reports an unknown scope %s and offers a retry', async (id) => {
+    renderAgentsPage(`/agents?scope=${id}`);
+    expect(await screen.findByText(`Could not load the config of ${id}`)).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: /^Scope/ })).toBeEnabled();
   });
 });
 
@@ -346,7 +349,7 @@ describe('applying changes', () => {
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]).toMatchObject({
       method: 'PUT',
-      path: '/api/v1/agent-config/prod-orders/order-processing',
+      path: '/api/v1/agent-config/scopes/prod-orders/order-processing',
       body: { expected_revision: 14, settings: { enabled: false } },
     });
     expect(await screen.findByText('revision 15')).toBeInTheDocument();
@@ -371,7 +374,7 @@ describe('applying changes', () => {
     // The save went to the scope itself, against the revision of the inherited config.
     expect(writes[0]).toMatchObject({
       method: 'PUT',
-      path: '/api/v1/agent-config/prod-orders/order-api-gateway',
+      path: '/api/v1/agent-config/scopes/prod-orders/order-api-gateway',
       body: { expected_revision: 14 },
     });
     expect(screen.getByText('revision 15')).toBeInTheDocument();
@@ -391,7 +394,7 @@ describe('applying changes', () => {
     const banner = await screen.findByText(/This scope has no config of its own/);
     expect(within(banner).getByText('Default')).toBeInTheDocument();
     expect(writes).toEqual([
-      { method: 'DELETE', path: '/api/v1/agent-config/prod-orders/order-processing', body: null },
+      { method: 'DELETE', path: '/api/v1/agent-config/scopes/prod-orders/order-processing', body: null },
     ]);
     expect(screen.queryByRole('button', { name: 'Use inherited config' })).not.toBeInTheDocument();
     await waitFor(() => expect(router.state.location.search).toContain('tab=agents'));
@@ -404,7 +407,7 @@ describe('applying changes', () => {
     });
     // Held, then answered by the mock.
     server.use(
-      http.delete('/api/v1/agent-config/:scope', async () => {
+      http.delete('/api/v1/agent-config/scopes/:scope', async () => {
         await released;
       }),
     );
@@ -430,7 +433,7 @@ describe('applying changes', () => {
   });
 
   it('reports a failed return to the inherited config and keeps the own config', async () => {
-    server.use(http.delete('/api/v1/agent-config/:scope', () => new HttpResponse(null, { status: 503 })));
+    server.use(http.delete('/api/v1/agent-config/scopes/:scope', () => new HttpResponse(null, { status: 503 })));
     const router = renderAgentsPage('/agents?scope=prod-orders%2Forder-processing');
     fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
@@ -491,7 +494,7 @@ describe('applying changes', () => {
   });
 
   it('reports a save that fails for another reason and keeps the edits', async () => {
-    server.use(http.put('/api/v1/agent-config/:scope', () => new HttpResponse(null, { status: 503 })));
+    server.use(http.put('/api/v1/agent-config/scopes/:scope', () => new HttpResponse(null, { status: 503 })));
     renderAgentsPage('/agents?scope=prod-billing');
     await toggleRecording();
     fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));

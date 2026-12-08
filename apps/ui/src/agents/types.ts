@@ -9,8 +9,9 @@
  * A scope without its own config inherits from its namespace, and a namespace
  * without one inherits from `default`. In a URL path the id is one segment,
  * percent-encoded as a whole, so the slash travels as `%2F`
- * (`/api/v1/agent-config/prod-orders%2Forder-processing/agents`). The path
- * words `scopes` and `render` are taken, so no namespace can use those names.
+ * (`/api/v1/agent-config/scopes/prod-orders%2Forder-processing/agents`). Scope
+ * paths sit below `scopes/`, so a namespace may take any name, `scopes` and
+ * `render` included.
  */
 export type AgentConfigScopeId = string;
 
@@ -88,7 +89,7 @@ export interface AgentStartupValue {
   source: string;
 }
 
-/** GET, PUT, and DELETE /agent-config/{scope} body: the config in effect for the scope. */
+/** GET, PUT, and DELETE /agent-config/scopes/{scope} body: the config in effect for the scope. */
 export interface AgentConfigResponse {
   scope: AgentConfigScopeId;
   /** The scope whose config is in effect. Equal to `scope` when the scope has its own config. */
@@ -111,7 +112,7 @@ export interface AgentConfigResponse {
 }
 
 /**
- * PUT /agent-config/{scope} body. The save gives the scope its own config.
+ * PUT /agent-config/scopes/{scope} body. The save gives the scope its own config.
  *
  * The server answers `409` with the problem code `revision_conflict` when
  * `expected_revision` is not the revision in effect for the scope.
@@ -155,7 +156,7 @@ export interface AgentConfigAgent {
   last_report_ms: number;
 }
 
-/** GET /agent-config/{scope}/agents body: the agents in the scope and below it. */
+/** GET /agent-config/scopes/{scope}/agents body: the agents in the scope and below it. */
 export interface AgentConfigAgentsResponse {
   agents: AgentConfigAgent[];
 }

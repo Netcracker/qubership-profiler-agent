@@ -393,8 +393,6 @@ function configBody(s: Store, scope: string): AgentConfigResponse {
 
 const BASE = '/api/v1/agent-config';
 
-// `scopes` and `render` are registered before `:scope` so that the fixed path
-// words win.
 export const agentConfigHandlers = [
   http.get(`${BASE}/scopes`, async () => {
     await pace();
@@ -410,7 +408,7 @@ export const agentConfigHandlers = [
     return HttpResponse.json({ xml: renderConfigXml(body?.['settings'] as AgentConfigSettings) });
   }),
 
-  http.get(`${BASE}/:scope/agents`, async ({ params }) => {
+  http.get(`${BASE}/scopes/:scope/agents`, async ({ params }) => {
     await pace();
     const s = current(Date.now());
     const scope = scopeOrProblem(s, params['scope']);
@@ -418,7 +416,7 @@ export const agentConfigHandlers = [
     return HttpResponse.json({ agents: agentsIn(s, scope).map(agentRow) });
   }),
 
-  http.get(`${BASE}/:scope`, async ({ params }) => {
+  http.get(`${BASE}/scopes/:scope`, async ({ params }) => {
     await pace();
     const s = current(Date.now());
     const scope = scopeOrProblem(s, params['scope']);
@@ -426,7 +424,7 @@ export const agentConfigHandlers = [
     return HttpResponse.json(configBody(s, scope));
   }),
 
-  http.put(`${BASE}/:scope`, async ({ params, request }) => {
+  http.put(`${BASE}/scopes/:scope`, async ({ params, request }) => {
     await pace();
     const nowMs = Date.now();
     const s = current(nowMs);
@@ -461,7 +459,7 @@ export const agentConfigHandlers = [
     return HttpResponse.json(configBody(s, scope));
   }),
 
-  http.delete(`${BASE}/:scope`, async ({ params }) => {
+  http.delete(`${BASE}/scopes/:scope`, async ({ params }) => {
     await pace();
     const nowMs = Date.now();
     const s = current(nowMs);

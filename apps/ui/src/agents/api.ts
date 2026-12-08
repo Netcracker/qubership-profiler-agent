@@ -21,7 +21,7 @@ export const REVISION_CONFLICT_CODE = 'revision_conflict';
 // The whole id is one path segment, so `<namespace>/<service>` sends its slash
 // as %2F.
 function scopeUrl(scope: AgentConfigScopeId): string {
-  return `${BASE}/${encodeURIComponent(scope)}`;
+  return `${BASE}/scopes/${encodeURIComponent(scope)}`;
 }
 
 /**

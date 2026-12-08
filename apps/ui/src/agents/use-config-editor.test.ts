@@ -25,7 +25,7 @@ function holdWrites(method: 'put' | 'delete', status?: number): { release: () =>
     release = resolve;
   });
   server.use(
-    http[method]('/api/v1/agent-config/:scope', async () => {
+    http[method]('/api/v1/agent-config/scopes/:scope', async () => {
       await released;
       return status === undefined ? undefined : new HttpResponse(null, { status });
     }),
@@ -159,7 +159,7 @@ describe('useConfigEditor', () => {
     });
     server.use(
       http.put(
-        '/api/v1/agent-config/:scope',
+        '/api/v1/agent-config/scopes/:scope',
         async () => {
           await released;
           return HttpResponse.json(stale);

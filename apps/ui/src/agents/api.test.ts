@@ -45,7 +45,7 @@ describe('saveAgentConfig', () => {
     let seenPath = '';
     let seenBody: unknown = null;
     server.use(
-      http.put('/api/v1/agent-config/:scope', async ({ request }) => {
+      http.put('/api/v1/agent-config/scopes/:scope', async ({ request }) => {
         seenPath = new URL(request.url).pathname;
         seenBody = await request.json();
         return HttpResponse.json({});
@@ -53,14 +53,14 @@ describe('saveAgentConfig', () => {
     );
 
     await saveAgentConfig('prod-orders/order-processing', { expected_revision: 14, settings: SETTINGS });
-    expect(seenPath).toBe('/api/v1/agent-config/prod-orders%2Forder-processing');
+    expect(seenPath).toBe('/api/v1/agent-config/scopes/prod-orders%2Forder-processing');
     expect(seenBody).toEqual({ expected_revision: 14, settings: SETTINGS });
   });
 
   it('recognizes a 409 by its problem code, not by its status alone', async () => {
     const answer409 = (code?: string) =>
       server.use(
-        http.put('/api/v1/agent-config/:scope', () =>
+        http.put('/api/v1/agent-config/scopes/:scope', () =>
           HttpResponse.json(
             { type: 'about:blank', title: 'conflict', status: 409, ...(code === undefined ? {} : { code }) },
             { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
