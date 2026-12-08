@@ -14,7 +14,11 @@ export interface LoadableResult<T> {
   refetch: () => void;
   /** Drops the current data and loads again: `state` is `loading` until the answer arrives. */
   reload: () => void;
-  /** Replaces the data with an answer the caller already has, such as the body of a save. */
+  /**
+   * Replaces the data with an answer the caller already has, such as the body
+   * of a save. A load still on its way is dropped: it may have been answered
+   * before the save and would put the older data back.
+   */
   set: (data: T) => void;
 }
 
@@ -37,12 +41,17 @@ export function useLoadable<T>(key: string, load: (signal: AbortSignal) => Promi
   // start a load.
   const loadRef = useRef(load);
   loadRef.current = load;
+  const inFlight = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
+    inFlight.current = controller;
     loadRef
       .current(controller.signal)
-      .then((data) => setStored({ key, state: { kind: 'ready', data }, latest: data }))
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setStored({ key, state: { kind: 'ready', data }, latest: data });
+      })
       .catch((e: unknown) => {
         if (controller.signal.aborted) return;
         const message = e instanceof Error ? e.message : String(e);
@@ -56,7 +65,13 @@ export function useLoadable<T>(key: string, load: (signal: AbortSignal) => Promi
     setStored({ key, state: { kind: 'loading' }, latest: null });
     setEpoch((n) => n + 1);
   }, [key]);
-  const set = useCallback((data: T) => setStored({ key, state: { kind: 'ready', data }, latest: data }), [key]);
+  const set = useCallback(
+    (data: T) => {
+      inFlight.current?.abort();
+      setStored({ key, state: { kind: 'ready', data }, latest: data });
+    },
+    [key],
+  );
   const current = stored.key === key;
   return {
     state: current ? stored.state : { kind: 'loading' },

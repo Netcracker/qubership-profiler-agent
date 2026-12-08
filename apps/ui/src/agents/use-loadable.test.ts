@@ -22,6 +22,22 @@ describe('useLoadable', () => {
     expect(result.current.latest).toBe(1);
   });
 
+  it('keeps data that set() put in place when an older load answers after it', async () => {
+    let release = (): void => {};
+    const { result } = renderHook(() =>
+      useLoadable('key', () => new Promise<number>((resolve) => (release = () => resolve(1)))),
+    );
+    act(() => release());
+    await waitFor(() => expect(result.current.latest).toBe(1));
+
+    // A reload is on its way, and its answer was read before the save.
+    act(() => result.current.refetch());
+    const late = release;
+    act(() => result.current.set(2));
+    await act(async () => late());
+    expect(result.current.state).toEqual({ kind: 'ready', data: 2 });
+  });
+
   it('drops the data on reload until the answer arrives', async () => {
     let answer = 1;
     let release = (): void => {};
