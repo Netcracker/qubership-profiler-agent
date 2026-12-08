@@ -2,18 +2,74 @@ import { bytesToBase64, RESTORE_GLOBAL } from './restore';
 import type { RestorePayload } from './restore';
 
 // Builds the self-contained HTML file (design 10b, option 2): fetch the app's
-// own built JS + CSS, inline them, and embed the restore payload. The result
-// opens and renders offline with no backend.
+// own built JS + CSS, inline them along with the fonts the CSS loads, and embed
+// the restore payload. The result opens and renders offline with no backend.
 //
 // The bundle is inlined, so a working file only comes out of a *built* app (a
 // deployment or `vite preview`). Under `vite dev` the index points at source
 // modules, so an export made there is not self-contained — the button targets
 // a deployed build.
 
-async function fetchText(url: string): Promise<string> {
+/**
+ * Fetches one file of the built app. The server answers an unknown path under
+ * the base with index.html and HTTP 200 (the SPA fallback), for example on a
+ * replica that runs a different build during a rollout. That HTML is never a
+ * script, a stylesheet, or a font, so only the index itself may be HTML.
+ */
+async function fetchFile(url: string, html: 'html' | 'not-html'): Promise<Response> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`cannot read ${url}: ${res.status} ${res.statusText}`);
-  return res.text();
+  if (html === 'not-html' && (res.headers.get('content-type') ?? '').startsWith('text/html')) {
+    throw new Error(`cannot read ${url}: the server returned an HTML page, not the file`);
+  }
+  return res;
+}
+
+async function fetchText(url: string, html: 'html' | 'not-html' = 'not-html'): Promise<string> {
+  return (await fetchFile(url, html)).text();
+}
+
+async function fetchBytes(url: string): Promise<Uint8Array> {
+  return new Uint8Array(await (await fetchFile(url, 'not-html')).arrayBuffer());
+}
+
+const ASSET_TYPES: Record<string, string> = {
+  woff2: 'font/woff2',
+  woff: 'font/woff',
+  ttf: 'font/ttf',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+};
+
+function assetType(url: string): string {
+  const ext = new URL(url).pathname.split('.').pop()!.toLowerCase();
+  return ASSET_TYPES[ext] ?? 'application/octet-stream';
+}
+
+/**
+ * Replaces every `url(...)` in a stylesheet with a data: URL of the file it
+ * names, resolved against the stylesheet's own URL. In the built CSS these are
+ * the bundled woff2 fonts, which a downloaded copy could not otherwise reach.
+ * A reference that already is a data: URL, or a `#fragment`, stays as it is.
+ */
+async function inlineCssAssets(css: string, cssUrl: string): Promise<string> {
+  const pattern = /url\(\s*(['"]?)([^'")]+)\1\s*\)/g;
+  const refs = new Set<string>();
+  for (const match of css.matchAll(pattern)) {
+    const ref = match[2]!.trim();
+    if (!ref.startsWith('data:') && !ref.startsWith('#')) refs.add(ref);
+  }
+  const dataUrls = new Map<string, string>();
+  await Promise.all(
+    [...refs].map(async (ref) => {
+      const url = new URL(ref, cssUrl).href;
+      dataUrls.set(ref, `data:${assetType(url)};base64,${bytesToBase64(await fetchBytes(url))}`);
+    }),
+  );
+  return css.replace(pattern, (whole: string, _quote: string, ref: string) => {
+    const dataUrl = dataUrls.get(ref.trim());
+    return dataUrl === undefined ? whole : `url("${dataUrl}")`;
+  });
 }
 
 function escapeHtml(s: string): string {
@@ -110,7 +166,8 @@ async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<strin
 }
 
 /**
- * Assembles the export HTML. Styles inline as <style>; the module bundle inlines
+ * Assembles the export HTML. Styles inline as <style>, with their fonts as
+ * data: URLs; the module bundle inlines
  * as base64 data: URLs rather than inline text, because the minified bundle
  * contains `<script` and `<!--` substrings that would derail the HTML parser's
  * script-data states — a data: URL sidesteps all of them.
@@ -118,12 +175,12 @@ async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<strin
 export async function buildExportHtml(payload: RestorePayload): Promise<string> {
   const base = import.meta.env.BASE_URL; // the build-time UI base: '/' by default, or '/ui/' under a sub-path
   const indexUrl = new URL(`${base}index.html`, location.origin).href;
-  const doc = new DOMParser().parseFromString(await fetchText(indexUrl), 'text/html');
+  const doc = new DOMParser().parseFromString(await fetchText(indexUrl, 'html'), 'text/html');
 
   const styles: string[] = [];
   for (const link of doc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]')) {
-    const css = await fetchText(new URL(link.getAttribute('href')!, indexUrl).href);
-    styles.push(`<style>${css}</style>`);
+    const cssUrl = new URL(link.getAttribute('href')!, indexUrl).href;
+    styles.push(`<style>${await inlineCssAssets(await fetchText(cssUrl), cssUrl)}</style>`);
   }
 
   const scripts = await inlineModuleGraph(doc, indexUrl);

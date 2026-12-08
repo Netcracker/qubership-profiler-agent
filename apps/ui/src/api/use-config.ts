@@ -1,15 +1,28 @@
-import { useEffect, useState } from 'react';
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 
 import { fetchConfig } from './endpoints';
 import type { ConfigResponse } from './types';
 
 export type ConfigState = { kind: 'loading' } | { kind: 'ready'; config: ConfigResponse } | { kind: 'error' };
 
-/** Fetches the deployment-specific /config values once per app session. */
-export function useConfig(): ConfigState {
+interface FetchedConfig {
+  state: ConfigState;
+  /** Fetches again if the last request failed; does nothing otherwise. */
+  retryFailed: () => void;
+}
+
+const ConfigContext = createContext<FetchedConfig | undefined>(undefined);
+
+function useFetchedConfig(enabled: boolean): FetchedConfig {
   const [state, setState] = useState<ConfigState>({ kind: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+  // A ref as well as the state: retryFailed stays stable, so a reader's
+  // effect does not run again on every state change.
+  const failed = useRef(false);
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     fetchConfig(controller.signal)
       .then((config) => {
@@ -18,10 +31,45 @@ export function useConfig(): ConfigState {
       })
       .catch(() => {
         if (controller.signal.aborted) return;
+        failed.current = true;
         setState({ kind: 'error' });
       });
     return () => controller.abort();
+  }, [enabled, attempt]);
+
+  const retryFailed = useCallback(() => {
+    if (!failed.current) return;
+    // Cleared at once, so readers that mount together send one request.
+    failed.current = false;
+    setState({ kind: 'loading' });
+    setAttempt((n) => n + 1);
   }, []);
 
-  return state;
+  return useMemo(() => ({ state, retryFailed }), [state, retryFailed]);
+}
+
+/**
+ * Fetches /config for everything below it, so every screen reads the same
+ * answer through {@link useConfig}. A failed request is retried when a reader
+ * mounts; a successful answer is kept for the whole visit.
+ */
+export function ConfigProvider({ children }: { children: ReactNode }) {
+  return createElement(ConfigContext.Provider, { value: useFetchedConfig(true) }, children);
+}
+
+/**
+ * The deployment-specific /config values. Under a {@link ConfigProvider} this
+ * reads the shared answer and, if that request failed, asks again once on
+ * mount. Without a provider, as in a page test, it fetches its own. With
+ * `enabled` false and no provider it fetches nothing and stays in `loading`;
+ * an exported offline copy has no backend to ask.
+ */
+export function useConfig(enabled = true): ConfigState {
+  const shared = useContext(ConfigContext);
+  const own = useFetchedConfig(enabled && shared === undefined);
+  const retryShared = shared?.retryFailed;
+  useEffect(() => {
+    if (enabled) retryShared?.();
+  }, [enabled, retryShared]);
+  return (shared ?? own).state;
 }
