@@ -17,10 +17,23 @@ import type { RestorePayload } from './restore';
 // font stacks end in. Inlining all 13 subsets would add about 410 KB to every
 // export for glyphs that a Java stack trace rarely contains.
 
-async function fetchText(url: string): Promise<string> {
+/**
+ * Fetches one file of the built app. The server answers an unknown path under
+ * the base with index.html and HTTP 200 (the SPA fallback), for example on a
+ * replica that runs a different build during a rollout. That HTML is never a
+ * script, a stylesheet, or a font, so only the index itself may be HTML.
+ */
+async function fetchFile(url: string, html: 'html' | 'not-html'): Promise<Response> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`cannot read ${url}: ${res.status} ${res.statusText}`);
-  return res.text();
+  if (html === 'not-html' && (res.headers.get('content-type') ?? '').startsWith('text/html')) {
+    throw new Error(`cannot read ${url}: the server returned an HTML page, not the file`);
+  }
+  return res;
+}
+
+async function fetchText(url: string, html: 'html' | 'not-html' = 'not-html'): Promise<string> {
+  return (await fetchFile(url, html)).text();
 }
 
 function escapeHtml(s: string): string {
@@ -42,9 +55,7 @@ function escapeForInlineScript(json: string): string {
 }
 
 async function fetchBytes(url: string): Promise<Uint8Array> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`cannot read ${url}: ${res.status} ${res.statusText}`);
-  return new Uint8Array(await res.arrayBuffer());
+  return new Uint8Array(await (await fetchFile(url, 'not-html')).arrayBuffer());
 }
 
 const FONT_FACE = /@font-face\s*\{[^}]*\}/g;
@@ -69,27 +80,24 @@ function coversBasicLatin(fontFace: string): boolean {
 /**
  * Makes the fonts of a stylesheet work in a single offline file: an @font-face
  * rule that covers Basic Latin gets its font inlined as a data: URL, and every
- * other @font-face rule is removed. A font that cannot be fetched is removed
- * too. Either way the file never points at a font it cannot load, and the
- * font stack's system fallback takes over for what is missing.
+ * other @font-face rule is removed, so the font stack's system fallback covers
+ * the other scripts. A Latin font that cannot be fetched fails the export with
+ * the font's URL and the HTTP status, rather than leaving the file with a font
+ * it cannot load or silently replacing it.
  */
 async function inlineFonts(css: string, cssUrl: string): Promise<string> {
   const rules = [...new Set(css.match(FONT_FACE) ?? [])];
   const replacements = await Promise.all(
     rules.map(async (rule): Promise<[string, string]> => {
       if (!coversBasicLatin(rule)) return [rule, ''];
-      try {
-        const urls = [...rule.matchAll(FONT_URL)].map((m) => m[2]!).filter((u) => !u.startsWith('data:'));
-        let inlined = rule;
-        for (const url of new Set(urls)) {
-          const bytes = await fetchBytes(new URL(url, cssUrl).href);
-          const type = url.endsWith('.woff') ? 'font/woff' : 'font/woff2';
-          inlined = inlined.split(url).join(`data:${type};base64,${bytesToBase64(bytes)}`);
-        }
-        return [rule, inlined];
-      } catch {
-        return [rule, ''];
+      const urls = [...rule.matchAll(FONT_URL)].map((m) => m[2]!).filter((u) => !u.startsWith('data:'));
+      let inlined = rule;
+      for (const url of new Set(urls)) {
+        const bytes = await fetchBytes(new URL(url, cssUrl).href);
+        const type = url.endsWith('.woff') ? 'font/woff' : 'font/woff2';
+        inlined = inlined.split(url).join(`data:${type};base64,${bytesToBase64(bytes)}`);
       }
+      return [rule, inlined];
     }),
   );
   let out = css;
@@ -182,7 +190,7 @@ async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<strin
 export async function buildExportHtml(payload: RestorePayload): Promise<string> {
   const base = import.meta.env.BASE_URL; // the build-time UI base: '/' by default, or '/ui/' under a sub-path
   const indexUrl = new URL(`${base}index.html`, location.origin).href;
-  const doc = new DOMParser().parseFromString(await fetchText(indexUrl), 'text/html');
+  const doc = new DOMParser().parseFromString(await fetchText(indexUrl, 'html'), 'text/html');
 
   const styles: string[] = [];
   for (const link of doc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]')) {

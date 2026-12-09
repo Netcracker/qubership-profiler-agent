@@ -19,7 +19,7 @@ function stubFetch(index: string, js = APP_JS, css = '.hljs{color:red}'): void {
     vi.fn(async (url: string) => {
       const u = String(url);
       const body = u.endsWith('index.html') ? index : u.endsWith('.css') ? css : js;
-      return { ok: true, status: 200, statusText: 'OK', text: async () => body } as Response;
+      return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
     }),
   );
 }
@@ -39,12 +39,13 @@ function stubFetchWithFonts(missing: string[] = []): string[] {
     vi.fn(async (url: string) => {
       const u = String(url);
       fetched.push(u);
-      if (missing.some((m) => u.includes(m))) return { ok: false, status: 404, statusText: 'Not Found' } as Response;
+      if (missing.some((m) => u.includes(m))) return { ok: false, status: 404, statusText: 'Not Found', headers: new Headers() } as Response;
       const body = u.endsWith('index.html') ? INDEX : u.endsWith('.css') ? FONT_CSS : APP_JS;
       return {
         ok: true,
         status: 200,
         statusText: 'OK',
+        headers: new Headers(),
         text: async () => body,
         // Three bytes per font, named after the file, so each data: URL is recognizable.
         arrayBuffer: async () => new TextEncoder().encode(u.includes('jetbrains') ? 'JBM' : 'INT').buffer,
@@ -102,12 +103,24 @@ describe('buildExportHtml', () => {
     expect(html).toContain('body{font-family:var(--pf-font-sans)}');
   });
 
-  it('drops a font it cannot fetch and leaves the system fallback to it', async () => {
+  it('fails loudly when a Latin font cannot be read', async () => {
     stubFetchWithFonts(['jetbrains-mono-latin']);
-    const html = await buildExportHtml(payload());
-    expect(html).toContain('data:font/woff2;base64,SU5U');
-    expect(html).not.toContain('JetBrains Mono Variable');
-    expect(html).not.toContain('.woff2');
+    await expect(buildExportHtml(payload())).rejects.toThrow(/cannot read .*jetbrains-mono-latin-wght-normal-CCCC\.woff2: 404 Not Found/);
+  });
+
+  it('fails loudly when the server answers a font with its HTML fallback', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        const html = new Headers({ 'content-type': 'text/html; charset=utf-8' });
+        if (u.endsWith('.woff2')) return { ok: true, status: 200, statusText: 'OK', headers: html } as Response;
+        const body = u.endsWith('index.html') ? INDEX : u.endsWith('.css') ? '@font-face{src:url(./old.woff2)}' : APP_JS;
+        const headers = new Headers(u.endsWith('index.html') ? html : {});
+        return { ok: true, status: 200, statusText: 'OK', headers, text: async () => body } as Response;
+      }),
+    );
+    await expect(buildExportHtml(payload())).rejects.toThrow(/cannot read .*old\.woff2: the server returned an HTML page/);
   });
 
   it('inlines a font with no unicode-range as woff, and drops a face whose range it cannot read', async () => {
@@ -124,6 +137,7 @@ describe('buildExportHtml', () => {
           ok: true,
           status: 200,
           statusText: 'OK',
+          headers: new Headers(),
           text: async () => body,
           arrayBuffer: async () => new TextEncoder().encode('ANY').buffer,
         } as Response;
@@ -177,7 +191,7 @@ describe('buildExportHtml', () => {
             : u.endsWith('vendor.js')
               ? VENDOR
               : ENTRY;
-        return { ok: true, status: 200, statusText: 'OK', text: async () => body } as Response;
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
       }),
     );
 

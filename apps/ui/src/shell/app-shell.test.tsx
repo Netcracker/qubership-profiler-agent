@@ -77,6 +77,15 @@ describe('AppShell', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Calls' }));
     expect(screen.getByTestId('location')).toHaveTextContent(`/calls${search}`);
   });
+
+  it('matches a mixed-case path the way the router does', () => {
+    const search = '?from=now-3h&to=now&service=payments%2Fbilling';
+    renderShell(`/PoDS${search}`);
+    expect(within(screen.getByRole('banner')).getByText('Pods Info')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Calls' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(`/calls${search}`);
+  });
 });
 
 describe('NavRail', () => {

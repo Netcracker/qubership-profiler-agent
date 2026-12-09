@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 
 import {
   QUICK_RANGES,
+  ZOOM_IN_FACTOR,
   ZOOM_OUT_FACTOR,
   describeWindow,
   exprFromMs,
@@ -31,7 +32,7 @@ export interface RangeTokens {
 // Grafana-style period picker for the shell header (09 §1, §2.2). The trigger
 // opens a popover with an absolute From/To range, searchable quick ranges, and
 // a zone selector; around it are Grafana's navigation controls: shift back,
-// shift forward, and zoom out. Choosing a range applies it at once, the way
+// shift forward, zoom out, and zoom in. Choosing a range applies it at once, the way
 // Grafana refetches on a range change. The buttons are plain elements, not antd
 // buttons: they sit on the header color in both themes.
 
@@ -67,6 +68,14 @@ export function PeriodControls({ value, onCommitRange }: PeriodControlsProps) {
         >
           <circle cx="7" cy="7" r="4.4" />
           <path d="M5 7h4M10.4 10.4 14 14" />
+        </StepButton>
+        <StepButton
+          label="Zoom in time range"
+          disabled={!hasWindow}
+          onClick={() => nudge(zoomWindow(ms, ZOOM_IN_FACTOR))}
+        >
+          <circle cx="7" cy="7" r="4.4" />
+          <path d="M5 7h4M7 5v4M10.4 10.4 14 14" />
         </StepButton>
       </div>
     </div>
@@ -278,7 +287,16 @@ function TimeRangePicker({ value, onCommit }: { value: TimeRange; onCommit: (tok
   );
 
   return (
-    <Popover trigger="click" placement="bottomRight" open={open} onOpenChange={setOpen} content={content}>
+    // shiftX: when the header wraps on a narrow viewport, the trigger sits too
+    // far left for a right-aligned panel; shift it back inside the viewport.
+    <Popover
+      trigger="click"
+      placement="bottomRight"
+      align={{ overflow: { adjustX: true, adjustY: true, shiftX: true } }}
+      open={open}
+      onOpenChange={setOpen}
+      content={content}
+    >
       <button type="button" className={`${styles.headerBtn} ${styles.trigger}`} aria-label="Time range">
         <svg className={styles.icon} width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="8" cy="8" r="6" />
