@@ -3,6 +3,7 @@ import { HttpResponse, http } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ConfigProvider, useConfig } from '../api/use-config';
 import { server } from '../mocks/node';
 import { AppShell } from './app-shell';
 import { HeaderSlot } from './header-slot';
@@ -29,31 +30,43 @@ afterEach(() => {
 });
 afterAll(() => server.close());
 
-/** A stand-in screen that shows where the router is and fills the header slot. */
+/**
+ * A stand-in screen that shows where the router is, fills the header slot, and
+ * shows the state of /config that the rail reads too.
+ */
 function StubScreen({ name }: { name: string }) {
   const location = useLocation();
+  const config = useConfig();
   return (
     <>
       <HeaderSlot>
         <button type="button">{name} control</button>
       </HeaderSlot>
       <output data-testid="location">{`${location.pathname}${location.search}`}</output>
+      <output data-testid="config">{config.kind}</output>
     </>
   );
 }
 
 function renderShell(path: string) {
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route element={<AppShell />}>
-          <Route path="/calls" element={<StubScreen name="Calls" />} />
-          <Route path="/pods" element={<StubScreen name="Pods" />} />
-          <Route path="/agents" element={<StubScreen name="Agents" />} />
-        </Route>
-      </Routes>
-    </MemoryRouter>,
+    <ConfigProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route element={<AppShell />}>
+            <Route path="/calls" element={<StubScreen name="Calls" />} />
+            <Route path="/pods" element={<StubScreen name="Pods" />} />
+            <Route path="/agents" element={<StubScreen name="Agents" />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    </ConfigProvider>,
   );
+}
+
+/** Resolves once the shell shows /config in the given state. */
+async function configIs(kind: string): Promise<void> {
+  await waitFor(() => expect(screen.getByTestId('config')).toHaveTextContent(kind));
 }
 
 describe('AppShell', () => {
@@ -112,17 +125,22 @@ describe('the Agents screen', () => {
   });
 
   it('stays out of the rail when /config fails', async () => {
-    let answered = false;
-    server.use(
-      http.get('/api/v1/config', () => {
-        answered = true;
-        return new HttpResponse(null, { status: 500 });
-      }),
-    );
+    server.use(http.get('/api/v1/config', () => new HttpResponse(null, { status: 500 })));
     renderShell('/calls');
-    await waitFor(() => expect(answered).toBe(true));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await configIs('error');
     expect(screen.queryByRole('link', { name: 'Agents' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['a backend that predates the flag', { dumps_collector_url: '' }],
+    ['the flag turned off', { dumps_collector_url: '', features: { agent_config: false } }],
+  ])('stays out of the rail of %s', async (_, config) => {
+    server.use(http.get('/api/v1/config', () => HttpResponse.json(config)));
+    renderShell('/calls');
+    await configIs('ready');
+    const rail = screen.getByRole('navigation', { name: 'Screens' });
+    expect(within(rail).queryByRole('link', { name: 'Agents' })).not.toBeInTheDocument();
+    expect(within(rail).getAllByRole('link')).toHaveLength(2);
   });
 
   it('is named "Agent configuration" in the header', async () => {

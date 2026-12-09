@@ -39,15 +39,6 @@ function renderApp(path: string) {
   return router;
 }
 
-/** Resolves once the page has the answer to its /config request. */
-function configAnswered(): Promise<void> {
-  return new Promise((resolve) => {
-    server.events.on('response:mocked', ({ request }) => {
-      if (new URL(request.url).pathname === '/api/v1/config') setTimeout(resolve, 20);
-    });
-  });
-}
-
 describe('the /agents route', () => {
   it('renders the agent-configuration page when /config reports the feature', async () => {
     renderApp('/agents?scope=prod-billing');
@@ -61,13 +52,13 @@ describe('the /agents route', () => {
     ['the flag turned off', { dumps_collector_url: '', features: { agent_config: false } }],
   ])('is absent with %s', async (_, config) => {
     server.use(http.get('/api/v1/config', () => HttpResponse.json(config)));
-    const answered = configAnswered();
     renderApp('/agents');
-    await answered;
+    // While /config loads, the path shows the shell around the running check.
+    expect(screen.getByRole('banner')).toBeInTheDocument();
 
-    // No route matches, so not even the shell renders, as for any unknown path.
+    // Then no route matches, so not even the shell renders, as for any unknown path.
+    await waitFor(() => expect(screen.queryByRole('banner')).not.toBeInTheDocument());
     expect(screen.queryByRole('button', { name: /^Scope/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('banner')).not.toBeInTheDocument();
     expect(document.body.textContent).toBe('');
   });
 
