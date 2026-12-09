@@ -133,12 +133,18 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
     agentRows === null || scopeRows === null ? null : countAgentsOwnedBy(scopeRows, agentRows, scope);
 
   const guard = useUnsavedGuard(editor.dirty);
+  // The page as it is when a write answers, not as it was when the write was sent.
+  const now = useRef({ tab, asking: false });
+  now.current = { tab, asking: guard.state === 'blocked' };
 
   // A save or a delete hands the agents a new revision: show them picking it up.
+  // Opening the tab is a navigation, so it is skipped while the page asks about
+  // leaving, which a navigation would cancel, and when Agents is already open,
+  // where it would only add a history entry.
   const showRollout = (): void => {
     refetchAgents();
     refetchScopes();
-    openTab('agents');
+    if (!now.current.asking && now.current.tab !== 'agents') openTab('agents');
   };
   const apply = async (): Promise<void> => {
     if (await editor.apply()) showRollout();

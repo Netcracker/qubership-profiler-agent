@@ -636,6 +636,20 @@ describe('applying changes', () => {
     expect(within(profiling).getByRole('spinbutton')).toHaveValue('77');
   });
 
+  it('adds no history entry when Agents is open as an apply goes through', async () => {
+    const router = renderAgentsPage('/agents?scope=prod-billing');
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }));
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents'));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents');
+
+    void router.navigate(-1);
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing'));
+  });
+
   it('says that the config changed when the scope it inherits from was saved', async () => {
     renderAgentsPage('/agents?scope=prod-billing');
     await screen.findByRole('tab', { name: 'Agents (4)' });
@@ -715,6 +729,23 @@ describe('leaving with unsaved changes', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(router.state.location.search).toBe('?scope=prod-billing');
     release();
+  });
+
+  it('keeps the question about leaving open when an apply goes through meanwhile', async () => {
+    const release = holdApplies();
+    const router = renderAgentsPage('/agents?scope=prod-billing');
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+    await toggleRecording();
+    fireEvent.click(option(await openScopeList(), 'billing-core'));
+    const dialog = await leaveDialog();
+
+    release();
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(router.state.location.search).toBe('?scope=prod-billing');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing%2Fbilling-core'));
   });
 
   it('asks before leaving for another screen', async () => {
