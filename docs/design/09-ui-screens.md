@@ -161,8 +161,8 @@ buttons disabled. The tree search belongs to the Call Tree tab, not to the toolb
 **Link buttons** follow `Download HTML`, after a divider: one per entry of `links` in `/api/v1/config`, in the
 operator's order, with the entry's label (02 §2.8). The UI fills the template with the call's trace ID, its pod
 identity, and its window: `from_ms` is the call's start minus 1000 ms and `to_ms` is the start plus the recorded
-duration plus 1000 ms. Adjust duration is a what-if view and leaves the window as recorded. Each value is encoded as `encodeURIComponent` does. A
-button opens its link in a new tab.
+duration plus 1000 ms. Adjust duration is a what-if view and leaves the window as recorded. Each value is encoded
+as `encodeURIComponent` does. A button opens its link in a new tab.
 
 | Case | Button |
 |------|--------|
@@ -239,9 +239,9 @@ on a node shows the stats popover: self and total duration and suspension, invoc
 ### 3.5 Hotspots and categories
 
 **Setup categories** tags a method by pattern; the category propagates down its whole subtree (a child tag
-overrides). The tree shows it as a badge where it starts, in one of six theme colors. **Hotspots** is a flat self-time profile; when categories are set it groups by
-category first, then flat-profiles within — so a business operation's share of time and its SQL read directly
-(07 §5.3).
+overrides). The tree shows it as a badge where it starts, in one of six theme colors. **Hotspots** is a flat
+self-time profile; when categories are set it groups by category first, then flat-profiles within — so a business
+operation's share of time and its SQL read directly (07 §5.3).
 
 ### 3.6 Rendering
 
@@ -253,8 +253,8 @@ against a pathological blob (07 §5.4).
 (07 §11). A client-side transform (`tree/transforms/flame-data.ts`) turns the model into the library's
 `{name, value, children}` tree: the value is the node's total time, and each datum keeps its model node, so a
 frame maps back to a tree row. Children follow the model's display order, the Call Tree tab's, from the parent's
-left edge, so the part of a frame with nothing under it is the method's self time. A child is clipped to the time its parent has left, so a
-merged or adjusted tree whose totals disagree still nests.
+left edge, so the part of a frame with nothing under it is the method's self time. A child is clipped to the time
+its parent has left, so a merged or adjusted tree whose totals disagree still nests.
 
 | Element | Behavior |
 |---------|----------|
@@ -318,5 +318,6 @@ through tabs. Derived tabs never enter the URL (§3.2).
 ## 7. Non-goals for v1
 
 Deferred, with the reasons in 07 §8: the summary Dashboard, ranked-by-duration and ranked-by-SQL views,
-the rich `$param` query language, heap-dumps, authentication, the tracing/logs wiring (the seam stays), and
-dump analysis (thread dump, stackcollapse, DBMS_HPROF, JFR).
+the rich `$param` query language, heap-dumps, authentication, trace and log links per tree node, navigation
+into the profiler from a tracing or logging system, and dump analysis (thread dump, stackcollapse, DBMS_HPROF,
+JFR). The call-level trace and log links of §3.2 are available.

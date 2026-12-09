@@ -133,8 +133,8 @@ flowchart TD
 ```
 
 - **URL is the source of truth.** The route encodes the frozen window (`from`, `to`), the selected pods,
-  the active filters, and — on the tree route — the `pk` plus its `ts_ms` / `retention_class` hints. A
-  bookmarked or shared URL reopens the same view. The `cursor` is scroll state, not URL state.
+  the active filters, and — on the tree route — the `pk` plus its `ts_ms` / `retention_class` hints and the
+  open fixed tab (`tab`). A bookmarked or shared URL reopens the same view. The `cursor` is scroll state, not URL state.
 - **Routes.** `/ui/calls`, `/ui/pods`, `/ui/tree/:pk`. The tree is a route in the same SPA (D2), reachable
   in a new browser tab from a calls row so a wide tree does not lose the list.
 - **Discovery tree.** `/pods` returns a flat list of `{namespace, service, pod, restart_time_ms,
@@ -159,8 +159,9 @@ sibling invocations into counted nodes. So the first requirement is that `/tree`
 (doc 08 R5–R7); the UI then renders it with a virtualised, degenerate-chain-collapsing view and keeps the
 computations as pure functions.
 
-The tree page carries three tabs — **Call Tree**, **Hotspots**, **Parameters**. The old Database and Gantt
-tabs are dropped.
+The tree page carries four fixed tabs — **Call Tree**, **Flame graph**, **Hotspots**, **Parameters** — and
+the open one is in the URL as `tab` (09 §3.2, §6). The Flame graph tab supersedes the earlier three-tab
+decision. The old Database and Gantt tabs are dropped.
 
 ### 5.1 Data flow
 
@@ -249,7 +250,8 @@ The rest of the old operation set to preserve (`profiler.mjs`, `user-guide.md` �
   - *Tabs.* The copy has all four fixed tabs, the flame graph included, and reopens on the tab that was
     active. It has no link buttons, because it has no backend to ask for the templates.
   - *Theme.* The payload records the theme active at export time, and the copy opens in it, whatever the
-    reader's browser prefers. Opening the file stores nothing; the theme switch in the copy still works.
+    reader's browser prefers. Opening the file stores nothing; the theme switch in the copy still works. An
+    export without a saved theme, made before the payload had one, opens in the reader's theme preference.
   - *Fonts.* A font URL does not load from a file on disk, so the export inlines the Latin subsets of Inter
     and JetBrains Mono as `data:` URLs and drops the `@font-face` rules of the other subsets. Text in another
     script falls back to the system fonts at the end of the font stacks. The two subsets add about 120 KB;
