@@ -24,6 +24,8 @@ declare module 'd3-flame-graph' {
     cellHeight(px: number): this;
     minHeight(px: number): this;
     minFrameSize(px: number): this;
+    /** The width of a frame's datum; the default reads `v`, else `value`. */
+    getValue(fn: (d: Datum) => number): this;
     transitionDuration(ms: number): this;
     inverted(on: boolean): this;
     sort(on: boolean): this;

@@ -34,40 +34,47 @@ const TRANSITION_MS = 300;
 const MIN_FRAME_PX = 1;
 /**
  * The most frames one view draws. Each frame is about five SVG elements, and
- * a wide, deep call can keep tens of thousands of frames above one pixel. Past
- * this count the cutoff rises, so the narrowest frames go first.
+ * a wide, deep call can keep tens of thousands of frames above one pixel.
  */
 export const MAX_FRAMES = 8_000;
 
 /**
- * The frame-width cutoff, in pixels, for a view that spans `datum` across
- * `width` pixels: MIN_FRAME_PX, or more when that would draw over `maxFrames`
- * frames. A frame at or under the cutoff is culled with its subtree, as the
- * library does.
+ * The frames to leave out of a view that spans `datum` across `width` pixels,
+ * on top of the ones the library culls at MIN_FRAME_PX. Empty while the frames
+ * fit `maxFrames`. Past the cap the widest frames stay, and a tie goes to the
+ * frame that comes first in the tree's order, so a call of many equal paths
+ * keeps some of them whole rather than losing them all at once. A frame is
+ * never wider than its parent and comes after it, so a kept frame keeps its
+ * ancestors. The set holds each left-out frame with its whole subtree: the
+ * chart gives all of them no width, and the parent keeps their time as a gap
+ * after its drawn children.
  */
-export function frameCutoff(datum: FlameDatum, width: number, maxFrames = MAX_FRAMES): number {
-  if (datum.value <= 0) return MIN_FRAME_PX;
+export function culledFrames(datum: FlameDatum, width: number, maxFrames = MAX_FRAMES): Set<FlameDatum> {
+  const culled = new Set<FlameDatum>();
+  if (datum.value <= 0) return culled;
   const scale = width / datum.value;
-  const count = (cutoff: number): number => {
-    let frames = 0;
-    const stack = [datum];
-    while (stack.length > 0 && frames <= maxFrames) {
-      const d = stack.pop()!;
-      if (d.value * scale <= cutoff) continue;
-      frames++;
-      for (const c of d.children) stack.push(c);
-    }
-    return frames;
-  };
-  if (count(MIN_FRAME_PX) <= maxFrames) return MIN_FRAME_PX;
-  let low = MIN_FRAME_PX;
-  let high = width;
-  for (let i = 0; i < 24 && high - low > 0.01; i++) {
-    const mid = (low + high) / 2;
-    if (count(mid) <= maxFrames) high = mid;
-    else low = mid;
+  // The frames the library would draw, in the tree's order.
+  const drawn: FlameDatum[] = [];
+  const stack = [datum];
+  while (stack.length > 0) {
+    const d = stack.pop()!;
+    if (d.value * scale <= MIN_FRAME_PX) continue;
+    drawn.push(d);
+    for (let i = d.children.length - 1; i >= 0; i--) stack.push(d.children[i]!);
   }
-  return high;
+  if (drawn.length <= maxFrames) return culled;
+  const order = new Map(drawn.map((d, i) => [d, i]));
+  const ranked = [...drawn].sort((a, b) => b.value - a.value || order.get(a)! - order.get(b)!);
+  for (const d of ranked.slice(maxFrames)) {
+    if (culled.has(d)) continue;
+    const subtree = [d];
+    while (subtree.length > 0) {
+      const s = subtree.pop()!;
+      culled.add(s);
+      subtree.push(...s.children);
+    }
+  }
+  return culled;
 }
 
 type Frame = FlameGraphNode<FlameDatum>;
@@ -138,6 +145,8 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
   const quiet = useRef(false);
   /** Resolved frame colors of the current theme, by CSS value. */
   const fills = useRef(new Map<string, string>());
+  /** The frames past the cap in the current view (culledFrames); the chart's getValue reads it. */
+  const culled = useRef(new Set<FlameDatum>());
 
   const setZoomed = (id: number | null): void => {
     zoomedRef.current = id;
@@ -177,12 +186,12 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
       });
   };
 
-  /** Sets the cutoff for a view that spans `frame`, before the library draws it. */
+  /** Picks the frames past the cap for a view that spans `frame`, before the library draws it. */
   const cullFor = (frame: Frame | null): void => {
     const root = rootFrame();
     const spanned = frame ?? root;
     if (spanned === null) return;
-    chartRef.current?.minFrameSize(frameCutoff(spanned.data, latestWidth.current));
+    culled.current = culledFrames(spanned.data, latestWidth.current);
   };
 
   /** Zooms without touching the selection; the library otherwise reports a zoom as a click. */
@@ -215,6 +224,8 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
       .selfValue(false)
       .cellHeight(CELL_HEIGHT)
       .minFrameSize(MIN_FRAME_PX)
+      // A frame past the cap (culledFrames) gets no width, so the library culls it too.
+      .getValue((d) => (culled.current.has(d) ? 0 : d.value))
       .transitionDuration(TRANSITION_MS)
       .resetHeightOnZoom(true)
       .getName((d) => `${d.data.name} · ${formatDurationMs(d.data.node.durationMs)}`)
@@ -241,7 +252,7 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
       });
     chartRef.current = chart;
     // A click zooms inside the library, which draws at once. This capture
-    // listener runs first and sets the cutoff for the frame about to fill the view.
+    // listener runs first and picks the frames to draw for the frame about to fill the view.
     const beforeClick = (event: MouseEvent): void => {
       const target = event.target instanceof Element ? event.target.closest('g.frame') : null;
       if (target !== null) cullFor(select<Element, Frame>(target).datum());
@@ -264,7 +275,7 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
     if (el === null || chart === null) return;
     const data = toFlameData(model.root, names);
     chart.width(width);
-    chart.minFrameSize(frameCutoff(data, width));
+    culled.current = culledFrames(data, width);
     if (el.querySelector('svg') === null) select(el).datum(data).call(chart);
     else chart.update(data);
     const zoomed = zoomedRef.current;
@@ -361,8 +372,8 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
         The top frame is the whole call. A frame&apos;s width is its share of the call, and the methods it calls sit
         under it, in the Call Tree tab&apos;s order. The part of a frame with nothing under it is the method&apos;s own
         time; where the methods under a frame add up to more than the frame, the last of them are cut to fit. Frames
-        too narrow to see are left out. Click a frame to zoom in on it; the frames above it then stay as a faded path
-        back.
+        too narrow to see are left out, and so are the narrowest ones past {formatCount(MAX_FRAMES)} frames. Click a
+        frame to zoom in on it; the frames above it then stay as a faded path back.
       </div>
     </div>
   );

@@ -7,7 +7,7 @@ import type { CallJSON } from '../api/types';
 import { treeForCall } from '../mocks/synthetic';
 import type { TreeNodeWire, TreeWire } from '../msgpack/tree-wire';
 import { setThemePreference, syncThemeMode } from '../ui/theme-mode';
-import { FlameView, frameCutoff, MAX_FRAMES } from './flame-view';
+import { culledFrames, FlameView, MAX_FRAMES } from './flame-view';
 import { buildTreeModel } from './model';
 import type { TreeModel, TreeNode } from './model';
 import { applyAdjustments } from './transforms/adjust';
@@ -388,7 +388,7 @@ describe('flame graph scale', () => {
     return buildTreeModel({ v: 1, methods, params: [], root });
   }
 
-  /** 400 equal-time paths of depth 40 under the root: every frame stays wider than one pixel at 1200 px. */
+  /** `paths` equal-time paths of `depth` frames under the root; up to 400 paths, every frame stays wider than one pixel at 1200 px. */
   function widePaths(paths: number, depth: number): TreeModel {
     const path = (level: number): TreeNodeWire => node(level, 10, level === depth ? 10 : 0, level === depth ? undefined : [path(level + 1)]);
     const methods = Array.from({ length: depth + 1 }, (_, i) => `void a.P${i}.run() (P${i}.java:1) [a.jar]`);
@@ -396,11 +396,14 @@ describe('flame graph scale', () => {
     return buildTreeModel({ v: 1, methods, params: [], root });
   }
 
-  /** Frames wider than `cutoff` pixels at `width`, the library's culling rule; a culled frame takes its subtree along. */
-  function expectedFrames(datum: FlameDatum, width: number, cutoff: number): number {
+  /**
+   * Frames wider than one pixel at `width`, the library's culling rule, less the
+   * frames in `culled`; a culled frame takes its subtree along.
+   */
+  function expectedFrames(datum: FlameDatum, width: number, culled = new Set<FlameDatum>()): number {
     const scale = width / datum.value;
     const count = (d: FlameDatum): number =>
-      d.value * scale > cutoff ? 1 + d.children.reduce((sum, c) => sum + count(c), 0) : 0;
+      d.value * scale > 1 && !culled.has(d) ? 1 + d.children.reduce((sum, c) => sum + count(c), 0) : 0;
     return count(datum);
   }
 
@@ -413,19 +416,30 @@ describe('flame graph scale', () => {
     return largest;
   }
 
-  it('raises the cutoff until the frames fit the cap, and keeps one pixel when they fit already', () => {
+  it('keeps the widest frames up to the cap, and nothing past it when they fit already', () => {
     const data = toFlameData(widePaths(400, 40).root, (n) => String(n.methodIdx));
-    expect(expectedFrames(data, WIDTH, 1)).toBeGreaterThan(MAX_FRAMES);
-    const cutoff = frameCutoff(data, WIDTH);
-    expect(cutoff).toBeGreaterThan(1);
-    expect(expectedFrames(data, WIDTH, cutoff)).toBeLessThanOrEqual(MAX_FRAMES);
-    expect(frameCutoff(toFlameData(fixture().root, (n) => String(n.methodIdx)), WIDTH)).toBe(1);
+    expect(expectedFrames(data, WIDTH)).toBeGreaterThan(MAX_FRAMES);
+    expect(expectedFrames(data, WIDTH, culledFrames(data, WIDTH))).toBe(MAX_FRAMES);
+    expect(culledFrames(toFlameData(fixture().root, (n) => String(n.methodIdx)), WIDTH).size).toBe(0);
+  });
+
+  it('keeps tied paths in tree order when one frame past the cap ties with them all', () => {
+    // 160 paths of depth 50 are 8,001 frames with the root, every one but the root the same width.
+    const data = toFlameData(widePaths(160, 50).root, (n) => String(n.methodIdx));
+    const culled = culledFrames(data, WIDTH);
+    expect(expectedFrames(data, WIDTH, culled)).toBe(MAX_FRAMES);
+    // The first 159 paths stay whole; the last loses its deepest frame only.
+    expect(data.children.slice(0, 159).every((path) => !culled.has(path))).toBe(true);
+    let deepest = data.children[159]!;
+    while (deepest.children.length > 0) deepest = deepest.children[0]!;
+    expect([...culled]).toEqual([deepest]);
   });
 
   it.each([
     ['largest mock tree', largestMockTree],
     ['20,000-node tree', () => budgetTree(20_000, 4)],
     ['400 equal paths of depth 40', () => widePaths(400, 40)],
+    ['160 equal paths of depth 50', () => widePaths(160, 50)],
   ] as const)('reports the DOM size and the render time of the %s', (name, build) => {
     const model = build();
     const t0 = performance.now();
@@ -440,7 +454,7 @@ describe('flame graph scale', () => {
     view.unmount();
 
     // The view draws exactly the frames the culling keeps, never more than the nodes or the cap.
-    expect(frames, name).toBe(expectedFrames(data, WIDTH, frameCutoff(data, WIDTH)));
+    expect(frames, name).toBe(expectedFrames(data, WIDTH, culledFrames(data, WIDTH)));
     expect(frames, name).toBeLessThanOrEqual(Math.min(model.nodeCount, MAX_FRAMES));
     console.info(
       `flame scale, ${name}: ${model.nodeCount} nodes, ${frames} frames at ${WIDTH} px, ${elements} DOM elements, ` +
