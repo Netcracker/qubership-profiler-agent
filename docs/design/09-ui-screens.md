@@ -170,6 +170,8 @@ button opens its link in a new tab.
 | The call has a value for every placeholder of the template | Enabled. |
 | The template uses a placeholder the call has no value for, typically `{trace_id}` on an untraced call | Shown disabled, with the reason in a tooltip. |
 | The template uses `{trace_id}` and the call's trace ID has a character outside `[0-9A-Za-z_-]` | Shown disabled, with the reason in a tooltip. |
+| The template uses `{namespace}`, `{service}`, or `{pod}`, and that name has a character outside `[0-9A-Za-z._-]` | Shown disabled, with the reason in a tooltip. |
+| The template uses `{from_ms}` or `{to_ms}` and the call was opened without its start time | Shown disabled. The tooltip says to reopen the call from its row in Calls. |
 
 An exported copy has no backend to ask for the templates and shows no link buttons.
 

@@ -240,7 +240,8 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
   // The call's trace ID (null when it was not traced) and the link-outs that
   // /config offers (02 §2.8). An exported copy has no backend to ask for them.
   const configState = useConfig(restore === undefined);
-  const traceId = useMemo(() => (model === null ? null : findTraceId(model)), [model]);
+  // Read from the wire, so Adjust and Setup edits do not repeat the search.
+  const traceId = useMemo(() => (wire === null ? null : findTraceId(wire)), [wire]);
   const links = useMemo(() => {
     const configured = configState.kind === 'ready' ? (configState.config.links ?? []) : [];
     if (model === null || pk === null || configured.length === 0) return [];

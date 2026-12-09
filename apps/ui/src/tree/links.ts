@@ -1,5 +1,5 @@
 import type { ConfigLink } from '../api/types';
-import type { TreeModel, TreeNode } from './model';
+import type { ParamWire, TreeNodeWire, TreeWire } from '../msgpack/tree-wire';
 
 // Link-outs from one call to a tracing or logging system (02 §2.8). The
 // operator configures URL templates, `/config` serves them, and this module
@@ -52,7 +52,10 @@ export const LINK_WINDOW_MARGIN_MS = 1000;
 
 /**
  * The `{from_ms}` and `{to_ms}` values of a call that starts at `startMs` and
- * runs for `durationMs`, or nulls where the start is unknown.
+ * runs for `durationMs`. `from_ms` needs the start and is the start minus the
+ * margin. `to_ms` needs both and is the start plus the duration plus the
+ * margin. A bound without its input is null, so a caller that knows the start
+ * but not the duration gets a start bound and no end bound.
  */
 export function linkWindow(startMs: number | null, durationMs: number | null): Pick<LinkValues, 'from_ms' | 'to_ms'> {
   return {
@@ -69,11 +72,23 @@ export function linkWindow(startMs: number | null, durationMs: number | null): P
  */
 const LINKABLE_TRACE_ID = /^[0-9A-Za-z_-]+$/;
 
+/**
+ * The characters a pod, service, or namespace name may have to fill its
+ * placeholder (02 §2.8): the letters, digits, `.`, `_`, and `-` that
+ * Kubernetes names and the agent's service names use. The agent reports these
+ * names itself, and the logging system a link opens decodes the URL before it
+ * parses its query, so a `"` or a `}` in a name could change a selector such
+ * as `{pod="{pod}"}`.
+ */
+const LINKABLE_IDENTITY = /^[0-9A-Za-z._-]+$/;
+
+const IDENTITY_PLACEHOLDERS = ['namespace', 'service', 'pod'] as const;
+
 /** Why a link is unavailable, for the tooltip of its disabled button. */
 export function missingReason(placeholders: readonly LinkPlaceholder[]): string {
   if (placeholders.includes('trace_id')) return 'Unavailable: this call carries no trace ID';
   if (placeholders.includes('from_ms') || placeholders.includes('to_ms')) {
-    return 'Unavailable: the start time of this call is unknown';
+    return 'Unavailable: the start time of this call is unknown. Reopen the call from its row in Calls, which passes the start time.';
   }
   return `Unavailable: this call has no value for ${placeholders.map((p) => `{${p}}`).join(', ')}`;
 }
@@ -86,9 +101,10 @@ export function missingReason(placeholders: readonly LinkPlaceholder[]): string 
  */
 export const TRACE_ID_PARAMS = ['trace.id', 'brave.trace_id', 'X-B3-TraceId'] as const;
 
-function traceIdOf(node: TreeNode, keyIdxs: readonly number[]): string | null {
+function traceIdOf(params: readonly ParamWire[] | undefined, keyIdxs: readonly number[]): string | null {
+  if (params === undefined) return null;
   for (const keyIdx of keyIdxs) {
-    const param = node.params.find((p) => p.paramIdx === keyIdx);
+    const param = params.find((p) => p.paramIdx === keyIdx);
     const value = param?.groups.find((g) => g.value !== '::other' && g.value !== '')?.value;
     if (value !== undefined) return value;
   }
@@ -100,26 +116,24 @@ function traceIdOf(node: TreeNode, keyIdxs: readonly number[]): string | null {
  * params come first. A tracer that starts its span a few frames down records
  * the ID on that frame, so the search then goes on through the tree, depth
  * first in the order of the `/tree` response, and takes the first ID it meets
- * (02 §2.8). The model sorts children by duration for display, so the search
- * follows the node ids instead: buildTreeModel numbers the nodes in pre-order
- * of the response, and the first node in that order has the smallest id.
+ * (02 §2.8). It reads the decoded wire, which keeps that order, rather than the
+ * model, which sorts children for display and is rebuilt on every Adjust or
+ * Setup edit.
  */
-export function findTraceId(model: TreeModel): string | null {
-  const keyIdxs = TRACE_ID_PARAMS.map((name) => model.paramKeys.indexOf(name)).filter((idx) => idx >= 0);
+export function findTraceId(wire: TreeWire): string | null {
+  const keyIdxs = TRACE_ID_PARAMS.map((name) => wire.params.indexOf(name)).filter((idx) => idx >= 0);
   if (keyIdxs.length === 0) return null;
-  let first: { id: number; traceId: string } | null = null;
-  const stack: TreeNode[] = [model.root];
+  const stack: TreeNodeWire[] = [wire.root];
   while (stack.length > 0) {
     const node = stack.pop()!;
-    if (first !== null && node.id > first.id) continue;
-    const found = traceIdOf(node, keyIdxs);
-    if (found !== null) {
-      first = { id: node.id, traceId: found };
-      continue;
-    }
-    stack.push(...node.children);
+    const found = traceIdOf(node.params, keyIdxs);
+    if (found !== null) return found;
+    // Pushed last to first, so the first child is popped first. One push per
+    // child: a spread of a very wide node could pass the engine's argument limit.
+    const children = node.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
   }
-  return first === null ? null : first.traceId;
+  return null;
 }
 
 /** A link button of the tree toolbar: where it goes, or why it cannot. */
@@ -133,19 +147,28 @@ export interface CallLink {
 
 /**
  * Expands every configured link for one call, in the operator's order. A trace
- * ID with a character outside `[0-9A-Za-z_-]` counts as missing (02 §2.8), so
- * a link that uses it is disabled.
+ * ID with a character outside `[0-9A-Za-z_-]`, or a pod, service, or namespace
+ * name with a character outside `[0-9A-Za-z._-]`, counts as missing (02 §2.8),
+ * so a link that uses it is disabled and the other links stay available.
  */
 export function callLinks(links: readonly ConfigLink[], values: LinkValues): CallLink[] {
-  const unlinkableTraceId = values.trace_id !== null && !LINKABLE_TRACE_ID.test(values.trace_id);
-  const usable = unlinkableTraceId ? { ...values, trace_id: null } : values;
+  const unlinkable = new Map<LinkPlaceholder, string>();
+  if (values.trace_id !== null && !LINKABLE_TRACE_ID.test(values.trace_id)) {
+    unlinkable.set('trace_id', 'Unavailable: the trace ID of this call has characters other than A-Z, a-z, 0-9, _ and -');
+  }
+  for (const name of IDENTITY_PLACEHOLDERS) {
+    const value = values[name];
+    if (value !== null && !LINKABLE_IDENTITY.test(value)) {
+      unlinkable.set(name, `Unavailable: the ${name} name of this call has characters other than A-Z, a-z, 0-9, ., _ and -`);
+    }
+  }
+  const usable = { ...values };
+  for (const name of unlinkable.keys()) usable[name] = null;
   return links.map((link) => {
     const expanded = expandLink(link.url_template, usable);
     if (expanded.kind === 'missing') {
-      const reason =
-        unlinkableTraceId && expanded.placeholders.includes('trace_id')
-          ? 'Unavailable: the trace ID of this call has characters other than A-Z, a-z, 0-9, _ and -'
-          : missingReason(expanded.placeholders);
+      const rejected = expanded.placeholders.find((p) => unlinkable.has(p));
+      const reason = rejected !== undefined ? unlinkable.get(rejected)! : missingReason(expanded.placeholders);
       return { label: link.label, kind: link.kind, url: null, reason };
     }
     // The server rejects any other scheme at startup (02 §2.8). The check is

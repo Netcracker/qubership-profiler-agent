@@ -351,7 +351,9 @@ describe('TreePage', () => {
     const logs = await screen.findByRole('button', { name: /Logs · Grafana/ });
     expect(logs).toBeDisabled();
     fireEvent.mouseEnter(logs.parentElement!);
-    expect(await screen.findByText('Unavailable: the start time of this call is unknown')).toBeInTheDocument();
+    expect(await screen.findByText(
+        'Unavailable: the start time of this call is unknown. Reopen the call from its row in Calls, which passes the start time.',
+      )).toBeInTheDocument();
   });
 
   it('titles the time chip without a retention class when the URL carries none', async () => {

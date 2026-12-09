@@ -116,8 +116,31 @@ describe('callLinks', () => {
     }
   });
 
+  it.each([
+    ['namespace', 'prod"} |= "x'],
+    ['service', 'orders{app}'],
+    ['pod', 'pod name'],
+  ] as const)('disables a link whose %s name has a character a query could act on, and keeps the others', (name, value) => {
+    const LOGS = { label: 'Logs', kind: 'logs', url_template: `https://logs.example/?q={${name}}` } as const;
+    const [trace, logs] = callLinks([LINKS[0], LOGS], { ...VALUES, [name]: value });
+    expect(logs).toMatchObject({
+      url: null,
+      reason: `Unavailable: the ${name} name of this call has characters other than A-Z, a-z, 0-9, ., _ and -`,
+    });
+    expect(trace!.url).not.toBeNull();
+  });
+
+  it('links Kubernetes names with dots, dashes, and underscores', () => {
+    const values = { ...VALUES, namespace: 'prod.eu-1', service: 'order_processing', pod: 'orders-7c9d4f6b8-x2k9p' };
+    expect(callLinks([{ label: 'Logs', kind: 'logs', url_template: 'https://l.example/?n={namespace}&s={service}&p={pod}' }], values)[0]!.url).toBe(
+      'https://l.example/?n=prod.eu-1&s=order_processing&p=orders-7c9d4f6b8-x2k9p',
+    );
+  });
+
   it('names the reason for a missing time window and for any other placeholder', () => {
-    expect(missingReason(['from_ms', 'to_ms'])).toBe('Unavailable: the start time of this call is unknown');
+    expect(missingReason(['from_ms', 'to_ms'])).toBe(
+      'Unavailable: the start time of this call is unknown. Reopen the call from its row in Calls, which passes the start time.',
+    );
     expect(missingReason(['pod'])).toBe('Unavailable: this call has no value for {pod}');
   });
 
@@ -166,42 +189,48 @@ describe('findTraceId', () => {
   });
 
   it('reads the root call params', () => {
-    const model = buildTreeModel(wire(['request.id', 'trace.id'], node(0, [one(0, 'r-1'), one(1, 'aaaa1111')])));
-    expect(findTraceId(model)).toBe('aaaa1111');
+    const tree = wire(['request.id', 'trace.id'], node(0, [one(0, 'r-1'), one(1, 'aaaa1111')]));
+    expect(findTraceId(tree)).toBe('aaaa1111');
   });
 
   it.each(['trace.id', 'brave.trace_id', 'X-B3-TraceId'])('knows the %s param', (name) => {
-    expect(findTraceId(buildTreeModel(wire([name], node(0, [one(0, 'bbbb2222')]))))).toBe('bbbb2222');
+    expect(findTraceId(wire([name], node(0, [one(0, 'bbbb2222')])))).toBe('bbbb2222');
   });
 
   it('prefers trace.id over the other names on one node', () => {
-    const model = buildTreeModel(wire(['X-B3-TraceId', 'trace.id'], node(0, [one(0, 'from-header'), one(1, 'from-tracer')])));
-    expect(findTraceId(model)).toBe('from-tracer');
+    const tree = wire(['X-B3-TraceId', 'trace.id'], node(0, [one(0, 'from-header'), one(1, 'from-tracer')]));
+    expect(findTraceId(tree)).toBe('from-tracer');
   });
 
   it('falls back to the first frame below the root that carries one', () => {
-    const model = buildTreeModel(wire(['brave.trace_id'], node(0, undefined, [node(1, [one(0, 'cccc3333')])])));
-    expect(findTraceId(model)).toBe('cccc3333');
+    const tree = wire(['brave.trace_id'], node(0, undefined, [node(1, [one(0, 'cccc3333')])]));
+    expect(findTraceId(tree)).toBe('cccc3333');
   });
 
   it('takes the first frame in the order of the /tree response, not in display order', () => {
     // The second child runs longer, so the model shows it first.
     const short = { ...node(1, [one(0, 'first-in-response')]), durationMs: 2, selfDurationMs: 2 };
     const long = { ...node(1, [one(0, 'longer-sibling')]), durationMs: 8, selfDurationMs: 8 };
-    const model = buildTreeModel(wire(['trace.id'], { ...node(0, undefined, [short, long]), selfDurationMs: 0 }));
-    expect(model.root.children.map((c) => c.durationMs)).toEqual([8, 2]);
-    expect(findTraceId(model)).toBe('first-in-response');
+    const tree = wire(['trace.id'], { ...node(0, undefined, [short, long]), selfDurationMs: 0 });
+    expect(buildTreeModel(tree).root.children.map((c) => c.durationMs)).toEqual([8, 2]);
+    expect(findTraceId(tree)).toBe('first-in-response');
   });
 
   it('skips the ::other bucket and takes the next param of the node', () => {
     const evicted = { paramIdx: 0, groups: [{ value: '::other', durationMs: 10, executions: 1 }] };
-    const model = buildTreeModel(wire(['trace.id', 'X-B3-TraceId'], node(0, [evicted, one(1, 'dddd4444')])));
-    expect(findTraceId(model)).toBe('dddd4444');
+    const tree = wire(['trace.id', 'X-B3-TraceId'], node(0, [evicted, one(1, 'dddd4444')]));
+    expect(findTraceId(tree)).toBe('dddd4444');
+  });
+
+  it('handles a node with more children than a call can take as arguments', () => {
+    const children = Array.from({ length: 200_000 }, () => node(1));
+    children.push(node(1, [one(0, 'eeee5555')]));
+    expect(findTraceId(wire(['trace.id'], node(0, undefined, children)))).toBe('eeee5555');
   });
 
   it('returns null for a call that was not traced', () => {
-    expect(findTraceId(buildTreeModel(wire(['request.id'], node(0, [one(0, 'r-1')]))))).toBeNull();
+    expect(findTraceId(wire(['request.id'], node(0, [one(0, 'r-1')])))).toBeNull();
     // The key is in the dictionary, and no node of this call uses it.
-    expect(findTraceId(buildTreeModel(wire(['trace.id'], node(0))))).toBeNull();
+    expect(findTraceId(wire(['trace.id'], node(0)))).toBeNull();
   });
 });
