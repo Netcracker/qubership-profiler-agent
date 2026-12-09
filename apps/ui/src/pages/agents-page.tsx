@@ -178,6 +178,7 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
                 }
                 okText="Delete own config"
                 cancelText="Cancel"
+                okButtonProps={{ disabled: editor.saving }}
                 onConfirm={revertToInherited}
               >
                 <Button disabled={editor.saving}>Use inherited config</Button>

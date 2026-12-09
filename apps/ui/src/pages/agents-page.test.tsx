@@ -345,6 +345,20 @@ async function toggleRecording(): Promise<void> {
 
 const applyBar = (): HTMLElement | null => screen.queryByRole('region', { name: 'Unsaved changes' });
 
+/** Holds every PUT until `release` is called; the mock then answers it. */
+function holdApplies(): () => void {
+  let release = (): void => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.put('/api/v1/agent-config/scopes/:scope', async () => {
+      await released;
+    }),
+  );
+  return release;
+}
+
 describe('applying changes', () => {
   it('shows the bar on the first change and hides it on Discard', async () => {
     renderAgentsPage('/agents?scope=prod-billing');
@@ -451,6 +465,20 @@ describe('applying changes', () => {
     ]);
     expect(screen.queryByRole('button', { name: 'Use inherited config' })).not.toBeInTheDocument();
     await waitFor(() => expect(router.state.location.search).toContain('tab=agents'));
+  });
+
+  it('keeps "Delete own config" disabled while an apply is on its way', async () => {
+    const release = holdApplies();
+    renderAgentsPage('/agents?scope=prod-orders%2Forder-processing');
+    fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
+    const remove = await screen.findByRole('button', { name: 'Delete own config' });
+    expect(remove).toBeEnabled();
+
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+
+    await waitFor(() => expect(remove).toBeDisabled());
+    release();
   });
 
   it('reads the scope list again on Retry and then offers the inherited config', async () => {
