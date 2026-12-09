@@ -18,7 +18,7 @@ dependencies {
         api("com.rabbitmq:amqp-client:5.38.0")
         api("com.zaxxer:HikariCP:7.1.0")
         api("io.jaegertracing:jaeger-core:1.8.1")
-        api("io.mockk:mockk:1.14.12")
+        api("io.mockk:mockk:1.14.13")
         api("io.opentelemetry.javaagent:opentelemetry-javaagent:2.34.0")
         api("io.opentelemetry:opentelemetry-sdk-trace:1.68.0")
         api("io.undertow:undertow-servlet:2.3.27.Final")
