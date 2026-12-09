@@ -31,8 +31,9 @@ interface Stored<T> {
 /**
  * Loads one resource of the agent-configuration API and reloads it when `key`
  * changes. A new key shows `loading` at once, so the data of the previous key
- * never appears under the new one. A refetch replaces the data in place, which
- * lets a poll run without a flicker.
+ * never appears under the new one. That holds for a return to a key as well:
+ * each visit shows only data it loaded itself. A refetch replaces the data in
+ * place, which lets a poll run without a flicker.
  */
 export function useLoadable<T>(key: string, load: (signal: AbortSignal) => Promise<T>): LoadableResult<T> {
   const [stored, setStored] = useState<Stored<T>>({ key, state: { kind: 'loading' }, latest: null });
@@ -42,8 +43,16 @@ export function useLoadable<T>(key: string, load: (signal: AbortSignal) => Promi
   const loadRef = useRef(load);
   loadRef.current = load;
   const inFlight = useRef<AbortController | null>(null);
+  const loadedKey = useRef(key);
 
   useEffect(() => {
+    // A new key drops the data of the old one. Without this, a return to a key
+    // before the one in between loaded would show the data of the earlier
+    // visit, and an edit made on it would be saved against a newer revision.
+    if (loadedKey.current !== key) {
+      loadedKey.current = key;
+      setStored({ key: '', state: { kind: 'loading' }, latest: null });
+    }
     const controller = new AbortController();
     inFlight.current = controller;
     loadRef

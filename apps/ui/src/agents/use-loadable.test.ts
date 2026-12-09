@@ -38,6 +38,23 @@ describe('useLoadable', () => {
     expect(result.current.state).toEqual({ kind: 'ready', data: 2 });
   });
 
+  it('shows no data of an earlier visit on a return to a key before the key in between loads', async () => {
+    const releases: (() => void)[] = [];
+    const load = (id: string) => () => new Promise<string>((resolve) => releases.push(() => resolve(id)));
+    const { result, rerender } = renderHook(({ id }) => useLoadable(id, load(id)), { initialProps: { id: 'a' } });
+    act(() => releases.shift()?.());
+    await waitFor(() => expect(result.current.latest).toBe('a'));
+
+    rerender({ id: 'b' });
+    rerender({ id: 'a' });
+    expect(result.current.state).toEqual({ kind: 'loading' });
+    expect(result.current.latest).toBeNull();
+
+    // Only the answer of this visit fills it.
+    await act(async () => releases.at(-1)?.());
+    expect(result.current.state).toEqual({ kind: 'ready', data: 'a' });
+  });
+
   it('drops the data on reload until the answer arrives', async () => {
     let answer = 1;
     let release = (): void => {};
