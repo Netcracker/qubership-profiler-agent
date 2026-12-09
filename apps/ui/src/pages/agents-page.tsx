@@ -232,6 +232,7 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
                     )}
                     <SettingsCards
                       settings={editor.settings}
+                      loadedPlugins={loaded.settings.plugins}
                       availablePlugins={loaded.available_plugins}
                       startup={loaded.startup}
                       onChange={editor.editSettings}

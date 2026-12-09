@@ -28,7 +28,15 @@ function renderCards(): { current: () => AgentConfigSettings } {
   function Harness() {
     const [settings, setSettings] = useState(SETTINGS);
     latest = settings;
-    return <SettingsCards settings={settings} availablePlugins={PLUGINS} startup={STARTUP} onChange={setSettings} />;
+    return (
+      <SettingsCards
+        settings={settings}
+        loadedPlugins={SETTINGS.plugins}
+        availablePlugins={PLUGINS}
+        startup={STARTUP}
+        onChange={setSettings}
+      />
+    );
   }
   render(<Harness />);
   return { current: () => latest };
@@ -125,6 +133,19 @@ describe('SettingsCards', () => {
     fireEvent.click(within(plugins).getByRole('checkbox', { name: 'spring' }));
     expect(cards.current().plugins).toEqual({ spring: false, jackson: false, quartz: true });
     expect(within(plugins).getByRole('button', { name: 'Show fewer plugins' })).toBeInTheDocument();
+  });
+
+  it('restores the loaded plugin entries when a toggle is undone', () => {
+    const cards = renderCards();
+    const plugins = card('Plugins');
+    fireEvent.click(within(plugins).getByRole('button', { name: 'Show all 4 plugins' }));
+
+    for (const name of ['quartz', 'spring', 'jackson']) {
+      fireEvent.click(within(plugins).getByRole('checkbox', { name }));
+      fireEvent.click(within(plugins).getByRole('checkbox', { name }));
+    }
+
+    expect(cards.current().plugins).toEqual(SETTINGS.plugins);
   });
 
   it('toggles, adds, and removes a call parameter', () => {

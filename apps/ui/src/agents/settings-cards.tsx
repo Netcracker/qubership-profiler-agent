@@ -80,6 +80,11 @@ const wholeNumber = (value: number | null): number => Math.max(0, Math.trunc(val
 
 export interface SettingsCardsProps {
   settings: AgentConfigSettings;
+  /**
+   * The plugins of the loaded config. Turning off a plugin it has no entry for
+   * removes the entry, so that undoing a toggle leaves nothing to apply.
+   */
+  loadedPlugins: Readonly<Record<string, boolean>>;
   /** Every plugin the agents know, in display order. */
   availablePlugins: readonly string[];
   startup: readonly AgentStartupValue[];
@@ -91,10 +96,17 @@ export interface SettingsCardsProps {
  * The Settings tab: five cards that edit the settings and one that shows the
  * values fixed at JVM start. The cards hold no settings state of their own.
  */
-export function SettingsCards({ settings, availablePlugins, startup, onChange }: SettingsCardsProps) {
+export function SettingsCards({ settings, loadedPlugins, availablePlugins, startup, onChange }: SettingsCardsProps) {
   const [allPlugins, setAllPlugins] = useState(false);
   const minDurationId = useId();
   const patch = (change: Partial<AgentConfigSettings>): void => onChange({ ...settings, ...change });
+  const togglePlugin = (name: string, on: boolean): void => {
+    if (on || name in loadedPlugins) {
+      patch({ plugins: { ...settings.plugins, [name]: on } });
+      return;
+    }
+    patch({ plugins: Object.fromEntries(Object.entries(settings.plugins).filter(([key]) => key !== name)) });
+  };
 
   // Until asked for the rest, show the plugins the config mentions, on or off.
   const shownPlugins = allPlugins ? availablePlugins : availablePlugins.filter((name) => name in settings.plugins);
@@ -230,7 +242,7 @@ export function SettingsCards({ settings, availablePlugins, startup, onChange }:
               <Checkbox
                 key={name}
                 checked={settings.plugins[name] === true}
-                onChange={(e) => patch({ plugins: { ...settings.plugins, [name]: e.target.checked } })}
+                onChange={(e) => togglePlugin(name, e.target.checked)}
               >
                 <span className={`pf-mono ${styles.small}`}>{name}</span>
               </Checkbox>
