@@ -180,8 +180,8 @@ export function withTreeTab(sp: URLSearchParams, tab: TreeTab): URLSearchParams 
 }
 
 /** Builds the {base}tree/:pk href a calls row opens in a new tab (09 §2.3); base is the build-time UI base. */
-export function treeHref(pkPath: string, tsMs: number, retentionClass: RetentionClass, tab: TreeTab = 'tree'): string {
-  const sp = withTreeTab(new URLSearchParams({ ts_ms: String(tsMs), retention_class: retentionClass }), tab);
+export function treeHref(pkPath: string, tsMs: number, retentionClass: RetentionClass): string {
+  const sp = new URLSearchParams({ ts_ms: String(tsMs), retention_class: retentionClass });
   return `${import.meta.env.BASE_URL}tree/${encodeURIComponent(pkPath)}?${sp.toString()}`;
 }
 

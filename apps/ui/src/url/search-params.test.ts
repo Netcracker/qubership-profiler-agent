@@ -124,10 +124,10 @@ describe('tree search state', () => {
     });
   });
 
-  it.each(TREE_TABS)('round-trips tab=%s through the href', (tab) => {
-    const href = treeHref('ns:svc:pod-1:1714060800000:5:12340:0', 1714060812345, 'long_clean', tab);
-    const query = new URLSearchParams(href.split('?')[1]);
-    expect(parseTreeSearch(query).tab).toBe(tab);
+  it.each(TREE_TABS)('round-trips tab=%s through withTreeTab', (tab) => {
+    const href = treeHref('ns:svc:pod-1:1714060800000:5:12340:0', 1714060812345, 'long_clean');
+    const query = withTreeTab(new URLSearchParams(href.split('?')[1]), tab);
+    expect(parseTreeSearch(query)).toEqual({ tsMs: 1714060812345, retentionClass: 'long_clean', tab });
     // The default tab stays out of the link.
     expect(query.has('tab')).toBe(tab !== 'tree');
   });
