@@ -54,6 +54,31 @@ describe('useElementWidth', () => {
     }
   });
 
+  it('keeps the last width when the pane is hidden again', () => {
+    let width = 640;
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width);
+    let notify: (() => void) | undefined;
+    const observer = window.ResizeObserver;
+    window.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        notify = () => callback([], this as unknown as ResizeObserver);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      render(<Probe />);
+      expect(screen.getByTestId('probe').textContent).toBe('640');
+      // Another tab opens and hides the pane: no redraw at the 800 px fallback.
+      width = 0;
+      act(() => notify!());
+      expect(screen.getByTestId('probe').textContent).toBe('640');
+    } finally {
+      window.ResizeObserver = observer;
+    }
+  });
+
   it('falls back when the browser has no ResizeObserver', () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(640);
     const observer = window.ResizeObserver;
