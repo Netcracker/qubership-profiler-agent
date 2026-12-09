@@ -501,7 +501,7 @@ export function TreeView({
             title={
               highlight.calls === 'none'
                 ? `Called ${formatCount(calls)} time${calls === 1 ? '' : 's'}`
-                : `Called ${formatCount(calls)} times from one place. Check for a loop that could be one batch call.`
+                : `${formatCount(calls)} calls in this row. If they come from one loop, one batch call could replace them.`
             }
           >
             ×{formatCount(calls)}

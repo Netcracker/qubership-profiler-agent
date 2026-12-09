@@ -117,6 +117,19 @@ describe('TreeView row layout', () => {
     expect(screen.queryByRole('switch', { name: /highlight/i })).toBeNull();
   });
 
+  it('describes a hot call count as the calls of the row, not of one caller', () => {
+    const w = wire();
+    w.root.children![0]!.selfExecutions = 1000;
+    w.root.children![0]!.executions = 1000;
+    render(<TreeView model={buildTreeModel(w)} />);
+    const row = screen.getByTitle(METHODS[1]!).closest('div')!;
+    // Hotspots sums the calls of every caller into one row, so the text names no caller.
+    expect(within(row).getByText(/^×1[,.]?000$/)).toHaveAttribute(
+      'title',
+      '1,000 calls in this row. If they come from one loop, one batch call could replace them.',
+    );
+  });
+
   it('draws the share bar in two parts and prints the share', () => {
     render(<TreeView model={buildTreeModel(wire())} />);
     // The root: 100% of the call, 40% of it in the method itself.
