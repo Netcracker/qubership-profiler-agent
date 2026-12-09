@@ -11,6 +11,7 @@ import { server } from '../mocks/node';
 import { callsPage, treeForCall } from '../mocks/synthetic';
 import { buildTreeModel } from '../tree/model';
 import { summariseParams } from '../tree/params-summary';
+import { setThemePreference } from '../ui/theme-mode';
 import { TreePage } from './tree-page';
 
 // The tree route against the MSW mock: a hot/hinted call decodes and renders
@@ -380,11 +381,15 @@ describe('TreePage', () => {
       await waitFor(() => expect(downloads).toHaveLength(1));
       expect(downloads[0]).toMatch(/^profiler-tree-[\w.-]+\.html$/);
       expect(await blobs[0]!.text()).toContain('"activeTab":"tree"');
+      expect(await blobs[0]!.text()).toContain('"theme":"light"');
 
+      // The theme in effect on the live page goes into the payload, not the reader's default.
+      act(() => setThemePreference('dark'));
       fireEvent.click(screen.getByRole('tab', { name: 'Flame graph' }));
       fireEvent.click(screen.getByRole('button', { name: /Download HTML/ }));
       await waitFor(() => expect(downloads).toHaveLength(2));
       expect(await blobs[1]!.text()).toContain('"activeTab":"flame"');
+      expect(await blobs[1]!.text()).toContain('"theme":"dark"');
       fireEvent.click(screen.getByRole('tab', { name: 'Call Tree' }));
 
       fireEvent.click(screen.getAllByTitle('Operations')[0]!);
@@ -398,6 +403,7 @@ describe('TreePage', () => {
       expect(html).toContain('"op":"outgoing"');
     } finally {
       click.mockRestore();
+      setThemePreference('auto');
     }
   });
 
