@@ -713,11 +713,21 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
                     <Empty description="The method does not occur in this tree." />
                   ) : v.profiles !== null ? (
                     <div className={styles.tabPane}>
-                      <HotspotsView key={v.seq} model={v.derived} profiles={v.profiles} />
+                      <HotspotsView
+                        key={v.seq}
+                        model={v.derived}
+                        profiles={v.profiles}
+                        callDurationMs={model.root.durationMs}
+                      />
                     </div>
                   ) : (
                     <div className={styles.tabPane}>
-                      <TreeView key={v.seq} model={v.derived} direction={v.direction} />
+                      <TreeView
+                        key={v.seq}
+                        model={v.derived}
+                        direction={v.direction}
+                        callDurationMs={model.root.durationMs}
+                      />
                     </div>
                   ),
                 })),

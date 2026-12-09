@@ -110,6 +110,22 @@ describe('TreeView row layout', () => {
     expect(rootRow.textContent).toMatch(/100%$/);
   });
 
+  it('measures shares against the whole call in a derived view whose root is shorter', () => {
+    // The 1,000 ms tree is a part of a 6,000 ms call, as in Outgoing calls.
+    render(<TreeView model={buildTreeModel(wire())} callDurationMs={6000} />);
+    const rootRow = screen.getByTitle(METHODS[0]!).closest('div')!;
+    const bar = within(rootRow).getByTitle('17% of the call, 7% in the method itself');
+    const [self, children] = bar.querySelectorAll('span');
+    expect(self!.style.width).toBe('7px');
+    expect(children!.style.width).toBe('10px');
+    expect(rootRow.textContent).toMatch(/17%$/);
+    expect(within(rootRow).getByText('1.0s').className).not.toContain(styles.totalBold);
+    // The child's 600 ms of self time is 10% of the call: orange, not red.
+    const row = screen.getByTitle(METHODS[1]!).closest('div')!;
+    expect(within(row).getByText('(600ms)').className).toContain(styles.heatWarn);
+    expect(row.textContent).toMatch(/10%$/);
+  });
+
   it('selects a row from its label and clears the selection on a second click', () => {
     render(<TreeView model={buildTreeModel(wire())} />);
     const label = screen.getByTitle(METHODS[1]!);

@@ -148,6 +148,13 @@ interface TreeViewProps {
    */
   selectedId?: number | null;
   onSelect?: (id: number | null) => void;
+  /**
+   * The whole call's duration: the denominator of every share, highlight, and
+   * bar. Defaults to the root of `model`. A derived view (incoming or outgoing
+   * calls, usages, local hotspots) passes its source call's, because its own
+   * root holds only part of the call.
+   */
+  callDurationMs?: number;
 }
 
 const HEAT_CLASS: Record<Heat, string | undefined> = {
@@ -169,6 +176,7 @@ export function TreeView({
   computeChildren,
   selectedId: sharedSelectedId,
   onSelect,
+  callDurationMs,
 }: TreeViewProps) {
   const { message } = App.useApp();
   const dict = useMethodDict(model);
@@ -344,7 +352,7 @@ export function TreeView({
     setExpanded(new Set([model.root.id]));
   };
 
-  const rootDurationMs = model.root.durationMs;
+  const rootDurationMs = callDurationMs ?? model.root.durationMs;
 
   /** The indent of a row. The cells keep their width with the lines switched off. */
   const renderGuides = (row: TreeRow): ReactNode => (

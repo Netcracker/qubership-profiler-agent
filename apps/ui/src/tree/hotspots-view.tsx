@@ -16,9 +16,11 @@ import styles from './hotspots-view.module.css';
 interface HotspotsViewProps {
   model: TreeModel;
   profiles: CategoryProfile[];
+  /** The whole call's duration, the denominator of the shares; see TreeView. */
+  callDurationMs?: number;
 }
 
-export function HotspotsView({ model, profiles }: HotspotsViewProps) {
+export function HotspotsView({ model, profiles, callDurationMs }: HotspotsViewProps) {
   const hotspot = useMemo(() => buildHotspotTree(model, profiles), [model, profiles]);
   const zeroSelf = profiles.reduce((sum, p) => sum + p.zeroSelfCount, 0);
 
@@ -30,6 +32,7 @@ export function HotspotsView({ model, profiles }: HotspotsViewProps) {
           direction="bottom-up"
           initialExpanded={hotspot.initialExpanded}
           computeChildren={(node: TreeNode) => graftIncoming(model, node)}
+          callDurationMs={callDurationMs ?? model.root.durationMs}
         />
       </div>
       {zeroSelf > 0 ? (
