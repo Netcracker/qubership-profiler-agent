@@ -34,16 +34,22 @@
   white-space: nowrap;
 }
 
+/* Full white: any transparency drops it below 4.5:1 on the light header. */
 .screen {
   margin-left: 20px;
-  opacity: 0.78;
   white-space: nowrap;
 }
 
+/* On a narrow viewport the controls wrap and the time range label shrinks, so
+   no control ends up past the right edge. */
 .controls {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   margin-left: auto;
   padding: 6px 8px;
 }
@@ -52,6 +58,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .divider {

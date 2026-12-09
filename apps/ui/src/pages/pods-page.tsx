@@ -55,8 +55,8 @@ function dumpDownloadUrl(dumpsCollectorUrl: string, type: 'td' | 'top', row: Pod
 // this screen directly must not require a detour through Calls first — it
 // carries the same period picker and a filter bar limited to namespace,
 // service, and pod, sharing the URL scheme with Calls (09 §6). Dumps stay in
-// dumps-collector; the per-row link-out lands with the link-template seam
-// (07 §3.4).
+// dumps-collector; the per-row link-out goes to the dumps_collector_url that
+// /config reports (02 §2.8).
 
 /** The fields Pods Info filters by; the other conditions in the URL belong to Calls and stay untouched. */
 const POD_FIELDS: readonly string[] = ['namespace', 'service', 'pod'];

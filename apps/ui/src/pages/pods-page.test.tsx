@@ -144,6 +144,7 @@ describe('PodsPage', () => {
       expect(screen.getByRole('button', { name: 'Time range' })).toHaveTextContent(/\d{4}-\d{2}-\d{2}/),
     );
     expect(screen.getByRole('button', { name: 'Time range' })).not.toHaveTextContent('Last 3 hours');
+    expect(await screen.findByText('Time range pinned to a permalink')).toBeInTheDocument();
   });
 
   it('applies a freshly picked period on a bare /pods, populating the table at once', async () => {

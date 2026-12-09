@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { NavLink, useLocation } from 'react-router';
+import { NavLink, matchPath, useLocation } from 'react-router';
 
 import styles from './nav-rail.module.css';
 
@@ -33,6 +33,15 @@ export const SCREENS: readonly Screen[] = [
   },
 ];
 
+/**
+ * The screen a router pathname shows. It matches the way the router does:
+ * whole segments, case ignored, so `/CALLS` shows Calls and `/callsx` shows
+ * nothing.
+ */
+export function screenAt(pathname: string): Screen | undefined {
+  return SCREENS.find((screen) => matchPath({ path: screen.path, end: false }, pathname) !== null);
+}
+
 const STORAGE_KEY = 'profiler.navRail.collapsed';
 
 function loadCollapsed(): boolean {
@@ -62,7 +71,7 @@ export function NavRail() {
   // The search string each URL scheme last had. A link to a screen of another
   // scheme restores that scheme's own string, so a visit to a screen of
   // another scheme does not cost Calls its window and filters.
-  const current = SCREENS.find((screen) => location.pathname.startsWith(screen.path))?.urlScheme;
+  const current = screenAt(location.pathname)?.urlScheme;
   const lastSearch = useRef(new Map<Screen['urlScheme'], string>());
   useEffect(() => {
     if (current !== undefined) lastSearch.current.set(current, location.search);
