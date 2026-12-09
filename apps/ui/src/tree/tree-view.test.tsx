@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TreeNodeWire, TreeWire } from '../msgpack/tree-wire';
 import { syncTreePrefs } from '../ui/tree-prefs';
 import { buildTreeModel } from './model';
+import { applyCategories, parseCategoryConfig } from './transforms/categories';
 import { TreeView } from './tree-view';
 import styles from './tree-view.module.css';
 
@@ -484,6 +485,21 @@ describe('TreeView pass-through chains', () => {
 
     view.rerender(<TreeView model={model} selectedId={leafY.id} onSelect={() => undefined} />);
     expect(screen.getByTitle(CHAIN_METHODS[6]!)).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows a category that starts inside a skipped chain on the row that skips it', () => {
+    const model = buildTreeModel(chainWire());
+    applyCategories(model, parseCategoryConfig('web *FilterB.pass*'));
+    render(<TreeView model={model} />);
+    // FilterB has no row of its own, and the rows below it inherit "web" from their parents.
+    expect(screen.queryByTitle(CHAIN_METHODS[2]!)).toBeNull();
+    const badge = screen.getByText('web');
+    expect(badge).toHaveAttribute('title', 'The category web starts on a pass-through level skipped under this method.');
+    // The root skips FilterA, FilterB, and FilterC down to Business.
+    expect(badge.closest('div')).toBe(screen.getByTitle(CHAIN_METHODS[0]!).closest('div'));
+    // Revealing the chain moves the badge to FilterB's own row.
+    fireEvent.click(screen.getByText('+3'));
+    expect(screen.getByText('web').closest('div')).toBe(screen.getByTitle(CHAIN_METHODS[2]!).closest('div'));
   });
 
   const visibleLabels = (): string[] =>

@@ -187,7 +187,7 @@ Each row is a merged node (08 R5–R7), 28 px high. From left to right:
 | Numbers | `total (self) ×calls`: the node's total duration, its self duration, and its direct executions. The suspension pair and the total executions are in the stats, shown on Ctrl+hover or by `Show stats` in the row's menu. |
 | Signature | `package.Class.method(args)`, with the package dimmed. Clicking it selects the row; the text stays selectable, so the qualified name can be copied. `source:line` and `jar` parse from the method string on Ctrl+hover. |
 | Chain badge | `+N` on a node that skips `N` pass-through levels; clicking it shows them. A revealed chain shows `−N`, which skips them again. |
-| Category badge | The category name on the node where the category starts (§3.5). The nodes below inherit the category without a badge. |
+| Category badge | The category name on the node where the category starts (§3.5). The nodes below inherit the category without a badge. A category that starts on a level a chain skips shows a dashed badge on the row that skips it, so an applied rule never looks as if it matched nothing. |
 | Share bar | 100 px for the whole call. The solid part is the node's self time and the light part is time in its children. Hidden on a narrow viewport. |
 | Share | The node's total as a percentage of the call. |
 

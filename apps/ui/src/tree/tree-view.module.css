@@ -271,6 +271,12 @@
   color: var(--pf-color-text);
 }
 
+/* A category that starts on a skipped level: dashed, as the level itself is not on screen. */
+.badgeSkipped {
+  outline: 1px dashed currentColor;
+  outline-offset: -1px;
+}
+
 .chainBadge {
   background: var(--pf-color-surface2);
   color: var(--pf-color-dim);

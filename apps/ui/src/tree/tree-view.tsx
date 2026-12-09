@@ -9,7 +9,7 @@ import { useElementHeight } from '../ui/use-element-height';
 import { parseMethod } from './method-info';
 import type { MethodInfo } from './method-info';
 import { chainEnd, findNodeById, totalExecutions } from './model';
-import type { TreeModel, TreeNode } from './model';
+import type { CategoryDef, TreeModel, TreeNode } from './model';
 import { detectLanguage, InlineHighlight, ParamValueModal } from './param-value-viewer';
 import type { ParamValueTarget } from './param-value-viewer';
 import { formatShare, rowHighlight, shareBar, shareOf } from './row-metrics';
@@ -395,6 +395,13 @@ export function TreeView({
     const calls = node.selfExecutions;
     // The badge marks where a category starts; the nodes below inherit it.
     const ownCategory = node.category !== undefined && node.category !== node.parent?.category ? node.category : null;
+    // A category can also start on a level this row skips. Its badge goes on
+    // this row, or no visible row would show that the rule matched.
+    const skippedCategories: CategoryDef[] = [];
+    for (let n = node, i = 0; i < row.skippedLevels && n.children.length > 0; i++) {
+      n = n.children[0]!;
+      if (n.category !== undefined && n.category !== n.parent?.category) skippedCategories.push(n.category);
+    }
     return (
       <div
         className={classNames(
@@ -556,6 +563,16 @@ export function TreeView({
             {ownCategory.name}
           </span>
         ) : null}
+        {skippedCategories.map((category, i) => (
+          <span
+            key={i}
+            className={classNames(styles.badge, styles.badgeSkipped)}
+            style={{ background: category.color }}
+            title={`The category ${category.name} starts on a pass-through level skipped under this method.`}
+          >
+            {category.name}
+          </span>
+        ))}
         <span className={styles.spacer} />
         <span
           className={styles.shareBar}
