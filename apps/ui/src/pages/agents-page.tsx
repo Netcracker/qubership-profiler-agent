@@ -279,7 +279,7 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
 
       <Modal
         open={editor.conflict}
-        title="Someone else saved this scope first"
+        title="The config changed"
         destroyOnHidden
         closable={false}
         mask={{ closable: false }}
@@ -292,9 +292,9 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
           </Button>,
         ]}
       >
-        The config of {scopeLabel(scope)} changed after you opened it, so your changes were not applied. Reload shows
-        the saved config and discards your changes. Keep editing leaves them on the page, but they cannot be applied
-        until you reload.
+        The config that {scopeLabel(scope)} uses changed after you opened it, so your changes were not applied.
+        Reload shows the saved config and discards your changes. Keep editing leaves them on the page, but they cannot
+        be applied until you reload.
       </Modal>
 
       <Modal
