@@ -7,7 +7,7 @@ import type { CallJSON } from '../api/types';
 import { treeForCall } from '../mocks/synthetic';
 import type { TreeNodeWire, TreeWire } from '../msgpack/tree-wire';
 import { setThemePreference, syncThemeMode } from '../ui/theme-mode';
-import { FlameView } from './flame-view';
+import { FlameView, frameCutoff, MAX_FRAMES } from './flame-view';
 import { buildTreeModel } from './model';
 import type { TreeModel, TreeNode } from './model';
 import { applyAdjustments } from './transforms/adjust';
@@ -126,6 +126,30 @@ describe('FlameView', () => {
     expect(screen.getByText(text, { selector: 'span' })).toBeInTheDocument();
     fireEvent.mouseOut(serviceA);
     expect(screen.queryByText(text, { selector: 'span' })).toBeNull();
+  });
+
+  it('keeps the focused frame in the readout when the pointer leaves another frame', async () => {
+    const user = userEvent.setup();
+    render(<Harness model={fixture()} />);
+    await user.tab();
+    await user.tab();
+    expect(frame(/^ServiceA\.doWork · /)).toHaveFocus();
+    fireEvent.mouseOver(frame(/^ServiceB\.other · /));
+    expect(screen.getByText(/^ServiceB\.other · 400ms/, { selector: 'span' })).toBeInTheDocument();
+    fireEvent.mouseOut(frame(/^ServiceB\.other · /));
+    // Hover ended, focus did not: the readout goes back to the focused frame.
+    expect(screen.getByText(/^ServiceA\.doWork · 500ms/, { selector: 'span' })).toBeInTheDocument();
+  });
+
+  it('formats the readout from the current model after a rebuild', () => {
+    const view = render(<FlameView model={fixture()} selectedId={null} onSelect={() => undefined} />);
+    fireEvent.mouseOver(frame(/^ServiceA\.doWork · /));
+    expect(screen.getByText(/^ServiceA\.doWork · 500ms/, { selector: 'span' })).toBeInTheDocument();
+    // Adjust duration halves ServiceA while the pointer rests on it.
+    const adjusted = fixture();
+    applyAdjustments(adjusted, new Map([[1, 0.5]]));
+    view.rerender(<FlameView model={adjusted} selectedId={null} onSelect={() => undefined} />);
+    expect(screen.getByText(/^ServiceA\.doWork · 250ms/, { selector: 'span' })).toBeInTheDocument();
   });
 
   it('zooms on a click and selects the node; a second click clears the selection', () => {
@@ -364,44 +388,63 @@ describe('flame graph scale', () => {
     return buildTreeModel({ v: 1, methods, params: [], root });
   }
 
-  /** Frames wider than one pixel at `width`, the library's culling rule; a culled frame takes its subtree along. */
-  function expectedFrames(datum: FlameDatum, width: number): number {
+  /** 400 equal-time paths of depth 40 under the root: every frame stays wider than one pixel at 1200 px. */
+  function widePaths(paths: number, depth: number): TreeModel {
+    const path = (level: number): TreeNodeWire => node(level, 10, level === depth ? 10 : 0, level === depth ? undefined : [path(level + 1)]);
+    const methods = Array.from({ length: depth + 1 }, (_, i) => `void a.P${i}.run() (P${i}.java:1) [a.jar]`);
+    const root = node(0, paths * 10, 0, Array.from({ length: paths }, () => path(1)));
+    return buildTreeModel({ v: 1, methods, params: [], root });
+  }
+
+  /** Frames wider than `cutoff` pixels at `width`, the library's culling rule; a culled frame takes its subtree along. */
+  function expectedFrames(datum: FlameDatum, width: number, cutoff: number): number {
     const scale = width / datum.value;
     const count = (d: FlameDatum): number =>
-      d.value * scale > 1 ? 1 + d.children.reduce((sum, c) => sum + count(c), 0) : 0;
+      d.value * scale > cutoff ? 1 + d.children.reduce((sum, c) => sum + count(c), 0) : 0;
     return count(datum);
   }
 
-  it('reports the DOM size and the render time of the largest trees', () => {
+  function largestMockTree(): TreeModel {
     let largest = buildTreeModel(treeForCall(longCall(432_198)));
     for (let offset = 0; offset < 40; offset++) {
       const candidate = buildTreeModel(treeForCall(longCall(400_000 + offset)));
       if (candidate.nodeCount > largest.nodeCount) largest = candidate;
     }
-    const budget = budgetTree(20_000, 4);
+    return largest;
+  }
 
-    for (const [name, model] of [
-      ['largest mock tree', largest],
-      ['20,000-node tree', budget],
-    ] as const) {
-      const t0 = performance.now();
-      const data = toFlameData(model.root, (n) => String(n.methodIdx));
-      const transformMs = performance.now() - t0;
+  it('raises the cutoff until the frames fit the cap, and keeps one pixel when they fit already', () => {
+    const data = toFlameData(widePaths(400, 40).root, (n) => String(n.methodIdx));
+    expect(expectedFrames(data, WIDTH, 1)).toBeGreaterThan(MAX_FRAMES);
+    const cutoff = frameCutoff(data, WIDTH);
+    expect(cutoff).toBeGreaterThan(1);
+    expect(expectedFrames(data, WIDTH, cutoff)).toBeLessThanOrEqual(MAX_FRAMES);
+    expect(frameCutoff(toFlameData(fixture().root, (n) => String(n.methodIdx)), WIDTH)).toBe(1);
+  });
 
-      const t1 = performance.now();
-      const view = render(<Harness model={model} />);
-      const renderMs = performance.now() - t1;
-      const frames = view.container.querySelectorAll('g.frame').length;
-      const elements = view.container.querySelectorAll('*').length;
-      view.unmount();
+  it.each([
+    ['largest mock tree', largestMockTree],
+    ['20,000-node tree', () => budgetTree(20_000, 4)],
+    ['400 equal paths of depth 40', () => widePaths(400, 40)],
+  ] as const)('reports the DOM size and the render time of the %s', (name, build) => {
+    const model = build();
+    const t0 = performance.now();
+    const data = toFlameData(model.root, (n) => String(n.methodIdx));
+    const transformMs = performance.now() - t0;
 
-      // The view draws exactly the frames the culling keeps, never more than the nodes.
-      expect(frames).toBe(expectedFrames(data, WIDTH));
-      expect(frames).toBeLessThanOrEqual(model.nodeCount);
-      console.info(
-        `flame scale, ${name}: ${model.nodeCount} nodes, ${frames} frames at ${WIDTH} px, ${elements} DOM elements, ` +
-          `transform ${transformMs.toFixed(1)}ms, first render ${renderMs.toFixed(0)}ms (jsdom)`,
-      );
-    }
+    const t1 = performance.now();
+    const view = render(<Harness model={model} />);
+    const renderMs = performance.now() - t1;
+    const frames = view.container.querySelectorAll('g.frame').length;
+    const elements = view.container.querySelectorAll('*').length;
+    view.unmount();
+
+    // The view draws exactly the frames the culling keeps, never more than the nodes or the cap.
+    expect(frames, name).toBe(expectedFrames(data, WIDTH, frameCutoff(data, WIDTH)));
+    expect(frames, name).toBeLessThanOrEqual(Math.min(model.nodeCount, MAX_FRAMES));
+    console.info(
+      `flame scale, ${name}: ${model.nodeCount} nodes, ${frames} frames at ${WIDTH} px, ${elements} DOM elements, ` +
+        `transform ${transformMs.toFixed(1)}ms, first render ${renderMs.toFixed(0)}ms (jsdom)`,
+    );
   });
 });

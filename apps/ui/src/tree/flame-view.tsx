@@ -21,7 +21,7 @@ import styles from './flame-view.module.css';
 
 // The Flame graph tab (09 §3.6), drawn by d3-flame-graph: an SVG icicle with
 // the whole call on top. A frame's width is its share of the call, and a
-// method's callees sit under it, in call order. A click zooms on a frame and
+// method's callees sit under it, in the Call Tree tab's order. A click zooms on a frame and
 // selects its node, which the page shares with the Call Tree tab. The view
 // adds what the library leaves out: category colors from the theme, keyboard
 // access, accessible names, and the selection ring.
@@ -32,6 +32,43 @@ const CELL_HEIGHT = 28;
 const TRANSITION_MS = 300;
 /** A frame this many pixels wide or narrower is not drawn, nor is anything under it. */
 const MIN_FRAME_PX = 1;
+/**
+ * The most frames one view draws. Each frame is about five SVG elements, and
+ * a wide, deep call can keep tens of thousands of frames above one pixel. Past
+ * this count the cutoff rises, so the narrowest frames go first.
+ */
+export const MAX_FRAMES = 8_000;
+
+/**
+ * The frame-width cutoff, in pixels, for a view that spans `datum` across
+ * `width` pixels: MIN_FRAME_PX, or more when that would draw over `maxFrames`
+ * frames. A frame at or under the cutoff is culled with its subtree, as the
+ * library does.
+ */
+export function frameCutoff(datum: FlameDatum, width: number, maxFrames = MAX_FRAMES): number {
+  if (datum.value <= 0) return MIN_FRAME_PX;
+  const scale = width / datum.value;
+  const count = (cutoff: number): number => {
+    let frames = 0;
+    const stack = [datum];
+    while (stack.length > 0 && frames <= maxFrames) {
+      const d = stack.pop()!;
+      if (d.value * scale <= cutoff) continue;
+      frames++;
+      for (const c of d.children) stack.push(c);
+    }
+    return frames;
+  };
+  if (count(MIN_FRAME_PX) <= maxFrames) return MIN_FRAME_PX;
+  let low = MIN_FRAME_PX;
+  let high = width;
+  for (let i = 0; i < 24 && high - low > 0.01; i++) {
+    const mid = (low + high) / 2;
+    if (count(mid) <= maxFrames) high = mid;
+    else low = mid;
+  }
+  return high;
+}
 
 type Frame = FlameGraphNode<FlameDatum>;
 
@@ -63,7 +100,11 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
   // survive a model rebuild (Adjust, Setup), so the zoom does too.
   const [zoomedId, setZoomedId] = useState<number | null>(null);
   const zoomedRef = useRef<number | null>(null);
-  const [hoverText, setHoverText] = useState<string | null>(null);
+  // The frame under the pointer and the frame with keyboard focus, tracked
+  // apart, so leaving one frame does not clear the readout of the other. By
+  // node id, so the readout always formats the current model's numbers.
+  const [hoverId, setHoverId] = useState<number | null>(null);
+  const [focusId, setFocusId] = useState<number | null>(null);
 
   const { names, describe } = useMemo(() => {
     const cache = new Map<number, string>();
@@ -89,6 +130,8 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
   // The library registers its callbacks once; they read the current props here.
   const latest = useRef({ selectedId, onSelect, describe });
   latest.current = { selectedId, onSelect, describe };
+  const latestWidth = useRef(width);
+  latestWidth.current = width;
   /** The selection this view made last, which tells it apart from one made in the Call Tree tab. */
   const ownSelection = useRef<number | null | undefined>(undefined);
   /** True while the view drives the zoom itself, so the click callback leaves the selection alone. */
@@ -120,14 +163,26 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
       .attr('role', 'button')
       .attr('aria-label', (d) => label(d.data.node))
       .attr('aria-pressed', (d) => String(d.data.node.id === selected))
-      .on('focus', (_event: FocusEvent, d) => setHoverText(label(d.data.node)))
-      .on('blur', () => setHoverText(null))
+      .on('focus', (_event: FocusEvent, d) => setFocusId(d.data.node.id))
+      .on('blur', (_event: FocusEvent, d) => setFocusId((cur) => (cur === d.data.node.id ? null : cur)))
+      // Namespaced, so the library's own pointer handlers stay.
+      .on('mouseover.readout', (_event: MouseEvent, d) => setHoverId(d.data.node.id))
+      .on('mouseout.readout', (_event: MouseEvent, d) => setHoverId((cur) => (cur === d.data.node.id ? null : cur)))
       .on('keydown', (event: KeyboardEvent, d) => {
         // Enter and Space do what a click does: zoom on the frame and select it.
         if (event.key !== 'Enter' && event.key !== ' ') return;
         event.preventDefault();
+        cullFor(d);
         chartRef.current?.zoomTo(d);
       });
+  };
+
+  /** Sets the cutoff for a view that spans `frame`, before the library draws it. */
+  const cullFor = (frame: Frame | null): void => {
+    const root = rootFrame();
+    const spanned = frame ?? root;
+    if (spanned === null) return;
+    chartRef.current?.minFrameSize(frameCutoff(spanned.data, latestWidth.current));
   };
 
   /** Zooms without touching the selection; the library otherwise reports a zoom as a click. */
@@ -138,8 +193,12 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
     try {
       // From the whole call: a frame hidden by the current zoom is otherwise
       // left with no width.
+      cullFor(null);
       chart.resetZoom();
-      if (frame !== null && frame.parent !== null) chart.zoomTo(frame);
+      if (frame !== null && frame.parent !== null) {
+        cullFor(frame);
+        chart.zoomTo(frame);
+      }
     } finally {
       quiet.current = false;
     }
@@ -159,9 +218,8 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
       .transitionDuration(TRANSITION_MS)
       .resetHeightOnZoom(true)
       .getName((d) => `${d.data.name} · ${formatDurationMs(d.data.node.durationMs)}`)
-      // The frame's tooltip and the hover readout.
+      // The frame's tooltip. The readout tracks hover and focus itself (decorate).
       .setLabelHandler((d) => latest.current.describe(d.data.node))
-      .setDetailsHandler((text) => setHoverText(text))
       .setColorMapper((d) => {
         const css = d.data.category === null ? 'var(--pf-color-bar-soft)' : categoryBlockColor(d.data.category);
         let fill = fills.current.get(css);
@@ -182,7 +240,15 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
         decorate();
       });
     chartRef.current = chart;
+    // A click zooms inside the library, which draws at once. This capture
+    // listener runs first and sets the cutoff for the frame about to fill the view.
+    const beforeClick = (event: MouseEvent): void => {
+      const target = event.target instanceof Element ? event.target.closest('g.frame') : null;
+      if (target !== null) cullFor(select<Element, Frame>(target).datum());
+    };
+    el?.addEventListener('click', beforeClick, true);
     return () => {
+      el?.removeEventListener('click', beforeClick, true);
       chart.destroy();
       chartRef.current = null;
       if (el !== null) select(el).datum(null);
@@ -198,6 +264,7 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
     if (el === null || chart === null) return;
     const data = toFlameData(model.root, names);
     chart.width(width);
+    chart.minFrameSize(frameCutoff(data, width));
     if (el.querySelector('svg') === null) select(el).datum(data).call(chart);
     else chart.update(data);
     const zoomed = zoomedRef.current;
@@ -217,7 +284,10 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
     const chart = chartRef.current;
     if (chart === null) return;
     fills.current = new Map();
-    chart.width(width).update();
+    chart.width(width);
+    const zoomed = zoomedRef.current === null ? null : findFrame(zoomedRef.current);
+    cullFor(zoomed);
+    chart.update();
     decorate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [width, theme]);
@@ -250,15 +320,18 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
 
   const selectedNode = selectedId === null ? null : findNodeById(model.root, selectedId);
   const zoomedNode = zoomedId === null ? null : findNodeById(model.root, zoomedId);
+  const pointedId = hoverId ?? focusId;
+  const pointedNode = pointedId === null ? null : findNodeById(model.root, pointedId);
 
   return (
     <div className={styles.flame}>
       <div className={styles.infoRow}>
         <span className={`pf-mono ${styles.readout}`}>
-          {hoverText ??
-            (selectedNode !== null
+          {pointedNode !== null
+            ? describe(pointedNode)
+            : selectedNode !== null
               ? describe(selectedNode)
-              : 'Hover a frame for its numbers. Click one to zoom in on it and select it.')}
+              : 'Hover a frame for its numbers. Click one to zoom in on it and select it.'}
         </span>
         {legend.map((category) => (
           <span key={category.name} className={styles.legend}>
@@ -285,9 +358,11 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
         <div ref={graphRef} className={styles.graph} />
       </div>
       <div className={styles.caption}>
-        The top frame is the whole call. A frame&apos;s width is its share of the call, and its children sit under it,
-        in call order. The part of a frame with nothing under it is the method&apos;s own time. Click a frame to zoom
-        in on it; the frames above it then stay as a faded path back.
+        The top frame is the whole call. A frame&apos;s width is its share of the call, and the methods it calls sit
+        under it, in the Call Tree tab&apos;s order. The part of a frame with nothing under it is the method&apos;s own
+        time; where the methods under a frame add up to more than the frame, the last of them are cut to fit. Frames
+        too narrow to see are left out. Click a frame to zoom in on it; the frames above it then stay as a faded path
+        back.
       </div>
     </div>
   );

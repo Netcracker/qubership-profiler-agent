@@ -32,8 +32,8 @@ function inheritedCategory(root: TreeNode): CategoryDef | null {
 
 /**
  * Builds the library's tree from `root` and its subtree. Children keep the
- * model's order, so they sit left to right in call order and the space on
- * the right of a frame is its self time. `nameOf` turns a node into the
+ * model's display order, the Call Tree tab's, and the space on the right of a
+ * frame is its self time, except where clipping (see `value`) cut a child. `nameOf` turns a node into the
  * frame's name; the caller caches it per method.
  */
 export function toFlameData(root: TreeNode, nameOf: (node: TreeNode) => string): FlameDatum {

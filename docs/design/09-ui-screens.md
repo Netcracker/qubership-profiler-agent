@@ -252,18 +252,18 @@ against a pathological blob (07 §5.4).
 [d3-flame-graph](https://github.com/spiermar/d3-flame-graph) as an SVG icicle with the whole call on top
 (07 §11). A client-side transform (`tree/transforms/flame-data.ts`) turns the model into the library's
 `{name, value, children}` tree: the value is the node's total time, and each datum keeps its model node, so a
-frame maps back to a tree row. Children follow the model's order, from the parent's left edge, so the part of a
-frame with nothing under it is the method's self time. A child is clipped to the time its parent has left, so a
+frame maps back to a tree row. Children follow the model's display order, the Call Tree tab's, from the parent's
+left edge, so the part of a frame with nothing under it is the method's self time. A child is clipped to the time its parent has left, so a
 merged or adjusted tree whose totals disagree still nests.
 
 | Element | Behavior |
 |---------|----------|
 | Frame | 28 px rows; a 2 px stroke in the surface color draws the gap between frames. It shows `Class.method · duration` when it is at least 35 px wide (the library's rule); its tooltip and accessible name always carry the method, the duration, the share of the call, the self time, and the call count. |
 | Color | By category, in the stronger variant of the badge color (§3.5). A frame without a category takes the share bar's light color. The colors are theme variables resolved when the graph draws, and the graph redraws on a theme change. The legend lists the categories in the call and `No category`. |
-| Readout | A line above the graph with the numbers of the hovered or focused frame, else of the selected one. |
+| Readout | A line above the graph with the numbers of the hovered frame, else of the focused one, else of the selected one. Hover and focus are tracked apart, and the numbers come from the current model, so an Adjust edit updates them in place. |
 | Selection and zoom | A click, or Enter on a focused frame, zooms on the frame and selects its node: the frame spans the graph, the frames above it stay as a faded path back, and a click on one of them zooms out to it. A second click on the selected frame clears the selection and keeps the zoom. A `Reset zoom` link returns to the whole call and keeps the selection. The zoom survives an Adjust or Setup edit; when Adjust leaves the zoomed frame with no time, the zoom moves up to the nearest frame above it that still takes time, or to the whole call. Shares stay shares of the whole call. |
 | Shared selection | The selection is shared with the Call Tree tab. A frame selected here opens the way to its row in the tree, through closed nodes and skipped chains, and scrolls to it. A row selected in the tree zooms the graph on its frame. Selecting adds no buttons. |
-| Width and culling | The graph follows the width of its pane. A frame 1 px wide or narrower is not drawn, and neither is anything under it, which bounds a row at one frame per pixel. |
+| Width and culling | The graph follows the width of its pane. A frame 1 px wide or narrower is not drawn, and neither is anything under it, which bounds a row at one frame per pixel. A wide, deep call can still keep tens of thousands of frames above 1 px, so the view raises the cutoff until it draws at most 8,000 frames, about 40,000 SVG elements. The cutoff is set again for each zoom, from the frame that then spans the graph, before the library draws. |
 
 The flame graph does not skip pass-through chains: a chain is a stack of equally wide frames, which reads at a
 glance and costs one frame per level. The library draws SVG elements, five per frame; the view adds the keyboard
