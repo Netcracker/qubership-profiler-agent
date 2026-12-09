@@ -172,8 +172,8 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
                 title="Use the inherited config?"
                 description={
                   <>
-                    This deletes the config of {scopeLabel(scope)}. Its agents get the config of{' '}
-                    {scopeLabel(fallback)}.{editor.dirty ? ' Your unsaved changes are discarded.' : ''}
+                    This deletes the config of {scopeLabel(scope)}. The agents that use it and can pull config get
+                    the config of {scopeLabel(fallback)}.{editor.dirty ? ' Your unsaved changes are discarded.' : ''}
                   </>
                 }
                 okText="Delete own config"
