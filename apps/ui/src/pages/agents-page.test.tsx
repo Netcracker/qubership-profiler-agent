@@ -681,6 +681,21 @@ describe('leaving with unsaved changes', () => {
     expect(applyBar()).not.toBeInTheDocument();
   });
 
+  it('asks before opening another scope when an edit undoes an apply on its way', async () => {
+    const release = holdApplies();
+    const router = renderAgentsPage('/agents?scope=prod-billing');
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+    await toggleRecording();
+    expect(within(screen.getByRole('group', { name: 'Profiling' })).getByRole('switch')).toBeChecked();
+
+    fireEvent.click(option(await openScopeList(), 'billing-core'));
+    fireEvent.click(within(await leaveDialog()).getByRole('button', { name: 'Keep editing' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(router.state.location.search).toBe('?scope=prod-billing');
+    release();
+  });
+
   it('asks before leaving for another screen', async () => {
     const router = renderAgentsPage('/agents?scope=prod-billing');
     await toggleRecording();

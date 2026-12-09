@@ -88,6 +88,30 @@ describe('useConfigEditor', () => {
     expect(result.current.dirty).toBe(true);
   });
 
+  it('counts an edit that undoes an apply on its way as unsaved', async () => {
+    const put = holdWrites('put');
+    const { result } = await loadedEditor('prod-billing');
+    const loaded = result.current.settings;
+    if (loaded === null) throw new Error('the settings did not load');
+
+    act(() => result.current.editSettings({ ...loaded, enabled: !loaded.enabled }));
+    let applying: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      applying = result.current.apply();
+    });
+    act(() => result.current.editSettings({ ...loaded }));
+    expect(result.current.dirty).toBe(true);
+
+    put.release();
+    await act(async () => {
+      await applying;
+    });
+
+    expect(result.current.config).toMatchObject({ kind: 'ready', data: { settings: { enabled: !loaded.enabled } } });
+    expect(result.current.settings).toMatchObject({ enabled: loaded.enabled });
+    expect(result.current.dirty).toBe(true);
+  });
+
   it('drops every edit once a delete goes through, also one made while it was on its way', async () => {
     const del = holdWrites('delete');
     const { result } = await loadedEditor('prod-orders/order-processing');

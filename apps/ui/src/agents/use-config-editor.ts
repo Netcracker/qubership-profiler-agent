@@ -13,6 +13,13 @@ interface Edits {
   rawXml?: string | null;
 }
 
+/** Settings and XML as one apply sends them, in one visit to a scope. */
+interface Submitted {
+  visit: number;
+  settings: AgentConfigSettings;
+  rawXml: string | null;
+}
+
 export interface ConfigEditor {
   /** The config as the server last answered it. */
   config: Loadable<AgentConfigResponse>;
@@ -29,7 +36,10 @@ export interface ConfigEditor {
    * unsaved edit on top of it. Null while the XML is generated from the settings.
    */
   rawXml: string | null;
-  /** Whether an apply would change what the server has. */
+  /**
+   * Whether an apply would change what the server has, or, while an apply is on
+   * its way, what that apply saves.
+   */
   dirty: boolean;
   editSettings: (next: AgentConfigSettings) => void;
   /** Takes a hand edit of the XML, which from then on overrides the settings. */
@@ -94,6 +104,8 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
   }
   // The visit whose write is on its way, so that no other visit shows it as saving.
   const [savingVisit, setSavingVisit] = useState<number | null>(null);
+  // What the apply on its way sent, and from which visit.
+  const [submitted, setSubmitted] = useState<Submitted | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
   useEffect(() => {
@@ -107,10 +119,15 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
   const rawXml = loaded === null ? null : edits.rawXml === undefined ? loaded.raw_xml : edits.rawXml;
   // Both sides come from the same object shape, so the key order matches and
   // an edit that is undone compares equal again.
+  const differsFrom = (base: Submitted): boolean =>
+    JSON.stringify(settings) !== JSON.stringify(base.settings) || rawXml !== base.rawXml;
+  // While an apply is on its way, an edit that undoes it matches the loaded
+  // config but not what the apply is about to save, so it counts as well.
+  const pending = submitted !== null && submitted.visit === visit.current ? submitted : null;
   const dirty =
     loaded !== null &&
-    ((edits.settings !== undefined && JSON.stringify(edits.settings) !== JSON.stringify(loaded.settings)) ||
-      rawXml !== loaded.raw_xml);
+    (differsFrom({ visit: visit.current, settings: loaded.settings, rawXml: loaded.raw_xml }) ||
+      (pending !== null && differsFrom(pending)));
 
   const editSettings = useCallback((next: AgentConfigSettings) => setStored({ ...edits, settings: next }), [edits]);
   const editRawXml = useCallback((xml: string) => setStored({ ...edits, rawXml: xml }), [edits]);
@@ -161,7 +178,13 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     if (loaded === null || settings === null) return false;
     // Null returns the scope to the XML generated from the settings.
     const body = { expected_revision: loaded.revision, settings, raw_xml: rawXml };
-    return write(() => saveAgentConfig(scope, body), 'Could not apply the changes', 'keep-later');
+    const sentIn = visit.current;
+    setSubmitted({ visit: sentIn, settings, rawXml });
+    try {
+      return await write(() => saveAgentConfig(scope, body), 'Could not apply the changes', 'keep-later');
+    } finally {
+      setSubmitted((old) => (old?.visit === sentIn ? null : old));
+    }
   };
 
   const revertToInherited = async (): Promise<boolean> => {
