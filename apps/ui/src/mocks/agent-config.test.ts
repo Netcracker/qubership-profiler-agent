@@ -293,7 +293,29 @@ describe('agents', () => {
     expect(agents.filter((a) => a.status === 'pending')).toEqual([]);
   });
 
-  it('fails the same agent again and leaves the unmanaged one alone after a save', async () => {
+  it('hands a save to the managed agents of a scope and none to an unmanaged one', async () => {
+    // staging-orders holds the only unmanaged pod, next to one managed pod.
+    const own = await fetchAgentConfig('staging-orders');
+    const saved = await saveAgentConfig('staging-orders', { expected_revision: own.revision, settings: own.settings });
+
+    const agents = (await fetchAgentConfigAgents('staging-orders')).agents;
+    expect(agents).toHaveLength(2);
+    expect(agents.find((a) => a.pod === 'order-processing-5b8c7d6f9-g7mxw')).toMatchObject({
+      status: 'pending',
+      target_revision: saved.revision,
+    });
+    expect(agents.find((a) => a.pod === 'order-api-gateway-6c9d8b7f5-n5pvh')).toMatchObject({
+      status: 'unsupported',
+      revision: null,
+      target_revision: null,
+    });
+
+    vi.setSystemTime(Date.now() + ROLLOUT_MS);
+    const unmanaged = (await fetchAgentConfigAgents('staging-orders')).agents.find((a) => a.status === 'unsupported');
+    expect(unmanaged).toMatchObject({ revision: null, target_revision: null });
+  });
+
+  it('fails the same agent again after a save', async () => {
     const { revision } = await fetchAgentConfig('default');
     const saved = await saveAgentConfig('default', { expected_revision: revision, settings: SETTINGS });
     // Default owns every agent except the two scopes with their own config.
