@@ -15,18 +15,21 @@ export const DEFAULT_TREE_PREFS: TreePrefs = { treeLines: true, rowLines: true }
 
 const STORAGE_KEY = 'profiler.tree.prefs';
 
-function load(): TreePrefs {
+/**
+ * The stored switches over `fallback`: field by field, so a stored value of the
+ * wrong type, a missing one, or unreadable storage keeps the fallback's value.
+ */
+function load(fallback: TreePrefs = DEFAULT_TREE_PREFS): TreePrefs {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
-    if (raw === null || typeof raw !== 'object') return DEFAULT_TREE_PREFS;
+    if (raw === null || typeof raw !== 'object') return fallback;
     const stored = raw as Partial<Record<keyof TreePrefs, unknown>>;
-    // Field by field: a stored value of the wrong type falls back to its default.
     return {
-      treeLines: typeof stored.treeLines === 'boolean' ? stored.treeLines : DEFAULT_TREE_PREFS.treeLines,
-      rowLines: typeof stored.rowLines === 'boolean' ? stored.rowLines : DEFAULT_TREE_PREFS.rowLines,
+      treeLines: typeof stored.treeLines === 'boolean' ? stored.treeLines : fallback.treeLines,
+      rowLines: typeof stored.rowLines === 'boolean' ? stored.rowLines : fallback.rowLines,
     };
   } catch {
-    return DEFAULT_TREE_PREFS;
+    return fallback;
   }
 }
 
@@ -37,9 +40,23 @@ export function getTreePrefs(): TreePrefs {
   return prefs;
 }
 
+/**
+ * Sets one switch and stores both. The other switch is read from storage
+ * first: another browser tab may have changed it since this one loaded, and
+ * writing this tab's old value back would undo that change.
+ */
 export function setTreePref(name: keyof TreePrefs, value: boolean): void {
-  if (prefs[name] === value) return;
-  prefs = { ...prefs, [name]: value };
+  const stored = load(prefs);
+  const current = stored.treeLines === prefs.treeLines && stored.rowLines === prefs.rowLines ? prefs : stored;
+  if (current[name] === value) {
+    // Already set here, or set by another tab whose storage event has not arrived yet.
+    if (current !== prefs) {
+      prefs = current;
+      listeners.forEach((notify) => notify());
+    }
+    return;
+  }
+  prefs = { ...current, [name]: value };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
   } catch {
@@ -52,6 +69,17 @@ export function setTreePref(name: keyof TreePrefs, value: boolean): void {
 export function syncTreePrefs(): void {
   prefs = load();
   listeners.forEach((notify) => notify());
+}
+
+// Another tab changed the switches: take them over, so this tab draws the
+// same lines and its next write starts from them.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === STORAGE_KEY || event.key === null) {
+      prefs = load(prefs);
+      listeners.forEach((notify) => notify());
+    }
+  });
 }
 
 function subscribe(notify: () => void): () => void {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_TREE_PREFS, getTreePrefs, setTreePref, syncTreePrefs } from './tree-prefs';
 
@@ -37,6 +37,34 @@ describe('tree display switches', () => {
     localStorage.setItem('profiler.tree.prefs', JSON.stringify({ treeLines: false, rowLines: 1 }));
     syncTreePrefs();
     expect(getTreePrefs()).toEqual({ treeLines: false, rowLines: true });
+  });
+
+  it('keeps the switch another tab changed when this tab changes the other one', () => {
+    // Both tabs loaded the defaults. The other tab turns Tree lines off...
+    localStorage.setItem('profiler.tree.prefs', JSON.stringify({ treeLines: false, rowLines: true }));
+    // ...and this tab, which has not heard of it, turns Row lines off.
+    setTreePref('rowLines', false);
+    expect(JSON.parse(localStorage.getItem('profiler.tree.prefs')!)).toEqual({ treeLines: false, rowLines: false });
+    expect(getTreePrefs()).toEqual({ treeLines: false, rowLines: false });
+  });
+
+  it('takes over a change another tab stores', () => {
+    localStorage.setItem('profiler.tree.prefs', JSON.stringify({ treeLines: false, rowLines: true }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'profiler.tree.prefs' }));
+    expect(getTreePrefs()).toEqual({ treeLines: false, rowLines: true });
+  });
+
+  it('keeps the in-memory switches when the storage cannot be read', () => {
+    setTreePref('treeLines', false);
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('denied');
+    });
+    try {
+      setTreePref('rowLines', false);
+      expect(getTreePrefs()).toEqual({ treeLines: false, rowLines: false });
+    } finally {
+      getItem.mockRestore();
+    }
   });
 
   it('writes nothing when a switch already holds the value', () => {
