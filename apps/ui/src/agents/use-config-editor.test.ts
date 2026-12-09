@@ -88,6 +88,35 @@ describe('useConfigEditor', () => {
     expect(result.current.dirty).toBe(true);
   });
 
+  it('drops every edit once a delete goes through, also one made while it was on its way', async () => {
+    const del = holdWrites('delete');
+    const { result } = await loadedEditor('prod-orders/order-processing');
+    const loaded = result.current.settings;
+    if (loaded === null) throw new Error('the settings did not load');
+
+    act(() => result.current.editSettings({ ...loaded, min_duration_ms: 77 }));
+    act(() => result.current.editRawXml('<profiler-configuration/>'));
+    let reverting: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      reverting = result.current.revertToInherited();
+    });
+    act(() => result.current.editSettings({ ...loaded, min_duration_ms: 77, enabled: !loaded.enabled }));
+
+    del.release();
+    let reverted: boolean | undefined;
+    await act(async () => {
+      reverted = await reverting;
+    });
+
+    expect(reverted).toBe(true);
+    const inherited = result.current.config;
+    if (inherited.kind !== 'ready') throw new Error('the inherited config is not shown');
+    expect(inherited.data.owner).not.toBe('prod-orders/order-processing');
+    expect(result.current.settings).toEqual(inherited.data.settings);
+    expect(result.current.rawXml).toBe(inherited.data.raw_xml);
+    expect(result.current.dirty).toBe(false);
+  });
+
   it('leaves the open scope alone when a write of a scope left behind answers', async () => {
     const del = holdWrites('delete');
     const { result, rerender } = await loadedEditor('prod-orders/order-processing');

@@ -127,10 +127,16 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
   }, [scope, reloadConfig]);
 
   /**
-   * Sends one write and takes its answer as the loaded config. Clears the edits
-   * only if they are still the ones the write sent.
+   * Sends one write and takes its answer as the loaded config. An apply clears
+   * the edits only if they are still the ones it sent: later edits build on the
+   * saved ones. A delete clears them all, since every edit, also one made while
+   * the delete was on its way, holds settings of the config it deleted.
    */
-  const write = async (send: () => Promise<AgentConfigResponse>, failure: string): Promise<boolean> => {
+  const write = async (
+    send: () => Promise<AgentConfigResponse>,
+    failure: string,
+    edited: 'keep-later' | 'drop',
+  ): Promise<boolean> => {
     const sent = edits;
     const sentIn = visit.current;
     setSavingVisit(sentIn);
@@ -139,7 +145,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
       const saved = await send();
       if (visit.current !== sentIn) return false;
       set(saved);
-      setStored((old) => (old === sent ? { scope } : old));
+      setStored((old) => (edited === 'drop' || old === sent ? { scope } : old));
       return true;
     } catch (e) {
       if (visit.current !== sentIn) return false;
@@ -155,13 +161,13 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     if (loaded === null || settings === null) return false;
     // Null returns the scope to the XML generated from the settings.
     const body = { expected_revision: loaded.revision, settings, raw_xml: rawXml };
-    return write(() => saveAgentConfig(scope, body), 'Could not apply the changes');
+    return write(() => saveAgentConfig(scope, body), 'Could not apply the changes', 'keep-later');
   };
 
   const revertToInherited = async (): Promise<boolean> => {
     if (loaded === null) return false;
     const revision = loaded.revision;
-    return write(() => deleteAgentConfig(scope, revision), 'Could not return to the inherited config');
+    return write(() => deleteAgentConfig(scope, revision), 'Could not return to the inherited config', 'drop');
   };
 
   return {
