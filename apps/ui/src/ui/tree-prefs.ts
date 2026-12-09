@@ -33,6 +33,18 @@ function load(fallback: TreePrefs = DEFAULT_TREE_PREFS): TreePrefs {
   }
 }
 
+/**
+ * Switches set in this page whose last write failed. Storage can stay readable
+ * while it rejects writes (a full quota), so it holds an older value of them;
+ * these win over it until a write succeeds.
+ */
+let unsaved: Partial<TreePrefs> = {};
+
+/** The stored switches, with the ones this page could not save laid over them. */
+function current(fallback: TreePrefs): TreePrefs {
+  return { ...load(fallback), ...unsaved };
+}
+
 let prefs = load();
 const listeners = new Set<() => void>();
 
@@ -46,27 +58,30 @@ export function getTreePrefs(): TreePrefs {
  * writing this tab's old value back would undo that change.
  */
 export function setTreePref(name: keyof TreePrefs, value: boolean): void {
-  const stored = load(prefs);
-  const current = stored.treeLines === prefs.treeLines && stored.rowLines === prefs.rowLines ? prefs : stored;
-  if (current[name] === value) {
+  const stored = current(prefs);
+  const base = stored.treeLines === prefs.treeLines && stored.rowLines === prefs.rowLines ? prefs : stored;
+  if (base[name] === value) {
     // Already set here, or set by another tab whose storage event has not arrived yet.
-    if (current !== prefs) {
-      prefs = current;
+    if (base !== prefs) {
+      prefs = base;
       listeners.forEach((notify) => notify());
     }
     return;
   }
-  prefs = { ...current, [name]: value };
+  prefs = { ...base, [name]: value };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    unsaved = {};
   } catch {
     // Storage may be unavailable (private mode, quota); the in-memory value still applies.
+    unsaved = { ...unsaved, [name]: value };
   }
   listeners.forEach((notify) => notify());
 }
 
 /** Re-read the stored switches. Tests call this after they stage or clear the storage. */
 export function syncTreePrefs(): void {
+  unsaved = {};
   prefs = load();
   listeners.forEach((notify) => notify());
 }
@@ -76,7 +91,7 @@ export function syncTreePrefs(): void {
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     if (event.key === STORAGE_KEY || event.key === null) {
-      prefs = load(prefs);
+      prefs = current(prefs);
       listeners.forEach((notify) => notify());
     }
   });

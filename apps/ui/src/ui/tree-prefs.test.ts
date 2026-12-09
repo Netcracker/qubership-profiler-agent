@@ -67,6 +67,23 @@ describe('tree display switches', () => {
     }
   });
 
+  it('keeps a switch it could not save when the other one changes', () => {
+    // Storage stays readable but rejects writes, as with a full quota.
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    try {
+      setTreePref('treeLines', false);
+      setTreePref('rowLines', false);
+      expect(getTreePrefs()).toEqual({ treeLines: false, rowLines: false });
+    } finally {
+      setItem.mockRestore();
+    }
+    // Writes work again: the next change saves the switch that failed before as well.
+    setTreePref('rowLines', true);
+    expect(JSON.parse(localStorage.getItem('profiler.tree.prefs')!)).toEqual({ treeLines: false, rowLines: true });
+  });
+
   it('writes nothing when a switch already holds the value', () => {
     const before = getTreePrefs();
     setTreePref('treeLines', true);
