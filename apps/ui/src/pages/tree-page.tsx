@@ -444,7 +444,7 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
           // why (02 §2.8): hidden, it would look like a deployment without one.
           // A disabled button fires no pointer events, so the wrapper carries the
           // tooltip, and its tab stop lets the keyboard reach the reason too.
-          <Tooltip key={i} title={link.reason}>
+          <Tooltip key={i} title={link.reason} trigger={['hover', 'focus']}>
             <span className={styles.disabledLink} tabIndex={0}>
               <Button disabled icon={<ExportOutlined />} iconPlacement="end">
                 {link.label}

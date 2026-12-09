@@ -138,6 +138,8 @@
 .rowSelected,
 .rowSelected:hover {
   background: var(--pf-color-accent-soft);
+  /* An inset outline as well, so a selected row still shows it under the Mark red background. */
+  box-shadow: inset 0 0 0 1px var(--pf-color-accent);
 }
 
 .rowMarked,
