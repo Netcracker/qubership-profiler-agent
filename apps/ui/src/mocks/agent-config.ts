@@ -304,8 +304,20 @@ function scopeRow(s: Store, id: string): AgentConfigScope {
 
 // --- XML ---
 
+/**
+ * Escapes a value for an attribute or element text. Tabs and line breaks become
+ * character references, because a parser turns them into spaces in an
+ * attribute value.
+ */
 const escapeXml = (v: string | number | boolean): string =>
-  String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  String(v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/\t/g, '&#9;')
+    .replace(/\n/g, '&#10;')
+    .replace(/\r/g, '&#13;');
 
 /**
  * Renders settings into the `_config.xml` agents receive. Plugins missing from

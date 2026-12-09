@@ -192,6 +192,19 @@ describe('XML', () => {
     expect(await renderAgentConfig(SETTINGS)).toBe(SETTINGS_XML);
   });
 
+  it('writes tabs and line breaks in a value as character references', async () => {
+    const params = [
+      { name: 'request\tid', index: false, list: false },
+      { name: 'request id', index: false, list: false },
+      { name: 'line\nfeed\r', index: false, list: false },
+    ];
+    const xml = await renderAgentConfig({ ...SETTINGS, params });
+
+    const parsed = new DOMParser().parseFromString(xml, 'application/xml');
+    const names = Array.from(parsed.querySelectorAll('parameter'), (p) => p.getAttribute('name'));
+    expect(names).toEqual(['request\tid', 'request id', 'line\nfeed\r']);
+  });
+
   it('keeps a hand-edited XML as an override until a save clears it', async () => {
     const handEdited = '<profiler-configuration><!-- edited by hand --></profiler-configuration>';
     const generated = await fetchAgentConfig('prod-billing');
