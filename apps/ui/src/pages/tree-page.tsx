@@ -704,6 +704,15 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
                           e.stopPropagation();
                           closeOpTab(v.spec.key);
                         }}
+                        onKeyDown={(e) => {
+                          // The tab's own key handler takes Enter and Space to select the tab
+                          // and cancels the button's native activation, so the button
+                          // handles both keys itself and keeps them from the tab.
+                          if (e.key !== 'Enter' && e.key !== ' ') return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          closeOpTab(v.spec.key);
+                        }}
                       >
                         <CloseOutlined />
                       </button>

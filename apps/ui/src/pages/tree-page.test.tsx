@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { App as AntdApp } from 'antd';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
@@ -145,6 +146,28 @@ describe('TreePage', () => {
     fireEvent.click(incomingTab.querySelector('button[aria-label="Close tab"]')!);
     expect(screen.queryByRole('tab', { name: /Incoming · CoyoteAdapter\.service/ })).toBeNull();
     expect(screen.getByRole('tab', { name: /Outgoing · CoyoteAdapter\.service/ })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['Enter', '{Enter}'],
+    ['Space', ' '],
+  ])('closes a derived tab from the keyboard with %s', async (_, key) => {
+    const user = userEvent.setup();
+    const call = firstCall((c) => c.truncated_reason === null, Date.now());
+    renderTreePage(treePath(call));
+    await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
+    fireEvent.click(screen.getAllByTitle('Operations')[0]!);
+    fireEvent.click(await screen.findByText('Outgoing calls'));
+    const outgoingTab = await screen.findByRole('tab', { name: /Outgoing · CoyoteAdapter\.service/ });
+
+    // Tab moves from the active tab to its close button.
+    outgoingTab.focus();
+    await user.tab();
+    const close = outgoingTab.querySelector('button[aria-label="Close tab"]')!;
+    expect(close).toHaveFocus();
+    await user.keyboard(key);
+    expect(screen.queryByRole('tab', { name: /Outgoing · CoyoteAdapter\.service/ })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Call Tree' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('shows the call identity and its chips in the header', async () => {
