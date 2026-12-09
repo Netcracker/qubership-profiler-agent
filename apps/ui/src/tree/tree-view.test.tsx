@@ -502,6 +502,32 @@ describe('TreeView pass-through chains', () => {
     expect(screen.getByText('web').closest('div')).toBe(screen.getByTitle(CHAIN_METHODS[2]!).closest('div'));
   });
 
+  it('scrolls a shared selection into the measured viewport on first mount', () => {
+    // A short pane: 200 px, less than the 480 px the list assumes before it measures.
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
+    try {
+      const methods = ['void com.acme.Root.serve() (Root.java:1) [app.jar]'];
+      const leaves = Array.from({ length: 12 }, (_, i) => {
+        methods.push(`void com.acme.Step${i}.run() (Step${i}.java:1) [app.jar]`);
+        return leaf(i + 1, 50 - i);
+      });
+      const model = buildTreeModel({
+        v: 1,
+        methods,
+        params: [],
+        root: { ...leaf(0, 1000), selfDurationMs: 526, executions: 13, children: leaves },
+      });
+      // Row 10 starts at 280 px: inside a 480 px guess, below a 200 px viewport.
+      const target = model.root.children[9]!;
+      const { container } = render(<TreeView model={model} selectedId={target.id} onSelect={() => undefined} />);
+      const viewport = container.querySelector<HTMLElement>('[style*="height: 200px"]');
+      expect(viewport).not.toBeNull();
+      expect(viewport!.scrollTop).toBeGreaterThan(0);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
   const visibleLabels = (): string[] =>
     [...document.querySelectorAll('[title$=".jar]"]')].map((el) => el.textContent ?? '');
 

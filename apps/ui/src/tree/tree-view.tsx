@@ -186,7 +186,7 @@ export function TreeView({
 }: TreeViewProps) {
   const { message } = App.useApp();
   const dict = useMethodDict(model);
-  const [containerRef, height] = useElementHeight<HTMLDivElement>(480);
+  const [containerRef, height, heightMeasured] = useElementHeight<HTMLDivElement>(480);
   const ctrlHeld = useCtrlHeld();
   const prefs = useTreePrefs();
 
@@ -732,7 +732,9 @@ export function TreeView({
           height={height}
           itemKey={(row: TreeRow) => (row.kind === 'node' ? `n${row.node.id}` : row.pathKey)}
           renderRow={(row) => (row.kind === 'node' ? renderNodeRow(row) : renderParamRow(row))}
-          ensureVisible={ensureVisible}
+          // Before the container is measured, its height is a guess, and a row
+          // that fits the guess can still be below the fold.
+          ensureVisible={heightMeasured ? ensureVisible : undefined}
         />
       </div>
       {/* The stats float in their own layer instead of wrapping the row in a
