@@ -110,6 +110,24 @@ function toDataUrl(js: string): string {
 }
 
 /**
+ * Fails when the index the server serves names other entry modules than the
+ * ones this page runs. Vite names a bundle file after a hash of its content,
+ * so the entry's file name identifies the build. After an upgrade or a
+ * rollback, the server can serve a build that the open page did not load, and
+ * the export would package that one: an older build can lack the tab the
+ * payload reopens on. A page that loaded no entry module by URL (a test
+ * document) has nothing to compare, and the check passes.
+ */
+function assertSameBuild(entryUrls: string[]): void {
+  const running = [...document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')].map((s) => s.src);
+  if (running.length === 0) return;
+  const same = running.length === entryUrls.length && running.every((url) => entryUrls.includes(url));
+  if (!same) {
+    throw new Error('the server now serves another build of the UI than this page runs; reload the page and download again');
+  }
+}
+
+/**
  * Inlines a code-split module graph into stand-alone <script> tags. Vite emits
  * one entry <script src> plus a <link rel=modulepreload> per vendor chunk, and
  * the chunks import each other by relative path (`import "./antd-abc.js"`) —
@@ -132,6 +150,7 @@ async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<strin
     // to a blank page. Fail loudly instead.
     throw new Error('no built module bundle to inline — export needs a deployed build, not the dev server');
   }
+  assertSameBuild(entryUrls);
   const preloadUrls = [...doc.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"][href]')].map(
     (l) => new URL(l.getAttribute('href')!, indexUrl).href,
   );

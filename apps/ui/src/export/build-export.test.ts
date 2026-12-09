@@ -123,6 +123,22 @@ describe('buildExportHtml', () => {
     await expect(buildExportHtml(payload())).rejects.toThrow(/cannot read .*old\.woff2: the server returned an HTML page/);
   });
 
+  it('fails when the server serves another build than the page runs', async () => {
+    stubFetch(INDEX);
+    // The open page loaded an older entry; the server's index now names app.js.
+    const running = document.createElement('script');
+    running.type = 'module';
+    running.src = '/ui/assets/app-older.js';
+    document.head.append(running);
+    try {
+      await expect(buildExportHtml(payload())).rejects.toThrow(/another build of the UI .*reload the page/);
+      running.src = '/ui/assets/app.js';
+      await expect(buildExportHtml(payload())).resolves.toContain('<script type="module" src="data:text/javascript;base64,');
+    } finally {
+      running.remove();
+    }
+  });
+
   it.each([
     ['stylesheet', 'app.css'],
     ['script', 'app.js'],

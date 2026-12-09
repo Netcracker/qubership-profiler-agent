@@ -257,6 +257,9 @@ The rest of the old operation set to preserve (`profiler.mjs`, `user-guide.md` Â
     script falls back to the system fonts at the end of the font stacks. The two subsets add about 120 KB;
     all 13 would add about 410 KB to every export. A Latin font that cannot be read, or that the server
     answers with its HTML fallback, fails the export with the font's URL and the reason.
+  - *Build.* The export packages the build the server serves, so it checks that build against the page. When the
+    entry modules of the served index differ from the ones the page loaded (Vite names them after a content hash),
+    as after an upgrade or a rollback, the export fails and asks the reader to reload the page.
 
 Open-in-IDE is dropped for the in-cluster UI (it needs a local IDE bridge).
 
