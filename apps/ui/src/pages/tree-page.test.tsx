@@ -394,13 +394,17 @@ describe('TreePage', () => {
 
       fireEvent.click(screen.getAllByTitle('Operations')[0]!);
       fireEvent.click(await screen.findByText('Outgoing calls'));
-      await screen.findByRole('tab', { name: /Outgoing · CoyoteAdapter\.service/ });
+      const outgoing = await screen.findByRole('tab', { name: /Outgoing · CoyoteAdapter\.service/ });
+      // Away to Hotspots and back: the copy saves Hotspots as the tab behind the derived one.
+      fireEvent.click(screen.getByRole('tab', { name: 'Hotspots' }));
+      fireEvent.click(outgoing);
       fireEvent.click(screen.getByRole('button', { name: /Download HTML/ }));
       await waitFor(() => expect(downloads).toHaveLength(3));
       const html = await blobs[2]!.text();
       // A derived tab gets a new key on restore, so the active one is saved by its position.
       expect(html).toContain('"activeTab":"r0"');
       expect(html).toContain('"op":"outgoing"');
+      expect(html).toContain('"fixedTab":"hotspots"');
     } finally {
       click.mockRestore();
       setThemePreference('auto');

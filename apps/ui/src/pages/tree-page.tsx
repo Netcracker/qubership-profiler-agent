@@ -373,6 +373,7 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
         tabs: opTabs.map((t): SerializedTab => ({ op: t.op, methodIdx: t.methodIdx, category: t.category, nodeId: t.nodeId })),
         // Derived tabs get new keys on restore (`r<index>`), so the active one is saved by position.
         activeTab: isTreeTab(activeTab) ? activeTab : `r${opTabs.findIndex((t) => t.key === activeTab)}`,
+        fixedTab: routedHints.tab,
         theme: getThemeMode(),
       });
       downloadHtml(html, `profiler-tree-${pkToPath(pk).replace(/[^\w.-]+/g, '_')}.html`);
@@ -736,6 +737,8 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
                         model={v.derived}
                         direction={v.direction}
                         callDurationMs={model.root.durationMs}
+                        // A caller row of these trees reports the time of the method the tab is about.
+                        selfOf={v.spec.op === 'incoming' || v.spec.op === 'usages' ? () => v.spec.methodIdx : undefined}
                       />
                     </div>
                   ),

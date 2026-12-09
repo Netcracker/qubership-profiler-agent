@@ -25,14 +25,20 @@ export function RestoredApp({ payload }: { payload: RestorePayload }) {
   });
   const wire = decodeTree(base64ToBytes(payload.treeB64));
   const pk = parsePkPath(payload.pkPath);
+  // The page reads its fixed tab from the URL. The saved active tab is one, or
+  // a derived tab stands in front of the saved fixed tab.
+  const fixedTab = isTreeTab(payload.activeTab)
+    ? payload.activeTab
+    : payload.fixedTab !== undefined && isTreeTab(payload.fixedTab)
+      ? payload.fixedTab
+      : null;
   const retentionClass =
     payload.retentionClass !== null && isRetentionClass(payload.retentionClass) ? payload.retentionClass : null;
 
   return (
     <ThemeProvider>
       <AntdApp>
-        {/* The page reads its fixed tab from the URL, so the saved one is handed over as one. */}
-        <MemoryRouter initialEntries={[isTreeTab(payload.activeTab) ? `/?tab=${payload.activeTab}` : '/']}>
+        <MemoryRouter initialEntries={[fixedTab !== null ? `/?tab=${fixedTab}` : '/']}>
           <TreePage
             restore={{
               wire,

@@ -248,7 +248,9 @@ The rest of the old operation set to preserve (`profiler.mjs`, `user-guide.md` Â
   tree. Method *indexes* (not words) are stable because the export carries the exact wire the server sent.
   This replaces the old server-baked download; xlsx and stackcollapse/flamegraph export stay deferred.
   - *Tabs.* The copy has all four fixed tabs, the flame graph included, and reopens on the tab that was
-    active. It has no link buttons, because it has no backend to ask for the templates.
+    active. When that is a derived tab, the payload also saves the fixed tab behind it, so closing the derived
+    tab returns there, as on the live page; an older file returns to Call Tree. The copy has no link buttons,
+    because it has no backend to ask for the templates.
   - *Theme.* The payload records the theme active at export time, and the copy opens in it, whatever the
     reader's browser prefers. Opening the file stores nothing; the theme switch in the copy still works. An
     export without a saved theme, made before the payload had one, opens in the reader's theme preference.

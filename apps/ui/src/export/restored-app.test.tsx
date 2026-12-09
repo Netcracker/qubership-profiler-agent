@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { encodeTree } from '../msgpack/encode';
 import type { TreeNodeWire, TreeWire } from '../msgpack/tree-wire';
@@ -117,6 +117,48 @@ describe('RestoredApp', () => {
     render(<RestoredApp payload={payload({ tabs: [{ op: 'incoming', methodIdx: 1 }], activeTab: 'r0' })} />);
     expect(screen.getByRole('tab', { name: /Incoming · InvoiceDao\.select/ })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tab', { name: 'Call Tree' })).toHaveAttribute('aria-selected', 'false');
+  });
+
+  it('asks the network for nothing, and shows no trace or logs links, even where links are configured', async () => {
+    // A deployment config with links, served if the copy asked for it.
+    const config = { links: [{ label: 'Open trace · Tempo', kind: 'trace', url_template: 'https://tempo.example/{trace_id}' }] };
+    const fetched: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        fetched.push(String(input instanceof Request ? input.url : input));
+        return new Response(JSON.stringify(config), { headers: { 'content-type': 'application/json' } });
+      }),
+    );
+    try {
+      render(<RestoredApp payload={payload()} />);
+      expect(screen.getByText(/InvoiceService\.handle/)).toBeInTheDocument();
+      // Give a request the copy should not make the time to start and land.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(fetched).toEqual([]);
+      expect(screen.queryByRole('button', { name: /Open trace|Logs|Links did not load/ })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('returns to the saved fixed tab when the active derived tab closes', () => {
+    render(
+      <RestoredApp payload={payload({ tabs: [{ op: 'outgoing', methodIdx: 0 }], activeTab: 'r0', fixedTab: 'hotspots' })} />,
+    );
+    const derived = screen.getByRole('tab', { name: /Outgoing · InvoiceService\.handle/ });
+    expect(derived).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(derived.querySelector('button[aria-label="Close tab"]')!);
+    expect(screen.getByRole('tab', { name: 'Hotspots' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('returns to Call Tree from a derived tab in an older export with no fixed tab', () => {
+    render(<RestoredApp payload={payload({ tabs: [{ op: 'outgoing', methodIdx: 0 }], activeTab: 'r0' })} />);
+    const derived = screen.getByRole('tab', { name: /Outgoing · InvoiceService\.handle/ });
+    fireEvent.click(derived.querySelector('button[aria-label="Close tab"]')!);
+    expect(screen.getByRole('tab', { name: 'Call Tree' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('follows the browser when an older export names no theme', () => {

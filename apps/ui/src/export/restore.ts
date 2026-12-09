@@ -40,6 +40,12 @@ export interface RestorePayload {
   /** A fixed tab's key (`tree`, `flame`, `hotspots`, `params`), or `r<index>` for a derived tab. */
   activeTab: string;
   /**
+   * The fixed tab behind a derived active tab: closing the derived tab in the
+   * copy returns to it, as on the live page. Absent from older files, which
+   * then return to Call Tree.
+   */
+  fixedTab?: string;
+  /**
    * The color theme active at export time; the copy opens in it. Absent from a
    * file exported before the dark theme existed, which then follows the browser.
    */
