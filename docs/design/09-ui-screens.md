@@ -184,7 +184,7 @@ Each row is a merged node (08 R5–R7), 28 px high. From left to right:
 |------|---------|
 | Caret | Expand / collapse. Expanding **skips degenerate chains** — a pass-through chain opens in one click to the next node that spends time or branches (07 §5.4). A leaf has an empty slot instead. |
 | Three dots | The row's operations menu (§3.4). |
-| Numbers | `total (self) ×calls`: the node's total duration, its self duration, and its direct executions. The suspension pair and the total executions are in the Ctrl+hover stats. |
+| Numbers | `total (self) ×calls`: the node's total duration, its self duration, and its direct executions. The suspension pair and the total executions are in the stats, shown on Ctrl+hover or by `Show stats` in the row's menu. |
 | Signature | `package.Class.method(args)`, with the package dimmed. Clicking it selects the row; the text stays selectable, so the qualified name can be copied. `source:line` and `jar` parse from the method string on Ctrl+hover. |
 | Chain badge | `+N` on a node that skips `N` pass-through levels; clicking it shows them. A revealed chain shows `−N`, which skips them again. |
 | Category badge | The category name on the node where the category starts (§3.5). The nodes below inherit the category without a badge. |
@@ -230,10 +230,11 @@ the URL, and one choice holds for every call and every tab.
 
 ### 3.4 Per-node operations
 
-Every operation is in the row's three-dot menu: **Incoming calls**, **Outgoing calls**, and **Get stacktrace**
-first, then **Find usages**, **Local hotspots**, **Adjust duration**, **Add category**, and **Mark red**. Selecting
-a row adds no buttons anywhere: there is no strip of operations beside the search field. Ctrl+hover on a node shows
-the stats popover: self and total duration and suspension, invocations, average, `source jar`, and `line`.
+Every operation is in the row's three-dot menu: **Incoming calls**, **Outgoing calls**, **Get stacktrace**, and
+**Show stats** first, then **Find usages**, **Local hotspots**, **Adjust duration**, **Add category**, and **Mark
+red**. Selecting a row adds no buttons anywhere: there is no strip of operations beside the search field. Ctrl+hover
+on a node shows the stats popover: self and total duration and suspension, invocations, average, `source jar`, and
+`line`. **Show stats** opens the same stats in a dialog, so a keyboard or touch user reaches them too.
 
 ### 3.5 Hotspots and categories
 

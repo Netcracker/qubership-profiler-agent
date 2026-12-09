@@ -205,6 +205,7 @@ export function TreeView({
   const [query, setQuery] = useState('');
   const [hoverNode, setHoverNode] = useState<TreeNode | null>(null);
   const [stacktrace, setStacktrace] = useState<string | null>(null);
+  const [statsNode, setStatsNode] = useState<TreeNode | null>(null);
   const [paramValue, setParamValue] = useState<ParamValueTarget | null>(null);
   const [ownSelectedId, setOwnSelectedId] = useState<number | null>(null);
   const selectedId = sharedSelectedId !== undefined ? sharedSelectedId : ownSelectedId;
@@ -416,6 +417,7 @@ export function TreeView({
               { key: 'incoming', label: 'Incoming calls', disabled: ops === undefined },
               { key: 'outgoing', label: 'Outgoing calls', disabled: ops === undefined },
               { key: 'stacktrace', label: 'Get stacktrace' },
+              { key: 'stats', label: 'Show stats' },
               { type: 'divider' },
               { key: 'usages', label: 'Find usages', disabled: ops === undefined },
               { key: 'local', label: 'Local hotspots', disabled: ops === undefined },
@@ -426,6 +428,8 @@ export function TreeView({
             onClick: ({ key }) => {
               if (key === 'stacktrace') {
                 setStacktrace(stacktraceText(model, node));
+              } else if (key === 'stats') {
+                setStatsNode(node);
               } else if (key === 'mark') {
                 setMarked((prev) => {
                   const next = new Set(prev);
@@ -615,7 +619,7 @@ export function TreeView({
         <Typography.Text type="secondary">
           {search !== null
             ? `${search.matchCount} match${search.matchCount === 1 ? '' : 'es'}`
-            : 'Ctrl+hover a row for its stats.'}
+            : 'Ctrl+hover a row, or open its menu, for its stats.'}
         </Typography.Text>
         <span className={`${styles.legend} ${styles.toolbarEnd}`}>
           <span className={`${styles.swatch} ${styles.shareSelf}`} />
@@ -693,6 +697,10 @@ export function TreeView({
         }
       >
         <pre className={styles.stacktracePre}>{stacktrace}</pre>
+      </Modal>
+      {/* The same stats as Ctrl+hover, from the row menu: reachable by click, tap, and keyboard. */}
+      <Modal open={statsNode !== null} title="Stats" footer={null} onCancel={() => setStatsNode(null)}>
+        {statsNode !== null ? <StatsContent node={statsNode} dict={dict} /> : null}
       </Modal>
       <ParamValueModal target={paramValue} onClose={() => setParamValue(null)} />
     </div>

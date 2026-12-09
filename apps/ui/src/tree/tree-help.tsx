@@ -62,7 +62,8 @@ export function TreeHelp() {
         Operations for one method: incoming and outgoing calls, stacktrace, usages, local hotspots, and more.
       </Item>
       <Item term="Ctrl + hover">
-        Shows the method&apos;s full stats: durations, suspension, invocations, averages, source file, and jar.
+        Shows the method&apos;s full stats: durations, suspension, invocations, averages, source file, and jar. Show
+        stats in the row&apos;s menu opens the same stats without a keyboard modifier.
       </Item>
       <Item term="Flame graph tab">
         The same tree as frames. Width is the share of the call, and a method&apos;s callees sit under it. Click a

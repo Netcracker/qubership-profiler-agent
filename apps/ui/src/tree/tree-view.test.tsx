@@ -75,12 +75,29 @@ describe('TreeView row layout', () => {
       'Incoming calls',
       'Outgoing calls',
       'Get stacktrace',
+      'Show stats',
       'Find usages',
       'Local hotspots',
       'Adjust duration',
       'Add category',
       'Mark red',
     ]);
+  });
+
+  it('shows the stats, suspension included, from the row menu', async () => {
+    const w = wire();
+    w.root.children![0]!.suspensionMs = 120;
+    w.root.children![0]!.selfSuspensionMs = 80;
+    render(
+      <AntdApp>
+        <TreeView model={buildTreeModel(w)} />
+      </AntdApp>,
+    );
+    fireEvent.click(within(screen.getByTitle(METHODS[1]!).closest('div')!).getByTitle('Operations'));
+    fireEvent.click(await screen.findByText('Show stats'));
+    const dialog = await screen.findByRole('dialog', { name: 'Stats' });
+    expect(within(dialog).getByText('Self suspension').closest('tr')!.textContent).toContain('80ms');
+    expect(within(dialog).getByText('Total suspension').closest('tr')!.textContent).toContain('120ms');
   });
 
   it('prints total (self) ×calls in front of the label, with the count always shown', () => {
@@ -237,7 +254,7 @@ describe('TreeView row interactions', () => {
 
     // Clearing the field ends the search.
     fireEvent.change(screen.getByPlaceholderText('Search in the tree'), { target: { value: '' } });
-    expect(screen.getByText('Ctrl+hover a row for its stats.')).toBeInTheDocument();
+    expect(screen.getByText('Ctrl+hover a row, or open its menu, for its stats.')).toBeInTheDocument();
     expect(screen.getByTitle(METHODS[0]!).closest('div')!.className).not.toContain(styles.rowDim);
   });
 
