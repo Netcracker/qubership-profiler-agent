@@ -41,14 +41,22 @@ afterEach(() => {
 });
 afterAll(() => server.close());
 
-/** A data router, as in the app: the page holds navigations with `useBlocker`. */
-function renderAgentsPage(path: string, pollIntervalMs = NO_POLL_MS) {
+/**
+ * A data router, as in the app: the page holds navigations with `useBlocker`.
+ * `history` puts entries before the path, for Back, and after it, for Forward.
+ */
+function renderAgentsPage(
+  path: string,
+  pollIntervalMs = NO_POLL_MS,
+  history: { before?: string[]; after?: string[] } = {},
+) {
+  const before = history.before ?? [];
   const router = createMemoryRouter(
     [
       { path: '/agents', element: <AgentsPage pollIntervalMs={pollIntervalMs} /> },
       { path: '/calls', element: <div>Calls screen</div> },
     ],
-    { initialEntries: [path] },
+    { initialEntries: [...before, path, ...(history.after ?? [])], initialIndex: before.length },
   );
   render(
     // Without motion a closed dialog or popover leaves the DOM at once, not
@@ -445,6 +453,22 @@ describe('applying changes', () => {
     await waitFor(() => expect(router.state.location.search).toContain('tab=agents'));
   });
 
+  it('reads the scope list again on Retry and then offers the inherited config', async () => {
+    server.use(http.get('/api/v1/agent-config/scopes', () => new HttpResponse(null, { status: 503 }), { once: true }));
+    renderAgentsPage('/agents?scope=prod-orders%2Forder-processing');
+    const failure = (await screen.findByText('Could not load the scopes')).closest('[role="alert"]');
+    if (!(failure instanceof HTMLElement)) throw new Error('the scope list failure is not an alert');
+    expect(await screen.findByText('revision 14')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use inherited config' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(failure).getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByRole('button', { name: 'Use inherited config' })).toBeInTheDocument();
+    expect(screen.queryByText('Could not load the scopes')).not.toBeInTheDocument();
+    fireEvent.click(option(await openScopeList(), 'prod-billing'));
+    await waitFor(() => expect(scopeButton()).toHaveTextContent('prod-billing'));
+  });
+
   it('offers the inherited config only once the scope list names the scope it comes from', async () => {
     // The service gets an own config under staging-orders, which has one too.
     const scope = 'staging-orders/order-processing';
@@ -639,6 +663,49 @@ describe('leaving with unsaved changes', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }));
     expect(await screen.findByText('Calls screen')).toBeInTheDocument();
+  });
+
+  it('asks before Back leaves for another screen, and stays on "Keep editing"', async () => {
+    const router = renderAgentsPage('/agents?scope=prod-billing', NO_POLL_MS, { before: ['/calls'] });
+    await toggleRecording();
+
+    void router.navigate(-1);
+    fireEvent.click(within(await leaveDialog()).getByRole('button', { name: 'Keep editing' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(router.state.location.search).toBe('?scope=prod-billing');
+    expect(screen.queryByText('Calls screen')).not.toBeInTheDocument();
+    expect(applyBar()).toBeInTheDocument();
+  });
+
+  it('asks before Back or Forward opens another scope', async () => {
+    const router = renderAgentsPage('/agents?scope=prod-billing', NO_POLL_MS, {
+      before: ['/agents?scope=prod-orders'],
+      after: ['/agents?scope=prod-billing%2Fbilling-core'],
+    });
+    await toggleRecording();
+
+    void router.navigate(-1);
+    fireEvent.click(within(await leaveDialog()).getByRole('button', { name: 'Keep editing' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(router.state.location.search).toBe('?scope=prod-billing');
+
+    void router.navigate(1);
+    fireEvent.click(within(await leaveDialog()).getByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing%2Fbilling-core'));
+    expect(applyBar()).not.toBeInTheDocument();
+  });
+
+  it('goes Back to another tab of the scope without asking and keeps the edits', async () => {
+    const router = renderAgentsPage('/agents?scope=prod-billing', NO_POLL_MS, {
+      before: ['/agents?scope=prod-billing&tab=agents'],
+    });
+    await toggleRecording();
+
+    void router.navigate(-1);
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(applyBar()).toBeInTheDocument();
   });
 
   it('switches tabs without asking and keeps the edits', async () => {
