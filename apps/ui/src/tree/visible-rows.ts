@@ -126,42 +126,87 @@ export function expandLarge(
   return { expanded, capped };
 }
 
+/** Why Expand all stopped short of the whole tree. */
+export type ExpandAllStop =
+  /** The next node would push the visible rows past the row budget. */
+  | 'rows'
+  /** The root's own parameters and children already exceed the row budget. */
+  | 'root-rows'
+  /** The next lazy node would pass the limit on how many lazy nodes one Expand all builds. */
+  | 'lazy';
+
+export interface ExpandAllOptions {
+  /** Chains drawn in full; the others stay skipped, the way the tree draws them. */
+  revealedChains?: ReadonlySet<number>;
+  /** Parameter rows whose nested binds are open; their binds count as rows. */
+  expandedParams?: ReadonlySet<string>;
+  /** Builds a lazy node's children before the walk reads them. */
+  computeChildren?: (node: TreeNode) => void;
+  /**
+   * The most lazy nodes one Expand all builds. Building one can scan the
+   * whole source tree (the callers of a hotspot), so thousands of them would
+   * freeze the tab long before the row budget is reached.
+   */
+  lazyLimit?: number;
+}
+
+/** The rows a node's parameters take, with the nested binds that are open. */
+function paramRowCount(params: readonly ParamWire[], prefix: string, expandedParams: ReadonlySet<string>): number {
+  let count = 0;
+  for (const param of params) {
+    param.groups.forEach((group, i) => {
+      count += 1;
+      const pathKey = `${prefix}.p${param.paramIdx}g${i}`;
+      if (group.params !== undefined && group.params.length > 0 && expandedParams.has(pathKey)) {
+        count += paramRowCount(group.params, pathKey, expandedParams);
+      }
+    });
+  }
+  return count;
+}
+
 /**
  * The toolbar's "Expand all": opens every node, level by level from the root,
  * until the next node would push the visible rows past `rowBudget`. Breadth
  * first, so a capped tree is open evenly down to some depth rather than down
- * one deep branch. A skipped chain stays skipped unless `revealedChains` holds
- * it, the way the tree draws it. `computeChildren` builds a lazy node's
- * children before the walk reads them.
+ * one deep branch. Rows are counted the way buildRows draws them: a skipped
+ * chain stays skipped unless `revealedChains` holds it, and open binds count.
+ * The root stays open whatever its width, as it does on first render; when
+ * its own rows exceed the budget, nothing else opens and `stoppedBy` says so.
  */
 export function expandAll(
   root: TreeNode,
   rowBudget: number,
-  revealedChains: ReadonlySet<number> = new Set(),
-  computeChildren?: (node: TreeNode) => void,
-): { expanded: Set<number>; capped: boolean; rows: number } {
+  { revealedChains = new Set(), expandedParams = new Set(), computeChildren, lazyLimit = Infinity }: ExpandAllOptions = {},
+): { expanded: Set<number>; capped: boolean; stoppedBy: ExpandAllStop | null; rows: number } {
   const expanded = new Set<number>();
   let rows = 1;
+  let lazyBuilt = 0;
+  const stop = (stoppedBy: ExpandAllStop) => ({ expanded, capped: true, stoppedBy, rows });
   const queue: TreeNode[] = [root];
   for (let i = 0; i < queue.length; i++) {
     const x = queue[i]!;
-    if (x.notComputed === true) computeChildren?.(x);
+    if (x.notComputed === true && computeChildren !== undefined) {
+      if (lazyBuilt >= lazyLimit) return stop('lazy');
+      computeChildren(x);
+      lazyBuilt++;
+    }
     const display = chainEnd(x, revealedChains.has(x.id) ? 0 : x.collapseLevels);
-    const added = x.params.reduce((sum, p) => sum + p.groups.length, 0) + display.children.length;
+    const added = paramRowCount(x.params, `n${x.id}`, expandedParams) + display.children.length;
     if (added === 0) continue;
     if (rows + added > rowBudget) {
-      // The root stays open whatever its width, as it does on first render.
       if (i === 0) {
         expanded.add(root.id);
         rows += added;
+        return stop('root-rows');
       }
-      return { expanded, capped: true, rows };
+      return stop('rows');
     }
     expanded.add(x.id);
     rows += added;
     queue.push(...display.children);
   }
-  return { expanded, capped: false, rows };
+  return { expanded, capped: false, stoppedBy: null, rows };
 }
 
 export function initialExpansion(model: TreeModel, rowBudget: number): { expanded: Set<number>; capped: boolean } {

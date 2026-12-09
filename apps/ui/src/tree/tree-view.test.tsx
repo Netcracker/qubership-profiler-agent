@@ -214,6 +214,13 @@ describe('TreeView row interactions', () => {
     expect(screen.getByTitle(METHODS[1]!)).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it('still selects a row from the keyboard while text is selected', () => {
+    render(<TreeView model={buildTreeModel(wire())} />);
+    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'CheckoutFlow' } as Selection);
+    fireEvent.keyDown(screen.getByTitle(METHODS[1]!), { key: 'Enter' });
+    expect(screen.getByTitle(METHODS[1]!)).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('selects a row with Space and ignores other keys', () => {
     render(<TreeView model={buildTreeModel(wire())} />);
     fireEvent.keyDown(screen.getByTitle(METHODS[1]!), { key: 'a' });
@@ -239,6 +246,16 @@ describe('TreeView row interactions', () => {
     fireEvent.click(within(childRow()).getByTitle('Operations'));
     fireEvent.click((await screen.findAllByText('Unmark red'))[0]!);
     expect(childRow().className).not.toContain(styles.rowMarked);
+  });
+
+  it('disables Expand all and Collapse all while a search is active', () => {
+    render(<TreeView model={buildTreeModel(wire())} />);
+    expect(screen.getByRole('button', { name: /Expand all/ })).toBeEnabled();
+    search('CheckoutFlow');
+    expect(screen.getByRole('button', { name: /Expand all/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Collapse all/ })).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText('Search in the tree'), { target: { value: '' } });
+    expect(screen.getByRole('button', { name: /Collapse all/ })).toBeEnabled();
   });
 
   it('counts the matches of a search, highlights them, and dims the other rows', () => {

@@ -1,5 +1,5 @@
 import { EyeOutlined, MinusSquareOutlined, PlusSquareOutlined, QuestionCircleOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Dropdown, Input, Modal, Popover, Switch, Tag, Typography } from 'antd';
+import { Alert, App, Button, Dropdown, Input, Modal, Popover, Switch, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -37,6 +37,12 @@ const GUIDE_CLASS = {
 };
 /** Size guard (07 §5.4): bound the auto-expansion, never freeze the tab. */
 export const ROW_BUDGET = 20_000;
+/**
+ * The most lazy nodes (hotspot methods whose callers are not built yet) one
+ * Expand all builds. Each scans the source tree, about 2.5 ms on a large call,
+ * so the limit keeps a click under about half a second.
+ */
+export const LAZY_EXPAND_LIMIT = 200;
 
 interface MethodDict {
   info: (idx: number) => MethodInfo;
@@ -211,9 +217,6 @@ export function TreeView({
   const selectedId = sharedSelectedId !== undefined ? sharedSelectedId : ownSelectedId;
 
   const toggleSelected = (node: TreeNode): void => {
-    // The label stays selectable text. A drag that ends on it is a copy in
-    // progress, not a click on the row.
-    if ((window.getSelection()?.toString() ?? '') !== '') return;
     (onSelect ?? setOwnSelectedId)(selectedId === node.id ? null : node.id);
   };
 
@@ -336,14 +339,29 @@ export function TreeView({
     });
   };
 
-  /** Opens the whole tree, breadth first, as far as the row budget allows. */
+  /** Opens the whole tree, breadth first, as far as the row budget and the lazy-node limit allow. */
   const expandEverything = (): void => {
-    const result = expandAll(model.root, ROW_BUDGET, revealedChains, computeChildren);
+    const result = expandAll(model.root, ROW_BUDGET, {
+      revealedChains,
+      expandedParams,
+      computeChildren,
+      lazyLimit: LAZY_EXPAND_LIMIT,
+    });
     setExpanded(result.expanded);
-    if (result.capped) {
+    if (result.stoppedBy === 'rows') {
       void message.warning(
         `The tree has more than ${formatCount(ROW_BUDGET)} rows, so it is expanded only that far, level by level. ` +
           'Expand the remaining branches by hand.',
+      );
+    } else if (result.stoppedBy === 'root-rows') {
+      void message.warning(
+        `The top level alone has ${formatCount(result.rows)} rows, more than ${formatCount(ROW_BUDGET)}, so nothing ` +
+          'below it is expanded. Expand the branches you need by hand.',
+      );
+    } else if (result.stoppedBy === 'lazy') {
+      void message.warning(
+        `Expand all stopped after it found the callers of ${formatCount(LAZY_EXPAND_LIMIT)} methods, to keep the page ` +
+          'responsive. Expand the remaining methods by hand.',
       );
     }
   };
@@ -490,7 +508,13 @@ export function TreeView({
           aria-pressed={isSelected}
           className={styles.signature}
           title={info.original}
-          onClick={() => toggleSelected(node)}
+          onClick={() => {
+            // The label stays selectable text. A drag that ends on it is a copy
+            // in progress, not a click on the row. Enter and Space below are an
+            // explicit choice, so they toggle whatever text is selected.
+            if ((window.getSelection()?.toString() ?? '') !== '') return;
+            toggleSelected(node);
+          }}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' && e.key !== ' ') return;
             e.preventDefault();
@@ -637,17 +661,40 @@ export function TreeView({
           <Switch size="small" checked={prefs.rowLines} onChange={(on) => setTreePref('rowLines', on)} />
           Row lines
         </label>
-        <Button
-          size="small"
-          icon={<PlusSquareOutlined />}
-          title={`Expand every node, up to ${formatCount(ROW_BUDGET)} rows`}
-          onClick={expandEverything}
-        >
-          Expand all
-        </Button>
-        <Button size="small" icon={<MinusSquareOutlined />} title="Collapse every node under the root" onClick={collapseEverything}>
-          Collapse all
-        </Button>
+        {search !== null ? (
+          // A search opens the paths to its matches and reveals every chain, so
+          // the two buttons would act on a tree other than the one drawn. A
+          // disabled button fires no pointer events: the wrapper takes the tooltip.
+          <Tooltip title="Clear the search to expand or collapse the whole tree. The search keeps the paths to its matches open.">
+            <span className={styles.disabledGroup} tabIndex={0}>
+              <Button size="small" icon={<PlusSquareOutlined />} disabled>
+                Expand all
+              </Button>
+              <Button size="small" icon={<MinusSquareOutlined />} disabled>
+                Collapse all
+              </Button>
+            </span>
+          </Tooltip>
+        ) : (
+          <>
+            <Button
+              size="small"
+              icon={<PlusSquareOutlined />}
+              title={`Expand every node, up to ${formatCount(ROW_BUDGET)} rows`}
+              onClick={expandEverything}
+            >
+              Expand all
+            </Button>
+            <Button
+              size="small"
+              icon={<MinusSquareOutlined />}
+              title="Collapse every node under the root"
+              onClick={collapseEverything}
+            >
+              Collapse all
+            </Button>
+          </>
+        )}
         <Popover trigger="click" placement="bottomRight" content={<TreeHelp />}>
           <Button size="small" icon={<QuestionCircleOutlined />} title="How to read this page">
             Help

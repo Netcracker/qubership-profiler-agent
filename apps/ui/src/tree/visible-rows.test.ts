@@ -208,7 +208,7 @@ describe('expandAll', () => {
 
   it('opens a revealed chain level by level', () => {
     const big = model.root.children[0]!;
-    const { expanded } = expandAll(model.root, 10_000, new Set([big.id]));
+    const { expanded } = expandAll(model.root, 10_000, { revealedChains: new Set([big.id]) });
     const built = buildRows(model, { ...noState, revealedChains: new Set([big.id]), expanded });
     expect(names(model, built)).toContain('a.Mid.pass@2');
     expect(names(model, built)).toContain('a.Leaf.work@3');
@@ -227,9 +227,24 @@ describe('expandAll', () => {
   });
 
   it('keeps the root open when its own rows exceed the budget', () => {
-    const { expanded, capped } = expandAll(model.root, 3);
+    const { expanded, capped, stoppedBy } = expandAll(model.root, 3);
     expect(capped).toBe(true);
+    expect(stoppedBy).toBe('root-rows');
     expect([...expanded]).toEqual([model.root.id]);
+  });
+
+  it('counts the open binds of a parameter the way the tree draws them', () => {
+    const sql = buildRows(model, { ...noState, expanded: new Set([model.root.id]) }).find(
+      (r) => r.kind === 'param' && r.hasChildren,
+    );
+    if (sql?.kind !== 'param') throw new Error('the fixture has no SQL with binds');
+    const expandedParams = new Set([sql.pathKey]);
+    const { expanded, rows } = expandAll(model.root, 10_000, { expandedParams });
+    expect(rows).toBe(buildRows(model, { ...noState, expandedParams, expanded }).length);
+    // With the budget at the drawn size minus one, the walk stops instead of drawing one row too many.
+    const capped = expandAll(model.root, rows - 1, { expandedParams });
+    expect(capped.stoppedBy).toBe('rows');
+    expect(buildRows(model, { ...noState, expandedParams, expanded: capped.expanded }).length).toBeLessThanOrEqual(rows - 1);
   });
 
   it('builds the children of a lazy node before it walks them', () => {
@@ -240,14 +255,31 @@ describe('expandAll', () => {
     small.children = [];
     small.notComputed = true;
     const computed: number[] = [];
-    const { expanded } = expandAll(lazy.root, 10_000, new Set(), (n) => {
-      computed.push(n.id);
-      n.children = grafted;
-      n.notComputed = false;
+    const { expanded } = expandAll(lazy.root, 10_000, {
+      computeChildren: (n) => {
+        computed.push(n.id);
+        n.children = grafted;
+        n.notComputed = false;
+      },
     });
     expect(computed).toEqual([small.id]);
     expect(expanded.has(small.id)).toBe(true);
     expect(names(lazy, buildRows(lazy, { ...noState, expanded }))).toContain('a.Child.bit@2');
+  });
+
+  it('stops after building as many lazy nodes as the limit allows', () => {
+    const lazy = buildTreeModel(WIRE);
+    for (const child of lazy.root.children) child.notComputed = true;
+    let built = 0;
+    const result = expandAll(lazy.root, 10_000, {
+      computeChildren: (n) => {
+        built++;
+        n.notComputed = false;
+      },
+      lazyLimit: 2,
+    });
+    expect(built).toBe(2);
+    expect(result).toMatchObject({ capped: true, stoppedBy: 'lazy' });
   });
 });
 

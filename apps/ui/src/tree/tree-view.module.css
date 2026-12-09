@@ -374,3 +374,14 @@
   overflow: auto;
   font-size: 12px;
 }
+
+/* Holds the disabled Expand all and Collapse all during a search, and takes the hover and focus for their tooltip. */
+.disabledGroup {
+  display: inline-flex;
+  gap: 16px;
+  cursor: not-allowed;
+}
+
+.disabledGroup > button {
+  pointer-events: none;
+}
