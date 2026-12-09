@@ -123,6 +123,28 @@ describe('buildExportHtml', () => {
     await expect(buildExportHtml(payload())).rejects.toThrow(/cannot read .*old\.woff2: the server returned an HTML page/);
   });
 
+  it.each([
+    ['stylesheet', 'app.css'],
+    ['script', 'app.js'],
+  ])('fails loudly when the server answers the %s with its HTML fallback', async (_, asset) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        const html = new Headers({ 'content-type': 'text/html; charset=utf-8' });
+        if (u.endsWith('index.html') || u.endsWith(asset)) {
+          const body = u.endsWith('index.html') ? INDEX : '<!doctype html><html></html>';
+          return { ok: true, status: 200, statusText: 'OK', headers: html, text: async () => body } as Response;
+        }
+        const body = u.endsWith('.css') ? '.hljs{color:red}' : APP_JS;
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
+      }),
+    );
+    await expect(buildExportHtml(payload())).rejects.toThrow(
+      new RegExp(`cannot read .*${asset.replace('.', '\\.')}: the server returned an HTML page`),
+    );
+  });
+
   it('inlines a font with no unicode-range as woff, and drops a face whose range it cannot read', async () => {
     const css = [
       "@font-face{font-family:'Any';src:url(/ui/assets/any.woff) format('woff')}",

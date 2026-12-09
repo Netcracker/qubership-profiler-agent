@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { App as AntdApp } from 'antd';
 import { http, HttpResponse } from 'msw';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { pkToPath } from '../api/pk';
@@ -85,6 +85,16 @@ function renderTreePage(path: string) {
         </Routes>
       </MemoryRouter>
     </AntdApp>,
+  );
+}
+
+/** The browser's Back button, for the history tests. */
+function BackButton() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => void navigate(-1)}>
+      Back
+    </button>
   );
 }
 
@@ -227,6 +237,27 @@ describe('TreePage', () => {
     expect(screen.getByRole('tab', { name: 'Call Tree' })).toHaveAttribute('aria-selected', 'true');
   });
 
+  it('switches fixed tabs without adding browser history', async () => {
+    const call = firstCall((c) => c.truncated_reason === null, Date.now());
+    render(
+      <AntdApp>
+        <MemoryRouter initialEntries={['/calls', treePath(call)]} initialIndex={1}>
+          <BackButton />
+          <Routes>
+            <Route path="/calls" element={<span>Calls screen</span>} />
+            <Route path="/tree/:pk" element={<TreePage />} />
+          </Routes>
+        </MemoryRouter>
+      </AntdApp>,
+    );
+    await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
+    fireEvent.click(screen.getByRole('tab', { name: 'Hotspots' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Parameters' }));
+    // One Back leaves the call: the tab changes replaced the entry instead of pushing new ones.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByText('Calls screen')).toBeInTheDocument();
+  });
+
   it('shares the selection between the Call Tree and the Flame graph tabs', async () => {
     const call = firstCall((c) => c.truncated_reason === null, Date.now());
     renderTreePage(treePath(call));
@@ -350,12 +381,18 @@ describe('TreePage', () => {
       expect(downloads[0]).toMatch(/^profiler-tree-[\w.-]+\.html$/);
       expect(await blobs[0]!.text()).toContain('"activeTab":"tree"');
 
+      fireEvent.click(screen.getByRole('tab', { name: 'Flame graph' }));
+      fireEvent.click(screen.getByRole('button', { name: /Download HTML/ }));
+      await waitFor(() => expect(downloads).toHaveLength(2));
+      expect(await blobs[1]!.text()).toContain('"activeTab":"flame"');
+      fireEvent.click(screen.getByRole('tab', { name: 'Call Tree' }));
+
       fireEvent.click(screen.getAllByTitle('Operations')[0]!);
       fireEvent.click(await screen.findByText('Outgoing calls'));
       await screen.findByRole('tab', { name: /Outgoing · CoyoteAdapter\.service/ });
       fireEvent.click(screen.getByRole('button', { name: /Download HTML/ }));
-      await waitFor(() => expect(downloads).toHaveLength(2));
-      const html = await blobs[1]!.text();
+      await waitFor(() => expect(downloads).toHaveLength(3));
+      const html = await blobs[2]!.text();
       // A derived tab gets a new key on restore, so the active one is saved by its position.
       expect(html).toContain('"activeTab":"r0"');
       expect(html).toContain('"op":"outgoing"');
@@ -447,6 +484,15 @@ describe('TreePage', () => {
 
     // A disabled button fires no pointer events; its wrapper takes them for the tooltip.
     fireEvent.mouseEnter(trace.parentElement!);
+    expect(await screen.findByText('Unavailable: this call carries no trace ID')).toBeInTheDocument();
+  });
+
+  it('shows the reason for a disabled link on keyboard focus', async () => {
+    const call = firstCall((c) => c.truncated_reason === null && c.params['trace.id'] === undefined, Date.now());
+    renderTreePage(treePath(call));
+    await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
+    const trace = await screen.findByRole('button', { name: /Open trace · Tempo/ });
+    fireEvent.focus(trace.parentElement!);
     expect(await screen.findByText('Unavailable: this call carries no trace ID')).toBeInTheDocument();
   });
 
