@@ -71,7 +71,7 @@ export function culledFrames(datum: FlameDatum, width: number, maxFrames = MAX_F
     while (subtree.length > 0) {
       const s = subtree.pop()!;
       culled.add(s);
-      subtree.push(...s.children);
+      for (const child of s.children) subtree.push(child);
     }
   }
   return culled;
@@ -147,6 +147,8 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
   const fills = useRef(new Map<string, string>());
   /** The frames past the cap in the current view (culledFrames); the chart's getValue reads it. */
   const culled = useRef(new Set<FlameDatum>());
+  /** The width and theme of the last draw, so the redraw effect skips the inputs the first draw used. */
+  const drawn = useRef<{ width: number; theme: string } | null>(null);
 
   const setZoomed = (id: number | null): void => {
     zoomedRef.current = id;
@@ -274,10 +276,13 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
     const chart = chartRef.current;
     if (el === null || chart === null) return;
     const data = toFlameData(model.root, names);
+    // A theme change in the same commit: the redraw effect will skip, so drop the old theme's fills here.
+    if (drawn.current !== null && drawn.current.theme !== theme) fills.current = new Map();
     chart.width(width);
     culled.current = culledFrames(data, width);
     if (el.querySelector('svg') === null) select(el).datum(data).call(chart);
     else chart.update(data);
+    drawn.current = { width, theme };
     const zoomed = zoomedRef.current;
     if (zoomed !== null) {
       // Adjust can take all the time from the zoomed frame, and a zoom on a
@@ -294,6 +299,9 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
   useEffect(() => {
     const chart = chartRef.current;
     if (chart === null) return;
+    // The data effect has just drawn at this width and theme (on mount, for one).
+    if (drawn.current !== null && drawn.current.width === width && drawn.current.theme === theme) return;
+    drawn.current = { width, theme };
     fills.current = new Map();
     chart.width(width);
     const zoomed = zoomedRef.current === null ? null : findFrame(zoomedRef.current);
