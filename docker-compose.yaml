@@ -27,7 +27,8 @@ services:
       retries: 30
 
   collector:
-    image: profiler-backend:dev
+    # A test stack sets PROFILER_BACKEND_IMAGE to build under its own tag.
+    image: ${PROFILER_BACKEND_IMAGE:-profiler-backend:dev}
     build:
       context: .
       dockerfile: apps/profiler-backend/Dockerfile
@@ -54,7 +55,7 @@ services:
     stop_grace_period: 30s
 
   query:
-    image: profiler-backend:dev
+    image: ${PROFILER_BACKEND_IMAGE:-profiler-backend:dev}
     build:
       context: .
       dockerfile: apps/profiler-backend/Dockerfile

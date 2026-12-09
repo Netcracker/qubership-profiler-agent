@@ -57,6 +57,16 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   return createElement(ConfigContext.Provider, { value: useFetchedConfig(true) }, children);
 }
 
+const noop = (): void => {};
+
+/**
+ * Asks for the shared /config again if the last request failed; for a screen
+ * that offers a Retry. Without a provider it does nothing.
+ */
+export function useRetryConfig(): () => void {
+  return useContext(ConfigContext)?.retryFailed ?? noop;
+}
+
 /**
  * The deployment-specific /config values. Under a {@link ConfigProvider} this
  * reads the shared answer and, if that request failed, asks again once on
