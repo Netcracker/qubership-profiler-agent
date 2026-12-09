@@ -112,7 +112,7 @@ function traceIdOf(params: readonly ParamWire[] | undefined, keyIdxs: readonly n
 }
 
 /**
- * The call's trace ID, or null for a call that was not traced. The root's
+ * The call's trace ID, or null when the profile holds none. The root's
  * params come first. A tracer that starts its span a few frames down records
  * the ID on that frame, so the search then goes on through the tree, depth
  * first in the order of the `/tree` response, and takes the first ID it meets
@@ -134,6 +134,14 @@ export function findTraceId(wire: TreeWire): string | null {
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
   }
   return null;
+}
+
+/** How many characters of a trace ID the header chip shows. */
+export const TRACE_CHIP_CHARS = 12;
+
+/** The trace ID as the header chip shows it: in full up to 12 characters, else its first 12 and an ellipsis. */
+export function shortTraceId(traceId: string): string {
+  return traceId.length > TRACE_CHIP_CHARS ? `${traceId.slice(0, TRACE_CHIP_CHARS)}…` : traceId;
 }
 
 /** A link button of the tree toolbar: where it goes, or why it cannot. */

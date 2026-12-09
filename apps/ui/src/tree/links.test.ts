@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { TreeNodeWire, TreeWire } from '../msgpack/tree-wire';
 import { buildTreeModel } from './model';
-import { callLinks, expandLink, findTraceId, linkWindow, missingReason } from './links';
+import { callLinks, expandLink, findTraceId, linkWindow, missingReason, shortTraceId } from './links';
 import type { LinkValues } from './links';
 
 const VALUES: LinkValues = {
@@ -154,6 +154,13 @@ describe('callLinks', () => {
   });
 });
 
+describe('shortTraceId', () => {
+  it('shows a 12-character ID in full and cuts a 13-character one after 12', () => {
+    expect(shortTraceId('0123456789ab')).toBe('0123456789ab');
+    expect(shortTraceId('0123456789abc')).toBe('0123456789ab…');
+  });
+});
+
 describe('linkWindow', () => {
   it('widens the call by 1000 ms on each side', () => {
     expect(linkWindow(1714060812345, 4820)).toEqual({ from_ms: '1714060811345', to_ms: '1714060818165' });
@@ -228,7 +235,7 @@ describe('findTraceId', () => {
     expect(findTraceId(wire(['trace.id'], node(0, undefined, children)))).toBe('eeee5555');
   });
 
-  it('returns null for a call that was not traced', () => {
+  it('returns null for a call whose profile holds no trace ID', () => {
     expect(findTraceId(wire(['request.id'], node(0, [one(0, 'r-1')])))).toBeNull();
     // The key is in the dictionary, and no node of this call uses it.
     expect(findTraceId(wire(['trace.id'], node(0)))).toBeNull();

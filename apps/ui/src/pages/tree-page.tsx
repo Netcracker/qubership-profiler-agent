@@ -1,4 +1,12 @@
-import { CloseOutlined, DownloadOutlined, ExportOutlined, EyeOutlined, FieldTimeOutlined, TagsOutlined } from '@ant-design/icons';
+import {
+  CloseOutlined,
+  DownloadOutlined,
+  ExportOutlined,
+  EyeOutlined,
+  FieldTimeOutlined,
+  ReloadOutlined,
+  TagsOutlined,
+} from '@ant-design/icons';
 import {
   App,
   Alert,
@@ -22,7 +30,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { httpTitleFromNodeParams } from '../api/http-title';
 import { parsePkPath, pkToPath } from '../api/pk';
 import type { CallPK, RetentionClass } from '../api/types';
-import { useConfig } from '../api/use-config';
+import { useConfig, useRetryConfig } from '../api/use-config';
 import { buildExportHtml, downloadHtml } from '../export/build-export';
 import { bytesToBase64, RESTORE_VERSION } from '../export/restore';
 import type { SerializedTab } from '../export/restore';
@@ -33,7 +41,7 @@ import { getThemeMode } from '../ui/theme-mode';
 import { useZone } from '../ui/timezone';
 import { FlameView } from '../tree/flame-view';
 import { HotspotsView } from '../tree/hotspots-view';
-import { callLinks, findTraceId, linkWindow } from '../tree/links';
+import { callLinks, findTraceId, linkWindow, shortTraceId } from '../tree/links';
 import { parseMethod } from '../tree/method-info';
 import { buildTreeModel, findNodeById } from '../tree/model';
 import type { TreeModel, TreeNode } from '../tree/model';
@@ -237,9 +245,10 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
     [model],
   );
 
-  // The call's trace ID (null when it was not traced) and the link-outs that
+  // The call's trace ID (null when the profile holds none) and the link-outs that
   // /config offers (02 §2.8). An exported copy has no backend to ask for them.
   const configState = useConfig(restore === undefined);
+  const retryConfig = useRetryConfig();
   // Read from the wire, so Adjust and Setup edits do not repeat the search.
   const traceId = useMemo(() => (wire === null ? null : findTraceId(wire)), [wire]);
   const links = useMemo(() => {
@@ -375,6 +384,7 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
   };
 
   const identity = `${pk.pod_namespace} / ${pk.pod_service} / ${pk.pod_name}`;
+  const configFailed = restore === undefined && model !== null && configState.kind === 'error';
 
   // The toolbar sits at the right end of the tab bar. Without a tree there are
   // no tabs, so it renders on a row of its own, with its buttons disabled.
@@ -412,7 +422,16 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
           Download HTML
         </Button>
       ) : null}
-      {links.length > 0 ? <span className={styles.toolbarDivider} /> : null}
+      {links.length > 0 || configFailed ? <span className={styles.toolbarDivider} /> : null}
+      {configFailed ? (
+        // Without the configuration the page cannot tell whether the deployment
+        // has links, so it says that it does not know rather than show none.
+        <Tooltip title="The deployment configuration did not load, so the trace and log links are missing. Retry, or refresh the page.">
+          <Button icon={<ReloadOutlined />} onClick={retryConfig}>
+            Links did not load. Retry
+          </Button>
+        </Tooltip>
+      ) : null}
       {links.map((link, i) =>
         link.url !== null ? (
           <Tooltip key={i} title="Opens in a new tab">
@@ -475,14 +494,14 @@ export function TreePage({ restore }: { restore?: TreeRestore } = {}) {
         ) : null}
         {model === null ? null : traceId !== null ? (
           <span className={`${styles.chip} pf-mono`} title={`trace_id ${traceId}`}>
-            trace {traceId.length > 12 ? `${traceId.slice(0, 12)}…` : traceId}
+            trace {shortTraceId(traceId)}
           </span>
         ) : (
           <span
             className={`${styles.chip} ${styles.chipMuted}`}
-            title="This call carries no trace ID, so the links that need one are unavailable."
+            title="The profiler recorded no trace ID for this call, so the links that need one are unavailable."
           >
-            not traced
+            No trace ID
           </span>
         )}
         {restore !== undefined ? <span className={styles.chip}>offline copy</span> : null}

@@ -133,7 +133,7 @@ The tree route has no navigation rail, and this header replaces the shell's. Fro
 | Endpoint chip | `METHOD /path`, from the root call's `web.method` and `web.url` params. Absent when the call has none. |
 | Start time chip | The call's start in the display time zone. Its tooltip names the retention class. |
 | Duration chip | The call's total duration. |
-| Trace chip | `trace` and the first 12 characters of the call's trace ID, with the full ID in the tooltip. A call without one shows `not traced`. |
+| Trace chip | `trace` and the call's trace ID, cut after 12 characters with an ellipsis, with the full ID in the tooltip. A call whose profile holds no trace ID shows `No trace ID`: the request may still have a trace that the profiler did not record. |
 | Offline chip | `offline copy`, in an exported copy only. |
 | Theme switch | At the far right (§1). |
 
@@ -173,6 +173,7 @@ button opens its link in a new tab.
 | The template uses `{namespace}`, `{service}`, or `{pod}`, and that name has a character outside `[0-9A-Za-z._-]` | Shown disabled, with the reason in a tooltip. |
 | The template uses `{from_ms}` or `{to_ms}` and the call was opened without its start time | Shown disabled. The tooltip says to reopen the call from its row in Calls. |
 
+When the configuration request fails, the toolbar shows `Links did not load. Retry` in place of the link buttons.
 An exported copy has no backend to ask for the templates and shows no link buttons.
 
 ### 3.3 Tree rows

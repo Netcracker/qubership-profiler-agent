@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
@@ -370,7 +370,7 @@ describe('TreePage', () => {
     await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
 
     expect(screen.getByTitle(`trace_id ${traceId}`).textContent).toBe(`trace ${traceId.slice(0, 12)}…`);
-    expect(screen.queryByText('not traced')).toBeNull();
+    expect(screen.queryByText('No trace ID')).toBeNull();
 
     const trace = await screen.findByRole('link', { name: /Open trace · Tempo/ });
     expect(trace).toHaveAttribute('href', `https://grafana.example.com/explore?trace=${traceId}`);
@@ -414,7 +414,7 @@ describe('TreePage', () => {
     renderTreePage(treePath(call));
     await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
 
-    expect(screen.getByText('not traced')).toBeInTheDocument();
+    expect(screen.getByText('No trace ID')).toBeInTheDocument();
     // The logs template uses no trace ID, so that link still works.
     expect(await screen.findByRole('link', { name: /Logs · Grafana/ })).toBeInTheDocument();
     // The trace button stays in place, as a disabled button with no href to follow.
@@ -428,15 +428,34 @@ describe('TreePage', () => {
   });
 
   it('shows no link buttons when the deployment configures none', async () => {
-    server.use(http.get('/api/v1/config', () => HttpResponse.json({ dumps_collector_url: '' })));
+    let served = false;
+    server.use(
+      http.get('/api/v1/config', () => {
+        served = true;
+        return HttpResponse.json({ dumps_collector_url: '' });
+      }),
+    );
     const call = firstCall((c) => c.truncated_reason === null, Date.now());
     renderTreePage(treePath(call));
     await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
-    // Give the config request time to settle before asserting an absence.
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // An absence proves nothing while the config is still loading: wait until
+    // it has been served, then let the page render the answer.
+    await waitFor(() => expect(served).toBe(true));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     expect(screen.queryByText(/Open trace/)).toBeNull();
     expect(screen.queryByText(/Logs · Grafana/)).toBeNull();
     expect(screen.getByRole('button', { name: /Download HTML/ })).toBeEnabled();
+  });
+
+  it('says that the links did not load when the config request fails', async () => {
+    server.use(http.get('/api/v1/config', () => new HttpResponse(null, { status: 500 })));
+    const call = firstCall((c) => c.truncated_reason === null, Date.now());
+    renderTreePage(treePath(call));
+    await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
+    expect(await screen.findByRole('button', { name: /Links did not load\. Retry/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Open trace/)).toBeNull();
   });
 
   it('shows the cold-call state for a bare PK outside the hot window', async () => {
