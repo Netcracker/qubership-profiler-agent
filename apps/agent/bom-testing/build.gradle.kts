@@ -19,7 +19,7 @@ dependencies {
         api("com.zaxxer:HikariCP:7.1.0")
         api("io.jaegertracing:jaeger-core:1.8.1")
         api("io.mockk:mockk:1.14.12")
-        api("io.opentelemetry.javaagent:opentelemetry-javaagent:2.32.0")
+        api("io.opentelemetry.javaagent:opentelemetry-javaagent:2.34.0")
         api("io.opentelemetry:opentelemetry-sdk-trace:1.66.0")
         api("io.undertow:undertow-servlet:2.3.27.Final")
         api("io.zipkin.brave:brave:6.3.1")

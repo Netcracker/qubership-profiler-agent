@@ -4,7 +4,7 @@ import { Outlet, useLocation } from 'react-router';
 
 import styles from './app-shell.module.css';
 import { HeaderSlotContext } from './header-slot';
-import { NavRail, screenAt } from './nav-rail';
+import { NavRail, screenAt, useScreens } from './nav-rail';
 import { ThemeSwitch } from './theme-switch';
 
 /**
@@ -17,7 +17,7 @@ export function AppShell() {
   const location = useLocation();
   // State, not a ref: the screen must render again once the slot element exists.
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  const screen = screenAt(location.pathname);
+  const screen = screenAt(location.pathname, useScreens());
 
   return (
     // height (not minHeight): the data screens clamp to the viewport so the

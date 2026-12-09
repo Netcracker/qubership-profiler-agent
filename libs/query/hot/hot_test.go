@@ -235,3 +235,24 @@ func TestCallsLeaseOwnsDecodedRows(t *testing.T) {
 	lease.Release()
 	assert.Equal(t, int64(0), b.Used())
 }
+
+// TestCallsErrorsOmitFilterValues keeps a filter value, which can be a
+// recorded session ID, out of the errors that reach logs and partial_reasons.
+func TestCallsErrorsOmitFilterValues(t *testing.T) {
+	const secret = "session-4bf92f35"
+	q := model.CallsQuery{FromMs: 0, ToMs: 2000, Filters: []model.Condition{{Field: "user.session", Op: model.OpEq, Values: []string{secret}}}}
+	c := NewClient(time.Second, budget.New(1<<20, 50*time.Millisecond, budget.Hooks{}))
+
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `filter "user.session=`+secret+`": bad`, http.StatusBadRequest)
+	}))
+	defer refusing.Close()
+	_, _, err := c.Calls(context.Background(), refusing.URL, q, nil, 10)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), secret, "neither the URL nor the echoed body")
+	assert.Contains(t, err.Error(), "/internal/v1/calls: 400")
+
+	_, _, err = c.Calls(context.Background(), "http://127.0.0.1:1", q, nil, 10)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), secret, "a transport error quotes the URL")
+}
