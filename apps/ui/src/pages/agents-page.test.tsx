@@ -535,7 +535,7 @@ describe('applying changes', () => {
     });
 
     fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
-    await findDialog('Someone else saved this scope first');
+    await findDialog('The config changed');
     expect(await fetchAgentConfig(scope)).toMatchObject({ owner: scope, revision: 15 });
   });
 
@@ -596,7 +596,7 @@ describe('applying changes', () => {
     expect(screen.queryByRole('button', { name: 'Use inherited config' })).not.toBeInTheDocument();
   });
 
-  it('says that someone else saved first, and reloads or keeps the edits', async () => {
+  it('says that the config changed, and reloads or keeps the edits', async () => {
     const scope = 'prod-billing';
     renderAgentsPage(`/agents?scope=${scope}`);
     await screen.findByRole('tab', { name: 'Agents (4)' });
@@ -610,7 +610,7 @@ describe('applying changes', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Apply to 4 agents' }));
-    const dialog = await findDialog('Someone else saved this scope first');
+    const dialog = await findDialog('The config changed');
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -620,7 +620,7 @@ describe('applying changes', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Apply to 4 agents' }));
     fireEvent.click(
-      within(await findDialog('Someone else saved this scope first')).getByRole('button', {
+      within(await findDialog('The config changed')).getByRole('button', {
         name: 'Reload',
       }),
     );
@@ -634,6 +634,41 @@ describe('applying changes', () => {
     const profiling = screen.getByRole('group', { name: 'Profiling' });
     expect(within(profiling).getByRole('switch')).toBeChecked();
     expect(within(profiling).getByRole('spinbutton')).toHaveValue('77');
+  });
+
+  it('adds no history entry when Agents is open as an apply goes through', async () => {
+    const router = renderAgentsPage('/agents?scope=prod-billing');
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }));
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents'));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents');
+
+    void router.navigate(-1);
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing'));
+  });
+
+  it('says that the config changed when the scope it inherits from was saved', async () => {
+    renderAgentsPage('/agents?scope=prod-billing');
+    await screen.findByRole('tab', { name: 'Agents (4)' });
+    await toggleRecording();
+
+    // Someone else saves Default, which prod-billing inherits, at revision 10.
+    const theirs = await fetchAgentConfig('default');
+    await saveAgentConfig('default', {
+      expected_revision: theirs.revision,
+      settings: { ...theirs.settings, min_duration_ms: 77 },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply to 4 agents' }));
+    const dialog = await findDialog('The config changed');
+    expect(dialog).toHaveTextContent('The config that prod-billing uses changed after you opened it');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reload' }));
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(within(screen.getByRole('group', { name: 'Profiling' })).getByRole('spinbutton')).toHaveValue('77');
   });
 
   it('reports a save that fails for another reason and keeps the edits', async () => {
@@ -694,6 +729,23 @@ describe('leaving with unsaved changes', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(router.state.location.search).toBe('?scope=prod-billing');
     release();
+  });
+
+  it('keeps the question about leaving open when an apply goes through meanwhile', async () => {
+    const release = holdApplies();
+    const router = renderAgentsPage('/agents?scope=prod-billing');
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+    await toggleRecording();
+    fireEvent.click(option(await openScopeList(), 'billing-core'));
+    const dialog = await leaveDialog();
+
+    release();
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(router.state.location.search).toBe('?scope=prod-billing');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing%2Fbilling-core'));
   });
 
   it('asks before leaving for another screen', async () => {

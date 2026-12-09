@@ -149,6 +149,18 @@ describe('the Agents screen', () => {
     expect(await within(screen.getByRole('banner')).findByText('Agent configuration')).toBeInTheDocument();
   });
 
+  it('gets its own scope and tab back through the rail', async () => {
+    server.resetHandlers();
+    const agents = '/agents?scope=prod-billing&tab=agents';
+    renderShell(agents);
+
+    fireEvent.click(await screen.findByRole('link', { name: 'Calls' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/calls$/);
+
+    fireEvent.click(screen.getByRole('link', { name: 'Agents' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(agents);
+  });
+
   it('has its own search string, and Calls gets its own back', async () => {
     server.resetHandlers();
     const search = '?from=now-3h&to=now';

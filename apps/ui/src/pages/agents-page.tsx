@@ -133,12 +133,18 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
     agentRows === null || scopeRows === null ? null : countAgentsOwnedBy(scopeRows, agentRows, scope);
 
   const guard = useUnsavedGuard(editor.dirty);
+  // The page as it is when a write answers, not as it was when the write was sent.
+  const now = useRef({ tab, asking: false });
+  now.current = { tab, asking: guard.state === 'blocked' };
 
   // A save or a delete hands the agents a new revision: show them picking it up.
+  // Opening the tab is a navigation, so it is skipped while the page asks about
+  // leaving, which a navigation would cancel, and when Agents is already open,
+  // where it would only add a history entry.
   const showRollout = (): void => {
     refetchAgents();
     refetchScopes();
-    openTab('agents');
+    if (!now.current.asking && now.current.tab !== 'agents') openTab('agents');
   };
   const apply = async (): Promise<void> => {
     if (await editor.apply()) showRollout();
@@ -279,7 +285,7 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
 
       <Modal
         open={editor.conflict}
-        title="Someone else saved this scope first"
+        title="The config changed"
         destroyOnHidden
         closable={false}
         mask={{ closable: false }}
@@ -292,9 +298,9 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
           </Button>,
         ]}
       >
-        The config of {scopeLabel(scope)} changed after you opened it, so your changes were not applied. Reload shows
-        the saved config and discards your changes. Keep editing leaves them on the page, but they cannot be applied
-        until you reload.
+        The config that {scopeLabel(scope)} uses changed after you opened it, so your changes were not applied.
+        Reload shows the saved config and discards your changes. Keep editing leaves them on the page, but they cannot
+        be applied until you reload.
       </Modal>
 
       <Modal

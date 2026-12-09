@@ -32,7 +32,11 @@ export function isAgentConfigEnabled(config: ConfigResponse): boolean {
   return config.features?.agent_config === true;
 }
 
-/** Someone else saved the scope first; the caller reloads or keeps editing. */
+/**
+ * The config in effect for the scope changed after it was loaded: someone saved
+ * or deleted the scope's own config or the one it inherits. The caller reloads
+ * or keeps editing.
+ */
 export function isRevisionConflict(e: unknown): e is ApiError {
   return e instanceof ApiError && e.status === 409 && e.problem?.code === REVISION_CONFLICT_CODE;
 }

@@ -54,8 +54,8 @@ export interface ConfigEditor {
   error: string | null;
   clearError: () => void;
   /**
-   * True after an apply met a newer revision: someone else saved the scope
-   * first. The edits stay, and {@link reload} or {@link dismissConflict} ends it.
+   * True after an apply met a newer revision: the config in effect for the
+   * scope changed after it was loaded. The edits stay, and {@link reload} or {@link dismissConflict} ends it.
    */
   conflict: boolean;
   dismissConflict: () => void;
