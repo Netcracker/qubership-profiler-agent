@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { encodeTree } from '../msgpack/encode';
@@ -101,7 +101,10 @@ describe('RestoredApp', () => {
     expect(screen.getAllByTitle(WIRE.methods[1]!).length).toBeGreaterThan(1);
     // Parameters.
     fireEvent.click(screen.getByRole('tab', { name: 'Parameters' }));
-    expect(screen.getAllByText('req-42').length).toBeGreaterThan(0);
+    // In the Parameters panel itself: the Call Tree panel stays mounted and shows the same value.
+    const params = screen.getByRole('tabpanel', { name: 'Parameters' });
+    const row = within(params).getByText('req-42').closest('tr')!;
+    expect(within(row).getByText('request.id')).toBeInTheDocument();
   });
 
   it('reopens on the tab that was active at export time', () => {
