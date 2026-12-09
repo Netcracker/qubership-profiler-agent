@@ -1,7 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { HttpResponse, http } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ConfigProvider, useConfig } from '../api/use-config';
+import { server } from '../mocks/node';
 import { AppShell } from './app-shell';
 import { HeaderSlot } from './header-slot';
 
@@ -10,36 +13,60 @@ import { HeaderSlot } from './header-slot';
 
 const RAIL_KEY = 'profiler.navRail.collapsed';
 
+/** Answers /config the way a backend without the agent-configuration feature does. */
+function withoutAgentConfig(): void {
+  server.use(http.get('/api/v1/config', () => HttpResponse.json({ dumps_collector_url: '' })));
+}
+
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+// The mock reports the feature. Most cases here are about the two screens every
+// deployment has, so they start without it.
+beforeEach(() => withoutAgentConfig());
 afterEach(() => {
   cleanup();
+  server.resetHandlers();
   vi.restoreAllMocks();
   localStorage.clear();
 });
+afterAll(() => server.close());
 
-/** A stand-in screen that shows where the router is and fills the header slot. */
+/**
+ * A stand-in screen that shows where the router is, fills the header slot, and
+ * shows the state of /config that the rail reads too.
+ */
 function StubScreen({ name }: { name: string }) {
   const location = useLocation();
+  const config = useConfig();
   return (
     <>
       <HeaderSlot>
         <button type="button">{name} control</button>
       </HeaderSlot>
       <output data-testid="location">{`${location.pathname}${location.search}`}</output>
+      <output data-testid="config">{config.kind}</output>
     </>
   );
 }
 
 function renderShell(path: string) {
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route element={<AppShell />}>
-          <Route path="/calls" element={<StubScreen name="Calls" />} />
-          <Route path="/pods" element={<StubScreen name="Pods" />} />
-        </Route>
-      </Routes>
-    </MemoryRouter>,
+    <ConfigProvider>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route element={<AppShell />}>
+            <Route path="/calls" element={<StubScreen name="Calls" />} />
+            <Route path="/pods" element={<StubScreen name="Pods" />} />
+            <Route path="/agents" element={<StubScreen name="Agents" />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    </ConfigProvider>,
   );
+}
+
+/** Resolves once the shell shows /config in the given state. */
+async function configIs(kind: string): Promise<void> {
+  await waitFor(() => expect(screen.getByTestId('config')).toHaveTextContent(kind));
 }
 
 describe('AppShell', () => {
@@ -85,6 +112,53 @@ describe('AppShell', () => {
 
     fireEvent.click(screen.getByRole('link', { name: 'Calls' }));
     expect(screen.getByTestId('location')).toHaveTextContent(`/calls${search}`);
+  });
+});
+
+describe('the Agents screen', () => {
+  it('is in the rail once /config reports the feature', async () => {
+    server.resetHandlers();
+    renderShell('/calls');
+    const rail = screen.getByRole('navigation', { name: 'Screens' });
+    expect(await within(rail).findByRole('link', { name: 'Agents' })).toBeInTheDocument();
+    expect(within(rail).getAllByRole('link')).toHaveLength(3);
+  });
+
+  it('stays out of the rail when /config fails', async () => {
+    server.use(http.get('/api/v1/config', () => new HttpResponse(null, { status: 500 })));
+    renderShell('/calls');
+    await configIs('error');
+    expect(screen.queryByRole('link', { name: 'Agents' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['a backend that predates the flag', { dumps_collector_url: '' }],
+    ['the flag turned off', { dumps_collector_url: '', features: { agent_config: false } }],
+  ])('stays out of the rail of %s', async (_, config) => {
+    server.use(http.get('/api/v1/config', () => HttpResponse.json(config)));
+    renderShell('/calls');
+    await configIs('ready');
+    const rail = screen.getByRole('navigation', { name: 'Screens' });
+    expect(within(rail).queryByRole('link', { name: 'Agents' })).not.toBeInTheDocument();
+    expect(within(rail).getAllByRole('link')).toHaveLength(2);
+  });
+
+  it('is named "Agent configuration" in the header', async () => {
+    server.resetHandlers();
+    renderShell('/agents');
+    expect(await within(screen.getByRole('banner')).findByText('Agent configuration')).toBeInTheDocument();
+  });
+
+  it('has its own search string, and Calls gets its own back', async () => {
+    server.resetHandlers();
+    const search = '?from=now-3h&to=now';
+    renderShell(`/calls${search}`);
+
+    fireEvent.click(await screen.findByRole('link', { name: 'Agents' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/agents$/);
+
+    fireEvent.click(screen.getByRole('link', { name: 'Pods Info' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(`/pods${search}`);
   });
 });
 

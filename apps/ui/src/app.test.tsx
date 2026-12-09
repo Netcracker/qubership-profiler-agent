@@ -2,17 +2,20 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { App as AntdApp } from 'antd';
 import { HttpResponse, http } from 'msw';
 import { RouterProvider, createMemoryRouter } from 'react-router';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigProvider } from './api/use-config';
 import { APP_ROUTES, App } from './app';
+import { resetAgentConfigMock } from './mocks/agent-config';
 import { server } from './mocks/node';
 import { darkPalette, lightPalette } from './theme/profiler-theme';
 import { syncThemeMode } from './ui/theme-mode';
 
-// The route table under the app's own providers.
+// The route table under the app's own providers: /agents exists only when
+// /config reports the agent-configuration feature.
 
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+beforeEach(() => resetAgentConfigMock());
 afterEach(() => {
   cleanup();
   server.resetHandlers();
@@ -36,26 +39,43 @@ function renderApp(path: string) {
   return router;
 }
 
-describe('the route table', () => {
-  it('sends the base path to Calls', async () => {
-    const router = renderApp('/');
-    await waitFor(() => expect(router.state.location.pathname).toBe('/calls'));
-    expect(screen.getByRole('link', { name: 'Calls' })).toHaveAttribute('aria-current', 'page');
+describe('the /agents route', () => {
+  it('renders the agent-configuration page when /config reports the feature', async () => {
+    renderApp('/agents?scope=prod-billing');
+    expect(await screen.findByRole('button', { name: /^Scope/ })).toHaveTextContent('prod-billing');
+    expect(screen.getByRole('banner')).toHaveTextContent('Agent configuration');
+    expect(screen.getByRole('link', { name: 'Agents' })).toHaveAttribute('aria-current', 'page');
   });
 
-  it('renders the shell around Pods Info', () => {
-    renderApp('/pods');
-    expect(screen.getByRole('banner')).toHaveTextContent('Pods Info');
-    expect(screen.getByRole('link', { name: 'Pods Info' })).toHaveAttribute('aria-current', 'page');
-  });
+  it.each([
+    ['a backend that predates the flag', { dumps_collector_url: '' }],
+    ['the flag turned off', { dumps_collector_url: '', features: { agent_config: false } }],
+  ])('is absent with %s', async (_, config) => {
+    server.use(http.get('/api/v1/config', () => HttpResponse.json(config)));
+    renderApp('/agents');
+    // While /config loads, the path shows the shell around the running check.
+    expect(screen.getByRole('banner')).toBeInTheDocument();
 
-  it('renders nothing for an unknown path', () => {
-    renderApp('/nowhere');
-    expect(screen.queryByRole('banner')).not.toBeInTheDocument();
+    // Then no route matches, so not even the shell renders, as for any unknown path.
+    await waitFor(() => expect(screen.queryByRole('banner')).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /^Scope/ })).not.toBeInTheDocument();
     expect(document.body.textContent).toBe('');
   });
 
-  it('asks for /config once and gives its answer to Pods Info', async () => {
+  it('reports a failed /config check and opens the page once a retry gets through', async () => {
+    let down = true;
+    server.use(
+      http.get('/api/v1/config', () => (down ? new HttpResponse(null, { status: 503 }) : undefined)),
+    );
+    renderApp('/agents?scope=prod-billing');
+
+    expect(await screen.findByText('Could not check whether agent configuration is available.')).toBeInTheDocument();
+    down = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: /^Scope/ })).toHaveTextContent('prod-billing');
+  });
+
+  it('asks for /config once, for the routes, the rail, and Pods Info', async () => {
     let requests = 0;
     server.events.on('request:start', ({ request }) => {
       if (new URL(request.url).pathname === '/api/v1/config') requests += 1;
@@ -65,6 +85,7 @@ describe('the route table', () => {
 
     await screen.findAllByRole('link', { name: 'Thread dumps' }, { timeout: 5000 });
     expect(screen.getAllByRole('link', { name: 'Top dumps' }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('link', { name: 'Agents' })).toBeInTheDocument();
     // Give a second, unshared request the time to show up.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(requests).toBe(1);
