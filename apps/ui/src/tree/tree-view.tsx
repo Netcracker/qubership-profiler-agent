@@ -161,6 +161,13 @@ interface TreeViewProps {
    * root holds only part of the call.
    */
   callDurationMs?: number;
+  /**
+   * The method whose own time a row's self time is, when that is not the row's
+   * method. In a caller tree (incoming calls, usages, a hotspot's callers) a
+   * caller row reports the time of the method its path leads to, so the self
+   * time and the bar are labeled with that method. Null keeps the plain labels.
+   */
+  selfOf?: (node: TreeNode) => number | null;
 }
 
 const HEAT_CLASS: Record<Heat, string | undefined> = {
@@ -183,6 +190,7 @@ export function TreeView({
   selectedId: sharedSelectedId,
   onSelect,
   callDurationMs,
+  selfOf,
 }: TreeViewProps) {
   const { message } = App.useApp();
   const dict = useMethodDict(model);
@@ -246,7 +254,10 @@ export function TreeView({
     );
   }, [model, sharedSelectedId]);
 
-  const search = useMemo(() => searchTree(model, query), [model, query]);
+  const search = useMemo(
+    () => searchTree(model, query, callDurationMs ?? model.root.durationMs),
+    [model, query, callDurationMs],
+  );
 
   const rows = useMemo(() => {
     const effectiveExpanded = search === null ? expanded : new Set([...expanded, ...search.expand]);
@@ -393,6 +404,12 @@ export function TreeView({
     const totalShare = formatShare(shareOf(node.durationMs, rootDurationMs));
     const selfShare = formatShare(shareOf(node.selfDurationMs, rootDurationMs));
     const calls = node.selfExecutions;
+    // On a caller row, the self time belongs to the method the path leads to.
+    const ownerIdx = selfOf?.(node) ?? null;
+    const owner =
+      ownerIdx === null || ownerIdx === node.methodIdx
+        ? null
+        : (dict.info(ownerIdx).bareSignature.replace(/\(.*$/, '') || (model.methods[ownerIdx] ?? ''));
     // The badge marks where a category starts; the nodes below inherit it.
     const ownCategory = node.category !== undefined && node.category !== node.parent?.category ? node.category : null;
     // A category can also start on a level this row skips. Its badge goes on
@@ -492,7 +509,11 @@ export function TreeView({
           <span className={highlight.totalBold ? styles.totalBold : styles.total}>{formatDurationMs(node.durationMs)}</span>{' '}
           <span
             className={classNames(styles.dimNumber, HEAT_CLASS[highlight.self])}
-            title={`${selfShare} of the call is spent in this method itself`}
+            title={
+              owner === null
+                ? `${selfShare} of the call is spent in this method itself`
+                : `${owner} spent ${selfShare} of the call in its own code on this path`
+            }
           >
             ({formatDurationMs(node.selfDurationMs)})
           </span>{' '}
@@ -576,7 +597,11 @@ export function TreeView({
         <span className={styles.spacer} />
         <span
           className={styles.shareBar}
-          title={`${totalShare} of the call, ${selfShare} in the method itself`}
+          title={
+            owner === null
+              ? `${totalShare} of the call, ${selfShare} in the method itself`
+              : `${totalShare} of the call in ${owner} on this path, ${selfShare} in its own code`
+          }
         >
           <span className={styles.shareSelf} style={{ width: bar.selfWidth }} />
           <span className={styles.shareChildren} style={{ width: bar.childrenWidth }} />
@@ -670,7 +695,14 @@ export function TreeView({
           <span className={`${styles.swatch} ${styles.shareChildren}`} />
           Time in children
         </span>
-        <label className={styles.switchLabel} title="Draw connectors from a method to the methods it calls">
+        <label
+          className={styles.switchLabel}
+          title={
+            direction === 'bottom-up'
+              ? 'Draw connectors from a method to its callers'
+              : 'Draw connectors from a method to the methods it calls'
+          }
+        >
           <Switch size="small" checked={prefs.treeLines} onChange={(on) => setTreePref('treeLines', on)} />
           Tree lines
         </label>
@@ -712,7 +744,7 @@ export function TreeView({
             </Button>
           </>
         )}
-        <Popover trigger="click" placement="bottomRight" content={<TreeHelp />}>
+        <Popover trigger="click" placement="bottomRight" content={<TreeHelp direction={direction} callerRows={selfOf !== undefined} />}>
           <Button size="small" icon={<QuestionCircleOutlined />} title="How to read this page">
             Help
           </Button>

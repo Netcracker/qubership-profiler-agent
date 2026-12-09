@@ -16,7 +16,14 @@ function Item({ term, children }: { term: ReactNode; children: ReactNode }) {
   );
 }
 
-export function TreeHelp() {
+interface TreeHelpProps {
+  /** Which way the tree grows: in a caller tree the line goes to the callers. */
+  direction?: 'top-down' | 'bottom-up';
+  /** The rows of callers report the time of the method their path leads to. */
+  callerRows?: boolean;
+}
+
+export function TreeHelp({ direction = 'top-down', callerRows = false }: TreeHelpProps = {}) {
   return (
     <div className={styles.help} role="dialog" aria-label="How to read the call tree">
       <div className={styles.title}>How to read the call tree</div>
@@ -35,9 +42,17 @@ export function TreeHelp() {
         <Item term="OrderController.create">The class and the method. Click it to select the row.</Item>
       </div>
       <Item term="Lines on the left">
-        A rounded line runs from a method down to each method it calls. Parameters have no line of their own, because
-        they are not calls.
+        {direction === 'bottom-up'
+          ? 'A rounded line runs from a method down to each method that calls it.'
+          : 'A rounded line runs from a method down to each method it calls.'}{' '}
+        Parameters have no line of their own, because they are not calls.
       </Item>
+      {callerRows ? (
+        <Item term="Caller rows">
+          In this view a caller row reports the time of the method its path leads to, not its own: the self time and
+          the solid part of the bar are that method&apos;s own code on this path. Their tooltips name the method.
+        </Item>
+      ) : null}
       <Item term="Orange, red, bold">
         Numbers that stand out in this call. Self time is orange from {formatShare(SELF_WARN_SHARE)} of the call and
         red from {formatShare(SELF_CRIT_SHARE)}. A call count is orange from {CALLS_WARN} and red from {CALLS_CRIT}. A

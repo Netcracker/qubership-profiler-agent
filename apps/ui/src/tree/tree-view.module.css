@@ -240,10 +240,12 @@
   font-weight: 600;
 }
 
-/* The method label. It shrinks first, so the bar and the percentage stay in view. */
+/* The method label. It shrinks first, so the bar and the percentage stay in view,
+   but not below a readable width: a deep row then grows past the pane, and the
+   list scrolls sideways to it. */
 .signature {
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: 20ch;
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;

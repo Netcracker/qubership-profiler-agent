@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TreeNodeWire, TreeWire } from '../msgpack/tree-wire';
 import { syncTreePrefs } from '../ui/tree-prefs';
 import { buildTreeModel } from './model';
+import { searchTree } from './search';
 import { applyCategories, parseCategoryConfig } from './transforms/categories';
 import { TreeView } from './tree-view';
 import styles from './tree-view.module.css';
@@ -128,6 +129,40 @@ describe('TreeView row layout', () => {
       'title',
       '1,000 calls in this row. If they come from one loop, one batch call could replace them.',
     );
+  });
+
+  it('labels a caller row with the method whose time it reports', () => {
+    // As in Incoming calls of CheckoutFlow.placeOrder: every row reports that method's time.
+    render(<TreeView model={buildTreeModel(wire())} selfOf={() => 1} />);
+    const caller = screen.getByTitle(METHODS[0]!).closest('div')!;
+    expect(within(caller).getByText('(400ms)')).toHaveAttribute(
+      'title',
+      'CheckoutFlow.placeOrder spent 40% of the call in its own code on this path',
+    );
+    expect(within(caller).getByTitle('100% of the call in CheckoutFlow.placeOrder on this path, 40% in its own code')).toBeInTheDocument();
+    // The method's own row keeps the plain labels.
+    const own = screen.getByTitle(METHODS[1]!).closest('div')!;
+    expect(within(own).getByText('(600ms)')).toHaveAttribute('title', '60% of the call is spent in this method itself');
+  });
+
+  it('describes the tree lines by the direction of the tree', () => {
+    const { unmount } = render(<TreeView model={buildTreeModel(wire())} />);
+    expect(screen.getByText('Tree lines').closest('label')).toHaveAttribute(
+      'title',
+      'Draw connectors from a method to the methods it calls',
+    );
+    unmount();
+    render(<TreeView model={buildTreeModel(wire())} direction="bottom-up" />);
+    expect(screen.getByText('Tree lines').closest('label')).toHaveAttribute('title', 'Draw connectors from a method to its callers');
+  });
+
+  it('finds a row by the share it prints, against the whole call', () => {
+    const model = buildTreeModel(wire());
+    const child = model.root.children[0]!;
+    expect(searchTree(model, '60%')!.matched.has(child.id)).toBe(true);
+    // In a derived view the share is of the source call: 600 ms of 6,000 ms.
+    expect(searchTree(model, '10%', 6000)!.matched.has(child.id)).toBe(true);
+    expect(searchTree(model, '60%', 6000)!.matched.has(child.id)).toBe(false);
   });
 
   it('draws the share bar in two parts and prints the share', () => {

@@ -33,6 +33,7 @@ export function HotspotsView({ model, profiles, callDurationMs }: HotspotsViewPr
           initialExpanded={hotspot.initialExpanded}
           computeChildren={(node: TreeNode) => graftIncoming(model, node)}
           callDurationMs={callDurationMs ?? model.root.durationMs}
+          selfOf={hotspotOf}
         />
       </div>
       {zeroSelf > 0 ? (
@@ -43,6 +44,17 @@ export function HotspotsView({ model, profiles, callDurationMs }: HotspotsViewPr
       ) : null}
     </div>
   );
+}
+
+/**
+ * The hotspot a row's time belongs to. A hotspot's callers are grafted under
+ * it with ids from 0 up (graftIncoming), and the hotspot and group rows have
+ * negative ones, so the hotspot is the nearest ancestor with a negative id.
+ */
+function hotspotOf(node: TreeNode): number {
+  let n = node;
+  while (n.id >= 0 && n.parent !== null) n = n.parent;
+  return n.methodIdx;
 }
 
 /** Names a node for op titles: the short signature. */
