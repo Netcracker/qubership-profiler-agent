@@ -109,6 +109,9 @@ describe('conditionsFromLegacyParams', () => {
     expect(convert(`retention_class=long_clean&retention_class=any_error&retention_class=hot&${NO_MIN}`)).toEqual([
       { field: 'retention_class', op: 'in', values: ['long_clean', 'any_error'] },
     ]);
+    expect(convert(`retention_class=long_clean&retention_class=huge_clean&${NO_MIN}`)).toEqual([
+      { field: 'retention_class', op: 'in', values: ['long_clean', 'huge_clean'] },
+    ]);
   });
 
   it('turns q into a quoted method match', () => {

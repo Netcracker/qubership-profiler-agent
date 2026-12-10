@@ -56,14 +56,14 @@ export function TooWideBanner({ problem, conditions, onApply }: TooWideBannerPro
       // Narrows the scan to the long-duration and error retention classes
       // (02 §2.3.2: error_only already prunes to any_error/corrupted, so this
       // stays a retention_class filter rather than also setting error_only —
-      // that would drop the long_clean matches this chip is meant to keep).
+      // that would drop the long_clean and huge_clean matches this chip is meant to keep).
       <Button
         key="long"
         size="small"
         onClick={() =>
           onApply([
             ...withoutField(conditions, 'retention_class'),
-            { field: 'retention_class', op: 'in', values: ['long_clean', 'any_error'] },
+            { field: 'retention_class', op: 'in', values: ['long_clean', 'huge_clean', 'any_error'] },
           ])
         }
       >

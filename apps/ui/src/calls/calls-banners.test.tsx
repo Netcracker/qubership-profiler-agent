@@ -47,7 +47,12 @@ describe('TooWideBanner', () => {
   it('replaces the retention_class condition with the long and errored classes', async () => {
     const { last } = renderTooWide();
     await userEvent.click(screen.getByRole('button', { name: 'Long or errored calls' }));
-    expect(last()).toEqual([POD, SLOW, NOT_ERRORS, { field: 'retention_class', op: 'in', values: ['long_clean', 'any_error'] }]);
+    expect(last()).toEqual([
+      POD,
+      SLOW,
+      NOT_ERRORS,
+      { field: 'retention_class', op: 'in', values: ['long_clean', 'huge_clean', 'any_error'] },
+    ]);
   });
 
   it('lists the estimated scan by class, largest first, and suggests the pod filters', () => {

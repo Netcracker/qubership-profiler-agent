@@ -18,6 +18,7 @@ export const RETENTION_CLASSES = [
   'short_clean',
   'normal_clean',
   'long_clean',
+  'huge_clean',
   'any_error',
   'corrupted',
 ] as const;

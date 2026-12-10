@@ -86,6 +86,7 @@ describe('translateConditions', () => {
 
   it('sends retention_class and intersects several conditions', () => {
     expect(translate('retention_class in long_clean,any_error').params).toEqual({ retentionClasses: ['long_clean', 'any_error'] });
+    expect(translate('retention_class in long_clean,huge_clean').params).toEqual({ retentionClasses: ['long_clean', 'huge_clean'] });
     expect(translate('retention_class in long_clean,any_error', 'retention_class=any_error').params).toEqual({
       retentionClasses: ['any_error'],
     });
