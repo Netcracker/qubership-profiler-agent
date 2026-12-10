@@ -1,6 +1,6 @@
 import { parseDurationMs, parseDurationRange } from '../calls/duration-filter';
 import { fieldDef } from './catalog';
-import { ANY, NONE, isListOperator } from './condition';
+import { isListOperator } from './condition';
 import type { Condition, Operator } from './condition';
 
 // The text form of a condition, as a `filter=` URL parameter carries it. The read contract (agent-access plan §5.1)
@@ -90,10 +90,6 @@ export function validateCondition(c: Condition): string | null {
   if (!isListOperator(c.op) && c.values.length > 1) return `The operator ${c.op} takes one value.`;
   for (const v of c.values) {
     if (v === '' || v.trim() !== v) return `The filter ${c.field} ${c.op} has an empty value.`;
-    if (v === NONE || v === ANY) {
-      if (!def.optional) return `Every call has a ${c.field}, so ${v} does not apply.`;
-      if (c.op !== '=' && c.op !== '!=') return `${v} goes with = or != only.`;
-    }
   }
   const value = c.values[0]!;
   if (def.kind === 'duration') {

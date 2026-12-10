@@ -3,7 +3,8 @@ import { isRetentionClass } from '../api/types';
 import type { RetentionClass } from '../api/types';
 import { parseDurationMs, parseDurationRange } from '../calls/duration-filter';
 import type { NamespaceNode } from '../discovery/group-pods';
-import { ANY, NONE, regexLiteral } from './condition';
+import { fieldDef } from './catalog';
+import { isPresenceMarker, regexLiteral } from './condition';
 import type { Condition, Operator } from './condition';
 import type { PodSelection } from './legacy';
 
@@ -98,7 +99,8 @@ function selectionTuples(selection: PodSelection, namespaces: readonly Namespace
 function valueReason(c: Condition): string | null {
   if (unsupportedReason(c.field, c.op) !== null) return UNSUPPORTED_REASON;
   if (c.values.length === 0) return `The filter ${c.field} ${c.op} needs a value.`;
-  if (c.values.some((v) => v === NONE || v === ANY)) return `The backend cannot match ${c.field} ${c.op} None or Any yet.`;
+  const optional = fieldDef(c.field)?.optional ?? false;
+  if (c.values.some((v) => isPresenceMarker(v, c.op, optional))) return `The backend cannot match ${c.field} ${c.op} None or Any yet.`;
   if (c.field === 'error' && c.values[0] !== 'true') return 'Only error=true can be sent until the backend takes filters.';
   if (c.field === 'retention_class' && !c.values.every(isRetentionClass)) return UNSUPPORTED_REASON;
   if (c.field === 'method' && regexLiteral(c.values[0]!) === null) {

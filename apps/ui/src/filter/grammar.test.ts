@@ -79,6 +79,16 @@ describe('filter grammar', () => {
     expect(parsed('endpoint!=Any')).toEqual({ field: 'endpoint', op: '!=', values: [ANY] });
   });
 
+  // An old `q=Any` link becomes `method=~Any`, a search for the word.
+  it.each([
+    ['method=~Any', { field: 'method', op: '=~', values: ['Any'] }],
+    ['method=~None', { field: 'method', op: '=~', values: ['None'] }],
+    ['pod=None', { field: 'pod', op: '=', values: ['None'] }],
+    ['trace_id=~Any', { field: 'trace_id', op: '=~', values: ['Any'] }],
+  ])('reads %s as a plain value where None and Any are not markers', (text, condition) => {
+    expect(parsed(text)).toEqual(condition);
+  });
+
   it('reads a call parameter as a field', () => {
     expect(parsed('user.tenant=acme')).toEqual({ field: 'user.tenant', op: '=', values: ['acme'] });
   });
@@ -106,8 +116,6 @@ describe('filter grammar', () => {
     ['error=yes', 'is not a value of error'],
     ['duration>fast', 'Enter a duration'],
     ['duration between 2s', 'Enter a range'],
-    ['pod=None', 'does not apply'],
-    ['trace_id=~None', 'goes with = or != only'],
     ['pod=', 'has an empty value'],
     ['pod in a,,b', 'has an empty value'],
     ['pod in a\\', 'ends with a backslash'],

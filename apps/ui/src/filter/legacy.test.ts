@@ -113,6 +113,7 @@ describe('conditionsFromLegacyParams', () => {
 
   it('turns q into a quoted method match', () => {
     expect(convert(`q=Order.place&${NO_MIN}`)).toEqual([{ field: 'method', op: '=~', values: ['Order\\.place'] }]);
+    expect(convert(`q=Any&${NO_MIN}`)).toEqual([{ field: 'method', op: '=~', values: ['Any'] }]);
   });
 
   it('reads and writes a selection, ignoring malformed and repeated entries', () => {

@@ -92,6 +92,11 @@ describe('translateConditions', () => {
     expect(translate('retention_class=long_clean', 'retention_class=any_error').contradiction).toBe(true);
   });
 
+  it('sends the words Any and None in a method search as they are', () => {
+    expect(translate('method=~Any').params).toEqual({ method: 'Any' });
+    expect(translate('method=~None').params).toEqual({ method: 'None' });
+  });
+
   it('sends a plain method word as the substring match', () => {
     expect(translate('method=~OrderService\\.place').params).toEqual({ method: 'OrderService.place' });
     expect(translate('method=~Order.*').skipped).toHaveLength(1);
@@ -102,7 +107,6 @@ describe('translateConditions', () => {
 
   // The grammar rejects these, so they reach the translation only from a caller that builds conditions by hand.
   it.each<[Condition, RegExp]>([
-    [{ field: 'pod', op: '=', values: ['Any'] }, /cannot match pod = None or Any/],
     [{ field: 'retention_class', op: 'in', values: ['long_clean', 'hot'] }, /does not support this filter/],
     [{ field: 'method', op: '=~', values: [] }, /needs a value/],
     [{ field: 'duration', op: '>', values: ['fast'] }, /duration bound cannot be sent/],
