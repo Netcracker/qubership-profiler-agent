@@ -43,12 +43,16 @@
   font-size: 12px;
 }
 
-/* A deep call scrolls here, so the caption under the graph stays in view. */
+/* A deep call scrolls here, so the caption under the graph stays in view.
+   The gutter is reserved even with no scrollbar: the graph's width decides
+   which frames are drawn, so a scrollbar that came and went with the height
+   would show and hide frames in a loop. */
 .scroller {
   flex: 0 1 auto;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 /* The library draws an SVG in here and sizes it; its stylesheet suits a light
