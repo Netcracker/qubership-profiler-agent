@@ -125,6 +125,15 @@ describe('FilterBar', () => {
     expect(onConditions).not.toHaveBeenCalled();
   });
 
+  it('shows the error line for a whole condition typed with a bad duration and keeps the text', async () => {
+    const { input, onConditions } = setup();
+    await userEvent.click(input);
+    await userEvent.type(input, 'duration>slow{Enter}');
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a duration such as 500ms or 2s.');
+    expect(input).toHaveValue('duration>slow');
+    expect(onConditions).not.toHaveBeenCalled();
+  });
+
   it('disables an unsupported field and operator with the reason, and cannot pick them', async () => {
     const { input, onConditions } = setup({ supported: unsupportedReason });
     await userEvent.click(input);

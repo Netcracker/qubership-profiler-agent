@@ -11,6 +11,14 @@ describe('stageView', () => {
     expect(view.items[0]).toMatchObject({ label: 'duration>1s', action: { kind: 'condition' } });
   });
 
+  it('offers a typed condition with a bad value as that condition, not as a method search', () => {
+    const view = stageView({ ...base, text: 'duration>slow' });
+    expect(view.items.map((i) => i.label)).toEqual(['duration>slow']);
+    expect(view.items[0]).toMatchObject({
+      action: { kind: 'condition', condition: { field: 'duration', op: '>', values: ['slow'] } },
+    });
+  });
+
   it('offers a whole call parameter condition when the bar takes call parameters', () => {
     const view = stageView({ ...base, params: true, text: 'user.tenant=acme' });
     expect(view.items[0]).toMatchObject({
