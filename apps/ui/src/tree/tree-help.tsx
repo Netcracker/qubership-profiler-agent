@@ -82,7 +82,7 @@ export function TreeHelp({ direction = 'top-down', callerRows = false }: TreeHel
       </Item>
       <Item term="Flame graph tab">
         The same tree as frames. Width is the share of the call, and a method&apos;s callees sit under it. Click a
-        frame to zoom in on it. A row you select here is selected there too.
+        frame to zoom in on it. Call Tree and Flame graph share the selected method; the other tabs keep their own.
       </Item>
     </div>
   );
