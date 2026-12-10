@@ -38,6 +38,20 @@ describe('TooWideBanner', () => {
     expect(last()).toEqual([POD, NOT_ERRORS, CLEAN, { field: 'duration', op: '>', values: ['500ms'] }]);
   });
 
+  it('keeps the upper duration bound of the query when it sets the lower one', async () => {
+    const onApply = vi.fn<(next: Condition[]) => void>();
+    const atMost: Condition = { field: 'duration', op: '<=', values: ['800ms'] };
+    const range: Condition = { field: 'duration', op: 'between', values: ['100ms..2s'] };
+    render(<TooWideBanner problem={PROBLEM} conditions={[POD, atMost, SLOW, range]} onApply={onApply} />);
+    await userEvent.click(screen.getByRole('button', { name: '>500ms' }));
+    expect(onApply.mock.lastCall?.[0]).toEqual([
+      POD,
+      atMost,
+      { field: 'duration', op: '<=', values: ['2s'] },
+      { field: 'duration', op: '>', values: ['500ms'] },
+    ]);
+  });
+
   it('replaces the error condition with error=true', async () => {
     const { last } = renderTooWide();
     await userEvent.click(screen.getByRole('button', { name: 'Errors only' }));
