@@ -423,6 +423,21 @@ describe('flame graph scale', () => {
     expect(culledFrames(toFlameData(fixture().root, (n) => String(n.methodIdx)), WIDTH).size).toBe(0);
   });
 
+  it('leaves out a frame at the one-pixel cutoff with everything under it', () => {
+    // At 1200 px, A takes exactly one pixel. The library measures it by
+    // subtracting offsets, which can land just above the cutoff.
+    const model = buildTreeModel({
+      v: 1,
+      methods: ['void a.Root.run() (Root.java:1) [a.jar]', 'void a.A.run() (A.java:2) [a.jar]', 'void a.B.run() (B.java:3) [a.jar]'],
+      params: [],
+      root: node(0, 1200, 1199, [node(1, 1, 0, [node(2, 1, 1)])]),
+    });
+    const data = toFlameData(model.root, (n) => String(n.methodIdx));
+    const a = data.children[0]!;
+    expect([...culledFrames(data, WIDTH)]).toEqual(expect.arrayContaining([a, a.children[0]!]));
+    expect(culledFrames(data, WIDTH).has(data)).toBe(false);
+  });
+
   it('keeps tied paths in tree order when one frame past the cap ties with them all', () => {
     // 160 paths of depth 50 are 8,001 frames with the root, every one but the root the same width.
     const data = toFlameData(widePaths(160, 50).root, (n) => String(n.methodIdx));

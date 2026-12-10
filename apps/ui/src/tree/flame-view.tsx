@@ -39,9 +39,11 @@ const MIN_FRAME_PX = 1;
 export const MAX_FRAMES = 8_000;
 
 /**
- * The frames to leave out of a view that spans `datum` across `width` pixels,
- * on top of the ones the library culls at MIN_FRAME_PX. Empty while the frames
- * fit `maxFrames`. Past the cap the widest frames stay, and a tie goes to the
+ * The frames to leave out of a view that spans `datum` across `width` pixels.
+ * It holds every frame at most MIN_FRAME_PX wide with its whole subtree: the
+ * library measures a frame by subtracting floating-point offsets, which can
+ * put a frame counted here as too narrow just above the cutoff, and drawing
+ * it would break the cap. Past `maxFrames` the widest frames stay, and a tie goes to the
  * frame that comes first in the tree's order, so a call of many equal paths
  * keeps some of them whole rather than losing them all at once. A frame is
  * never wider than its parent and comes after it, so a kept frame keeps its
@@ -52,13 +54,25 @@ export const MAX_FRAMES = 8_000;
 export function culledFrames(datum: FlameDatum, width: number, maxFrames = MAX_FRAMES): Set<FlameDatum> {
   const culled = new Set<FlameDatum>();
   if (datum.value <= 0) return culled;
+  const cullSubtree = (d: FlameDatum): void => {
+    const subtree = [d];
+    while (subtree.length > 0) {
+      const s = subtree.pop()!;
+      culled.add(s);
+      for (const child of s.children) subtree.push(child);
+    }
+  };
   const scale = width / datum.value;
-  // The frames the library would draw, in the tree's order.
+  // The frames wide enough to draw, in the tree's order.
   const drawn: FlameDatum[] = [];
   const stack = [datum];
   while (stack.length > 0) {
     const d = stack.pop()!;
-    if (d.value * scale <= MIN_FRAME_PX) continue;
+    if (d.value * scale <= MIN_FRAME_PX) {
+      // A zero-width frame draws nothing whatever the rounding.
+      if (d.value > 0) cullSubtree(d);
+      continue;
+    }
     drawn.push(d);
     for (let i = d.children.length - 1; i >= 0; i--) stack.push(d.children[i]!);
   }
@@ -66,13 +80,7 @@ export function culledFrames(datum: FlameDatum, width: number, maxFrames = MAX_F
   const order = new Map(drawn.map((d, i) => [d, i]));
   const ranked = [...drawn].sort((a, b) => b.value - a.value || order.get(a)! - order.get(b)!);
   for (const d of ranked.slice(maxFrames)) {
-    if (culled.has(d)) continue;
-    const subtree = [d];
-    while (subtree.length > 0) {
-      const s = subtree.pop()!;
-      culled.add(s);
-      for (const child of s.children) subtree.push(child);
-    }
+    if (!culled.has(d)) cullSubtree(d);
   }
   return culled;
 }
