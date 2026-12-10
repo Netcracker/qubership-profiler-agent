@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { pkToPath } from '../api/pk';
+import { ConfigProvider } from '../api/use-config';
 import type { CallJSON } from '../api/types';
 import { server } from '../mocks/node';
 import { callsPage, treeForCall } from '../mocks/synthetic';
@@ -535,6 +536,28 @@ describe('TreePage', () => {
     await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
     expect(await screen.findByRole('button', { name: /Links did not load\. Retry/ })).toBeInTheDocument();
     expect(screen.queryByText(/Open trace/)).toBeNull();
+  });
+
+  it('restores the links when Retry gets the config', async () => {
+    // Only the first request fails; the retry reaches the default handler and its links.
+    server.use(http.get('/api/v1/config', () => new HttpResponse(null, { status: 500 }), { once: true }));
+    const call = firstCall((c) => c.truncated_reason === null, Date.now());
+    render(
+      <AntdApp>
+        <ConfigProvider>
+          <MemoryRouter initialEntries={[treePath(call)]}>
+            <Routes>
+              <Route path="/tree/:pk" element={<TreePage />} />
+            </Routes>
+          </MemoryRouter>
+        </ConfigProvider>
+      </AntdApp>,
+    );
+    await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
+    fireEvent.click(await screen.findByRole('button', { name: /Links did not load\. Retry/ }));
+    expect(await screen.findByText(/Logs · Grafana/, undefined, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByText(/Open trace · Tempo/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Links did not load/ })).toBeNull();
   });
 
   it('shows the cold-call state for a bare PK outside the hot window', async () => {
