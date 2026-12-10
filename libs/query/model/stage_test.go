@@ -48,10 +48,35 @@ func TestParseCallsQueryRejectsWhatStageADoesNotImplement(t *testing.T) {
 		"duration>soon":      "is not a duration",
 		"service":            "has no operator",
 	} {
-		_, detail := ParseCallsQuery(window(text))
+		_, detail := ParsePublicCallsQuery(window(text))
 		assert.Contains(t, detail, message, text)
 		assert.Contains(t, detail, `filter "`+text+`"`, "the detail quotes the condition")
 	}
+}
+
+func TestTheGateNamesWhatTheFieldTakes(t *testing.T) {
+	for text, hint := range map[string]string{
+		"method=x":           "; method takes =~",
+		"service!=billing":   "; service takes = or in",
+		"user.tenant in a,b": "; a call param takes =",
+		"class=Foo":          "; the implemented fields are duration, error, method, namespace, pod, request_id, retention_class, service, trace_id and any call param",
+	} {
+		_, detail := ParsePublicCallsQuery(window(text))
+		assert.Contains(t, detail, hint, text)
+	}
+}
+
+func TestTheInternalParserAcceptsWhatMatcherCompiles(t *testing.T) {
+	// A query service that implements more of the filter model than a
+	// collector forwards such conditions; the collector answers with a page
+	// instead of 400, and query re-checks every row (02 §3).
+	for _, text := range []string{"service!=billing", "pod not in a", "namespace=~prod", "method!~Order", "user.tenant in a,b"} {
+		q, detail := ParseCallsQuery(window(text))
+		assert.Empty(t, detail, text)
+		assert.Len(t, q.Filters, 1, text)
+	}
+	_, detail := ParseCallsQuery(window("duration=1s"))
+	assert.Contains(t, detail, "does not take the operator =", "a malformed condition is still rejected")
 }
 
 func TestValuesSendsTheConditionsWithoutALegacyForm(t *testing.T) {
@@ -159,7 +184,7 @@ func TestCapabilitiesMatchTheGate(t *testing.T) {
 	assert.NotContains(t, caps.Fields, FieldPodTuple)
 	for field, ops := range caps.Fields {
 		for _, op := range ops {
-			assert.NoError(t, checkImplemented(Condition{field, op, []string{"x"}}), "%s %s", field, op)
+			assert.NoError(t, CheckImplemented(Condition{field, op, []string{"x"}}), "%s %s", field, op)
 		}
 	}
 	caps.Fields["service"][0] = OpNe

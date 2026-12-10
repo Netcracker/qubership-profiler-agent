@@ -22,18 +22,22 @@ jobs:
       with:
         persist-credentials: false
     - name: Set up JDK 21
-      uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: zulu
         java-version: 21
         server-id: central
     - name: Generate and submit dependency graph
-      uses: gradle/actions/dependency-submission@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      uses: gradle/actions/dependency-submission@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       with:
         # Profiler plugins do not expose the dependencies to the runtime, so the versions used for the build
         # do not affect the execution. At the same time, we might need to build plugins for different thirdparty
         # versions, so we intentionally exclude :plugins:* projects from the submitted dependencies.
         # :sample-apps:* are pinned to specific framework majors (e.g. Spring Boot 3.x) on purpose and should not
         # generate security alerts for the profiler agent project.
+        # Gradle project paths stay flat even though their directories live under apps/agent/.
+        # Exclude test applications, support libraries, and benchmarks as well.
         dependency-graph-exclude-projects: |
-          :plugins:.*|:sample-apps:.*
+          :(plugins(:.*)?|sample-apps(:.*)?|benchmarks|bom-testing|installer-zip-test|it-.*|jcstress-jupiter-engine|mock-collector|plugin-testkit|test.*)
+        # Tests in production modules also resolve dependencies from test support projects.
+        dependency-graph-exclude-configurations: '(?i).*test.*'

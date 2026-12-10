@@ -11,9 +11,10 @@ import (
 // Filters are the conditions of an operation (02 §2.3.3) in their text form,
 // plus the Service shorthand.
 type Filters struct {
-	// Conditions are sent to the query service unchanged. The client checks
-	// their syntax only, so a field or operator the server gains later works
-	// without a client change.
+	// Conditions are the filter conditions in their text form. Calls sends
+	// them to the query service unchanged after a syntax check, so a field or
+	// operator the server gains later works there without a client change;
+	// Services applies them on the client (see ServicesInput.Filters).
 	Conditions []string
 	// Service is "<namespace>/<service>", shorthand for two conditions.
 	Service string

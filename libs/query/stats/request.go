@@ -51,8 +51,14 @@ type Request struct {
 }
 
 // ParseRequest validates the parameters of GET /api/v1/stats (02 §2.9). The
-// second return is empty on success and the 400 detail otherwise.
+// second return is empty on success and the 400 detail otherwise. Like the
+// public /calls, it rejects a `filter` condition this build does not
+// implement (02 §2.3.4).
 func ParseRequest(params url.Values) (Request, string) {
+	return parseRequest(params, model.ParsePublicCallsQuery)
+}
+
+func parseRequest(params url.Values, parseQuery func(url.Values) (model.CallsQuery, string)) (Request, string) {
 	if params.Has("cursor") {
 		return Request{}, "cursor does not apply to /stats"
 	}
@@ -60,7 +66,7 @@ func ParseRequest(params url.Values) (Request, string) {
 	// condition parser must not see it.
 	callParams := maps.Clone(params)
 	delete(callParams, "order")
-	q, detail := model.ParseCallsQuery(callParams)
+	q, detail := parseQuery(callParams)
 	if detail != "" {
 		return Request{}, detail
 	}
@@ -193,7 +199,9 @@ func ParseInternalRequest(params url.Values) (InternalRequest, string) {
 		// The grid comes from the caller; buckets would only re-derive it.
 		ext.Del("buckets")
 	}
-	r, detail := ParseRequest(ext)
+	// A condition outside the implemented stage is accepted when the
+	// replica can evaluate it, as on /internal/v1/calls (02 §3).
+	r, detail := parseRequest(ext, model.ParseCallsQuery)
 	if detail != "" {
 		return InternalRequest{}, detail
 	}

@@ -14,11 +14,15 @@ type ServicesInput struct {
 	Window Window
 	// Filters may name namespace, service, and pod conditions only: /pods
 	// takes no filter, so the client applies them to the list it gets back.
+	// It accepts the operators /calls accepts on those fields and no others,
+	// so a condition that works here works on Calls too.
 	Filters Filters
 }
 
-// ServicesResult lists the namespaces, services, and pods with profiling data
-// in the window.
+// ServicesResult lists the pod restarts whose observed calls, from the first
+// to the last, span time that overlaps the window, grouped by namespace and
+// service. A restart is listed when its first call is before the window and
+// its last after it, so a listed pod can still have no call in the window.
 type ServicesResult struct {
 	Window     ResolvedWindow `json:"window"`
 	Namespaces []Namespace    `json:"namespaces"`
@@ -55,20 +59,21 @@ type podsResponse struct {
 	PartialReasons []string         `json:"partial_reasons"`
 }
 
-// Services lists what has profiling data in the window: the first step of
-// every investigation, so an agent learns the namespace and service names.
+// Services lists the pod restarts whose observed call range overlaps the
+// window: the first step of every investigation, so an agent learns the
+// namespace and service names.
 func (c *Client) Services(ctx context.Context, in ServicesInput) (ServicesResult, error) {
 	window, err := in.Window.Resolve()
 	if err != nil {
-		return ServicesResult{}, err
+		return ServicesResult{}, invalid(err)
 	}
 	conditions, err := in.Filters.conditions()
 	if err != nil {
-		return ServicesResult{}, err
+		return ServicesResult{}, invalid(err)
 	}
 	match, err := identityMatcher(conditions)
 	if err != nil {
-		return ServicesResult{}, err
+		return ServicesResult{}, invalid(err)
 	}
 	if err := c.authorize(ctx, namespaces(conditions)); err != nil {
 		return ServicesResult{}, err
@@ -121,8 +126,9 @@ func (c *Client) Services(ctx context.Context, in ServicesInput) (ServicesResult
 	return out, nil
 }
 
-// identityMatcher checks that every condition names an identity field and
-// compiles them into a matcher over a row that carries only a PK.
+// identityMatcher checks that every condition names an identity field with
+// an operator the /calls gate accepts (model.CheckImplemented), and compiles
+// them into a matcher over a row that carries only a PK.
 func identityMatcher(conditions []string) (*model.Matcher, error) {
 	q := model.CallsQuery{FromMs: 0, ToMs: 1}
 	for _, text := range conditions {
@@ -134,6 +140,9 @@ func identityMatcher(conditions []string) (*model.Matcher, error) {
 		case "namespace", "service", "pod":
 		default:
 			return nil, errors.Errorf("filter %q: services takes namespace, service, and pod conditions only", text)
+		}
+		if err := model.CheckImplemented(cond); err != nil {
+			return nil, errors.Wrapf(err, "filter %q", text)
 		}
 		q.Filters = append(q.Filters, cond)
 	}

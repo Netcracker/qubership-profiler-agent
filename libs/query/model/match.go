@@ -46,6 +46,9 @@ func podTuple(r *CallRow) string {
 // (02 §2.3.3).
 var TraceIDParams = []string{"trace.id", "brave.trace_id", "X-B3-TraceId"}
 
+// RequestIDParams are the call params the request_id field reads (02 §2.3.3).
+var RequestIDParams = []string{"x-request-id"}
+
 // fields is the field table of 02 §2.3.3. A name outside it is a call param.
 var fields = map[string]fieldDef{
 	"duration":        {kind: kindDuration, ops: durationOps},
@@ -58,7 +61,7 @@ var fields = map[string]fieldDef{
 	"error":           {kind: kindBool, ops: []Op{OpEq}},
 	"retention_class": {kind: kindString, ops: []Op{OpEq, OpNe, OpIn, OpNotIn}, value: func(r *CallRow) string { return r.RetentionClass }},
 	"trace_id":        {kind: kindParam, ops: idOps, params: TraceIDParams},
-	"request_id":      {kind: kindParam, ops: idOps, params: []string{"x-request-id"}},
+	"request_id":      {kind: kindParam, ops: idOps, params: RequestIDParams},
 	FieldPodTuple:     {kind: kindString, ops: []Op{OpIn}, value: podTuple},
 }
 
@@ -116,7 +119,7 @@ func compileCondition(c Condition) (rowPredicate, error) {
 	case kindBool:
 		return compileError(c)
 	case kindDerived:
-		return nil, errors.Errorf("the field %s is not implemented", c.Field)
+		return nil, CheckImplemented(c) // the field is outside every stage built so far
 	case kindString:
 		if c.Field == "retention_class" {
 			for _, v := range c.Values {

@@ -44,12 +44,15 @@ type podsResponse struct {
 	PartialReasons []string         `json:"partial_reasons"`
 }
 
-// configResponse is the /config body: deployment-specific values the UI has
-// no other way to learn, currently just the dumps-collector link-out base
-// (PR 708 review #18). Empty fields mean the feature they back is
-// unavailable in this deployment, not an error.
+// configResponse is the /config body (02 §2.8): the values the UI has no
+// other way to learn, which are the deployment's settings (PR 708 review
+// #18) and what this build implements of the filter model. An empty member
+// means the feature it backs is unavailable, not an error.
 type configResponse struct {
 	DumpsCollectorURL string `json:"dumps_collector_url"`
+	// Links is always an array on the wire, so a client iterates it without
+	// a null check.
+	Links []Link `json:"links"`
 	// FilterCapabilities is what this build implements of the filter model
 	// (02 §2.3.4), so the UI can disable the rest instead of probing.
 	FilterCapabilities model.FilterCapabilities `json:"filter_capabilities"`
@@ -86,11 +89,16 @@ func (s *Service) routes(e *echo.Echo) {
 	}
 }
 
-// handleConfig serves GET /api/v1/config: static, deployment-specific values
-// the UI cannot derive on its own.
+// handleConfig serves GET /api/v1/config: the static values the UI cannot
+// derive on its own.
 func (s *Service) handleConfig(c echo.Context) error {
+	links := s.cfg.Links
+	if links == nil {
+		links = []Link{}
+	}
 	return c.JSON(http.StatusOK, configResponse{
 		DumpsCollectorURL:  s.cfg.DumpsCollectorURL,
+		Links:              links,
 		FilterCapabilities: model.Capabilities(),
 	})
 }
@@ -137,7 +145,7 @@ func (s *Service) handleCalls(c echo.Context) error {
 	band := bands[0].Class // a first page reads the longest band (02 §2.3.5)
 	firstPage := !params.Has("cursor")
 	if firstPage {
-		parsed, errDetail := model.ParseCallsQuery(params)
+		parsed, errDetail := model.ParsePublicCallsQuery(params)
 		if errDetail != "" {
 			return badRequest(c, errDetail)
 		}
@@ -385,7 +393,7 @@ func (s *Service) sendBudgetRejection(c echo.Context, endpoint string, cause err
 	p := problem{Problem: httpproblem.New(http.StatusServiceUnavailable,
 		httpproblem.CodeReadBudgetExhausted, "read memory budget exhausted", detail)}
 	if q != nil {
-		p.SuggestedFilters = suggestedFilters(*q)
+		p.SuggestedFilters = suggestedFilters(*q, true)
 	}
 	if disc != nil {
 		files, totalBytes, byClass := scanEstimate(disc.Files)
@@ -425,10 +433,14 @@ func parseLimit(raw string, cfg Config) (int, string) {
 	return v, ""
 }
 
+// blankKeepsFrozen are the legacy scalar parameters whose blank value counts
+// as not re-sent (02 §2.3.1).
+var blankKeepsFrozen = []string{"from", "to", "duration_min_ms", "duration_max_ms", "error_only"}
+
 // frozenQueryMismatch compares re-sent filter parameters against the frozen
 // query (02 §2.3.1). A re-sent parameter replaces its frozen value and an
-// omitted one keeps it; the result must hold the same window and the same
-// set of conditions, compared in canonical form, and the same order
+// omitted or blank one keeps it; the result must hold the same window and
+// the same set of conditions, compared in canonical form, and the same order
 // (02 §2.3.5).
 func frozenQueryMismatch(frozen url.Values, frozenQ model.CallsQuery, params url.Values) string {
 	merged := url.Values{}
@@ -436,9 +448,12 @@ func frozenQueryMismatch(frozen url.Values, frozenQ model.CallsQuery, params url
 		merged[name] = vs
 	}
 	for name, vs := range frozenParams(params) {
+		if slices.Contains(blankKeepsFrozen, name) && !slices.ContainsFunc(vs, func(v string) bool { return v != "" }) {
+			continue
+		}
 		merged[name] = vs
 	}
-	resent, errDetail := model.ParseCallsQuery(merged)
+	resent, errDetail := model.ParsePublicCallsQuery(merged)
 	if errDetail != "" {
 		return errDetail
 	}

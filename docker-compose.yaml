@@ -9,7 +9,7 @@ services:
   # volume server, filer, S3 gateway, and admin UI in one process. The data
   # directory is not a volume, so the objects die with the container.
   seaweedfs:
-    image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+    image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
     environment:
       # The S3 gateway turns this pair into its admin identity.
       AWS_ACCESS_KEY_ID: profiler
@@ -27,7 +27,8 @@ services:
       retries: 30
 
   collector:
-    image: profiler-backend:dev
+    # A test stack sets PROFILER_BACKEND_IMAGE to build under its own tag.
+    image: ${PROFILER_BACKEND_IMAGE:-profiler-backend:dev}
     build:
       context: .
       dockerfile: apps/profiler-backend/Dockerfile
@@ -54,7 +55,7 @@ services:
     stop_grace_period: 30s
 
   query:
-    image: profiler-backend:dev
+    image: ${PROFILER_BACKEND_IMAGE:-profiler-backend:dev}
     build:
       context: .
       dockerfile: apps/profiler-backend/Dockerfile

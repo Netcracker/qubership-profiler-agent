@@ -1,6 +1,7 @@
 package hotread
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/hotstore"
@@ -34,7 +35,7 @@ func (a *API) handleStats(c echo.Context) error {
 	}
 	agg := stats.NewAggregator(req.Grouping, req.Order, req.MaxGroups, nil)
 	var hashes []uint64
-	err = a.eachCall(req.Query, func(bucket int64, idx *hotstore.CallIndexRow, row *model.CallRow) error {
+	err = a.eachCall(c.Request().Context(), req.Query, func(bucket int64, idx *hotstore.CallIndexRow, row *model.CallRow) error {
 		if uploaded.Uploaded(bucket, idx.PodRestart, idx.CallsWalOffset) {
 			return nil // the cold scan counts its sealed copy
 		}
@@ -61,7 +62,7 @@ func (a *API) handleStats(c echo.Context) error {
 // conditions, with the same SQL pushdown and Go-side matching as /calls,
 // along with its partition bucket and index row. The rows are reused after fn
 // returns.
-func (a *API) eachCall(q model.CallsQuery, fn func(bucket int64, idx *hotstore.CallIndexRow, row *model.CallRow) error) error {
+func (a *API) eachCall(ctx context.Context, q model.CallsQuery, fn func(bucket int64, idx *hotstore.CallIndexRow, row *model.CallRow) error) error {
 	cfg := a.store.Config()
 	buckets, err := a.store.Buckets()
 	if err != nil {
@@ -80,7 +81,7 @@ func (a *API) eachCall(q model.CallsQuery, fn func(bucket int64, idx *hotstore.C
 		// starts strictly below the last ts of this one (see queryCalls).
 		pageToMs := q.ToMs
 		for {
-			idxRows, err := a.store.CallsPage(bucket, q, q.FromMs, pageToMs, statsPageRows)
+			idxRows, err := a.store.CallsPage(ctx, bucket, q, q.FromMs, pageToMs, statsPageRows)
 			if err != nil {
 				return err
 			}

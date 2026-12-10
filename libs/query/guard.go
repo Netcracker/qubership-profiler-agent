@@ -41,19 +41,16 @@ type guardRejection struct {
 // and the error classes, and the cost layer checks every band before it
 // opens (02 §2.3.5).
 func (s *Service) hasNarrowingFilter(q model.CallsQuery) bool {
-	return hasPodFilter(q) || q.Order.ByDuration() || len(s.cold.ClassesFor(q)) < len(model.RetentionClasses)
-}
-
-// hasPodFilter reports a `pod` filter or a namespace, service, or pod
-// condition with = or in, which the guard counts the same way (02 §2.3.2).
-func hasPodFilter(q model.CallsQuery) bool {
-	return q.IdentityFilter()
+	return q.IdentityFilter() || q.Order.ByDuration() || len(s.cold.ClassesFor(q)) < len(model.RetentionClasses)
 }
 
 // suggestedFilters lists the narrowing filters the query does not use yet.
-func suggestedFilters(q model.CallsQuery) []string {
+// Identity filters admit a query past the span layer only: cold object keys
+// carry the hour and the class but no pod (01 §7), so they leave the cost
+// layer's estimate unchanged.
+func suggestedFilters(q model.CallsQuery, identity bool) []string {
 	var out []string
-	if !hasPodFilter(q) {
+	if identity && !q.IdentityFilter() {
 		out = append(out, "pod", "namespace", "service")
 	}
 	if _, ok := q.RetentionClassSet(); !ok {
@@ -106,7 +103,7 @@ func (s *Service) guardSpan(q model.CallsQuery, wideLimit, podLimit time.Duratio
 		return nil
 	}
 	if s.hasNarrowingFilter(q) {
-		if hasPodFilter(q) {
+		if q.IdentityFilter() {
 			return guardPodsSpan(q.FromMs, q.ToMs, podLimit)
 		}
 		return nil
@@ -115,7 +112,7 @@ func (s *Service) guardSpan(q model.CallsQuery, wideLimit, podLimit time.Duratio
 		Layer: guardLayerSpan,
 		Detail: fmt.Sprintf("time span %s exceeds PROFILER_WIDE_RANGE_LIMIT %s and no file-pruning filter is present",
 			spanText(span, overflow), wideLimit),
-		SuggestedFilters: suggestedFilters(q),
+		SuggestedFilters: suggestedFilters(q, true),
 	}
 }
 
@@ -159,7 +156,7 @@ func guardCost(q model.CallsQuery, files []cold.FileRef, maxFiles int, maxBytes 
 		Layer: guardLayerCost,
 		Detail: fmt.Sprintf("estimated scan of %d files / %d bytes exceeds PROFILER_MAX_SCAN_FILES %d / PROFILER_MAX_SCAN_BYTES %d",
 			len(files), totalBytes, maxFiles, maxBytes),
-		SuggestedFilters: suggestedFilters(q),
+		SuggestedFilters: suggestedFilters(q, false),
 		EstimatedFiles:   len(files),
 		EstimatedBytes:   totalBytes,
 		ByClass:          byClass,

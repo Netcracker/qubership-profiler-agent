@@ -146,7 +146,7 @@ func writeNotes(out *errWriter, notes []string) {
 	}
 	out.println("\nNotes:")
 	for _, n := range notes {
-		out.printf("- %s\n", n)
+		out.printf("- %s\n", safe(n))
 	}
 }
 

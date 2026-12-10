@@ -81,15 +81,15 @@ type HotspotsSample struct {
 func (c *Client) Hotspots(ctx context.Context, in HotspotsInput) (HotspotsResult, error) {
 	in, err := in.withDefaults()
 	if err != nil {
-		return HotspotsResult{}, err
+		return HotspotsResult{}, invalid(err)
 	}
 	window, err := in.Window.Resolve()
 	if err != nil {
-		return HotspotsResult{}, err
+		return HotspotsResult{}, invalid(err)
 	}
 	conditions, err := in.Filters.conditions()
 	if err != nil {
-		return HotspotsResult{}, err
+		return HotspotsResult{}, invalid(err)
 	}
 	st, err := c.Stats(ctx, StatsInput{
 		Window: Window{From: window.From, To: window.To}, Filters: Filters{Conditions: conditions},

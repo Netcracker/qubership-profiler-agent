@@ -96,6 +96,8 @@ func TestFrozenQueryMismatch(t *testing.T) {
 		"one parameter of several":  {"duration_min_ms": {"1000"}},
 		"only the paging params":    {"limit": {"5"}, "cursor": {"x"}},
 		"the window as page 1 sent": {"from": {"100"}, "to": {"200"}},
+		"blank legacy scalars": {"from": {""}, "to": {""}, "duration_min_ms": {""}, "duration_max_ms": {""},
+			"error_only": {""}},
 	} {
 		assert.Empty(t, frozenQueryMismatch(frozen, frozenQ, resent), name)
 	}
