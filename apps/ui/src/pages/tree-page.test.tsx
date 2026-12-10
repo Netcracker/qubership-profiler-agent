@@ -268,7 +268,7 @@ describe('TreePage', () => {
     fireEvent.click(rootLabel.closest('[role="button"]')!);
     fireEvent.click(screen.getByRole('tab', { name: 'Flame graph' }));
     expect(screen.getByTestId('search').textContent).toContain('tab=flame');
-    const rootBlock = await screen.findByRole('button', { name: /^CoyoteAdapter\.service · / });
+    const rootBlock = await screen.findByRole('button', { name: /\bCoyoteAdapter\.service\([^)]*\) · / });
     expect(rootBlock).toHaveAttribute('aria-pressed', 'true');
 
     // Select another block; back in the tree its row is selected and the root's is not.

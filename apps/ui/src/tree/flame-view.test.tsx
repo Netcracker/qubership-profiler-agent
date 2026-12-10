@@ -97,28 +97,28 @@ describe('FlameView', () => {
 
   it('draws one frame per node, the whole call on top, sized by its share of the call', () => {
     render(<Harness model={fixture()} />);
-    expect(widthOf(/^Entry\.handle · /)).toBe(WIDTH);
-    expect(frame(/^Entry\.handle · /).getAttribute('transform')).toBe('translate(0,0)');
+    expect(widthOf(/\bEntry\.handle\([^)]*\) · /)).toBe(WIDTH);
+    expect(frame(/\bEntry\.handle\([^)]*\) · /).getAttribute('transform')).toBe('translate(0,0)');
 
-    expect(widthOf(/^ServiceA\.doWork · /)).toBe(WIDTH * 0.5);
-    expect(frame(/^ServiceA\.doWork · /).getAttribute('transform')).toBe('translate(0,28)');
+    expect(widthOf(/\bServiceA\.doWork\([^)]*\) · /)).toBe(WIDTH * 0.5);
+    expect(frame(/\bServiceA\.doWork\([^)]*\) · /).getAttribute('transform')).toBe('translate(0,28)');
     // The next sibling starts where the first one ends.
-    expect(widthOf(/^ServiceB\.other · /)).toBe(WIDTH * 0.4);
-    expect(frame(/^ServiceB\.other · /).getAttribute('transform')).toBe(`translate(${WIDTH * 0.5},28)`);
-    expect(frame(/^Query\.run · /).getAttribute('transform')).toBe('translate(0,56)');
+    expect(widthOf(/\bServiceB\.other\([^)]*\) · /)).toBe(WIDTH * 0.4);
+    expect(frame(/\bServiceB\.other\([^)]*\) · /).getAttribute('transform')).toBe(`translate(${WIDTH * 0.5},28)`);
+    expect(frame(/\bQuery\.run\([^)]*\) · /).getAttribute('transform')).toBe('translate(0,56)');
   });
 
   it('does not draw a frame without width', () => {
     render(<Harness model={fixture()} />);
-    expect(screen.queryByRole('button', { name: /^Tiny\.blip/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /\bTiny\.blip\([^)]*\)/ })).toBeNull();
     expect(document.querySelectorAll('g.frame')).toHaveLength(4);
   });
 
   it('describes a frame in its accessible name, its tooltip, and the readout on hover', () => {
     render(<Harness model={fixture()} />);
     expect(screen.getByText('Hover a frame for its numbers. Click one to zoom in on it and select it.')).toBeInTheDocument();
-    const text = 'ServiceA.doWork · 500ms · 50% of the call · self 200ms · ×1';
-    const serviceA = frame(/^ServiceA\.doWork · /);
+    const text = 's.ServiceA.doWork() · 500ms · 50% of the call · self 200ms · ×1';
+    const serviceA = frame(/\bServiceA\.doWork\([^)]*\) · /);
     expect(serviceA).toHaveAccessibleName(text);
     expect(serviceA.querySelector('title')?.textContent).toBe(text);
 
@@ -128,28 +128,47 @@ describe('FlameView', () => {
     expect(screen.queryByText(text, { selector: 'span' })).toBeNull();
   });
 
+  it('names the package and the arguments in the details, so overloads and same-named classes differ', () => {
+    const wire: TreeWire = {
+      v: 1,
+      methods: [
+        'void e.Entry.handle() (Entry.java:1) [app.jar]',
+        'void a.Codec.write(int) (Codec.java:2) [app.jar]',
+        'void a.Codec.write(long) (Codec.java:3) [app.jar]',
+        'void b.Codec.write(int) (Codec.java:4) [app.jar]',
+      ],
+      params: [],
+      root: node(0, 900, 0, [node(1, 300, 300), node(2, 300, 300), node(3, 300, 300)]),
+    };
+    render(<Harness model={buildTreeModel(wire)} />);
+    for (const name of ['a.Codec.write(int)', 'a.Codec.write(long)', 'b.Codec.write(int)']) {
+      const text = `${name} · 300ms · 33% of the call · self 300ms · ×1`;
+      expect(screen.getByRole('button', { name: text })).toBeInTheDocument();
+    }
+  });
+
   it('keeps the focused frame in the readout when the pointer leaves another frame', async () => {
     const user = userEvent.setup();
     render(<Harness model={fixture()} />);
     await user.tab();
     await user.tab();
-    expect(frame(/^ServiceA\.doWork · /)).toHaveFocus();
-    fireEvent.mouseOver(frame(/^ServiceB\.other · /));
-    expect(screen.getByText(/^ServiceB\.other · 400ms/, { selector: 'span' })).toBeInTheDocument();
-    fireEvent.mouseOut(frame(/^ServiceB\.other · /));
+    expect(frame(/\bServiceA\.doWork\([^)]*\) · /)).toHaveFocus();
+    fireEvent.mouseOver(frame(/\bServiceB\.other\([^)]*\) · /));
+    expect(screen.getByText(/\bServiceB\.other\([^)]*\) · 400ms/, { selector: 'span' })).toBeInTheDocument();
+    fireEvent.mouseOut(frame(/\bServiceB\.other\([^)]*\) · /));
     // Hover ended, focus did not: the readout goes back to the focused frame.
-    expect(screen.getByText(/^ServiceA\.doWork · 500ms/, { selector: 'span' })).toBeInTheDocument();
+    expect(screen.getByText(/\bServiceA\.doWork\([^)]*\) · 500ms/, { selector: 'span' })).toBeInTheDocument();
   });
 
   it('formats the readout from the current model after a rebuild', () => {
     const view = render(<FlameView model={fixture()} selectedId={null} onSelect={() => undefined} />);
-    fireEvent.mouseOver(frame(/^ServiceA\.doWork · /));
-    expect(screen.getByText(/^ServiceA\.doWork · 500ms/, { selector: 'span' })).toBeInTheDocument();
+    fireEvent.mouseOver(frame(/\bServiceA\.doWork\([^)]*\) · /));
+    expect(screen.getByText(/\bServiceA\.doWork\([^)]*\) · 500ms/, { selector: 'span' })).toBeInTheDocument();
     // Adjust duration halves ServiceA while the pointer rests on it.
     const adjusted = fixture();
     applyAdjustments(adjusted, new Map([[1, 0.5]]));
     view.rerender(<FlameView model={adjusted} selectedId={null} onSelect={() => undefined} />);
-    expect(screen.getByText(/^ServiceA\.doWork · 250ms/, { selector: 'span' })).toBeInTheDocument();
+    expect(screen.getByText(/\bServiceA\.doWork\([^)]*\) · 250ms/, { selector: 'span' })).toBeInTheDocument();
   });
 
   it('zooms on a click and selects the node; a second click clears the selection', () => {
@@ -159,36 +178,36 @@ describe('FlameView', () => {
     const serviceA = byMethod(model, 1);
     expect(screen.queryByRole('button', { name: 'Reset zoom' })).toBeNull();
 
-    fireEvent.click(frame(/^ServiceA\.doWork · /));
+    fireEvent.click(frame(/\bServiceA\.doWork\([^)]*\) · /));
     expect(onSelect).toHaveBeenLastCalledWith(serviceA.id);
-    expect(frame(/^ServiceA\.doWork · /)).toHaveAttribute('aria-pressed', 'true');
+    expect(frame(/\bServiceA\.doWork\([^)]*\) · /)).toHaveAttribute('aria-pressed', 'true');
     // The frame now spans the graph, its child scales with it, and its sibling is gone.
-    expect(widthOf(/^ServiceA\.doWork · /)).toBe(WIDTH);
-    expect(widthOf(/^Query\.run · /)).toBe(WIDTH * 0.6);
-    expect(screen.queryByRole('button', { name: /^ServiceB\.other/ })).toBeNull();
+    expect(widthOf(/\bServiceA\.doWork\([^)]*\) · /)).toBe(WIDTH);
+    expect(widthOf(/\bQuery\.run\([^)]*\) · /)).toBe(WIDTH * 0.6);
+    expect(screen.queryByRole('button', { name: /\bServiceB\.other\([^)]*\)/ })).toBeNull();
     // The numbers still describe the whole call.
-    expect(frame(/^ServiceA\.doWork · /)).toHaveAccessibleName(/50% of the call/);
+    expect(frame(/\bServiceA\.doWork\([^)]*\) · /)).toHaveAccessibleName(/50% of the call/);
     // The readout falls back to the selection.
-    expect(screen.getByText(/^ServiceA\.doWork · 500ms/, { selector: 'span' })).toBeInTheDocument();
+    expect(screen.getByText(/\bServiceA\.doWork\([^)]*\) · 500ms/, { selector: 'span' })).toBeInTheDocument();
     // Selecting adds no strip of operations.
     expect(screen.queryByRole('button', { name: 'Incoming calls' })).toBeNull();
 
-    fireEvent.click(frame(/^ServiceA\.doWork · /));
+    fireEvent.click(frame(/\bServiceA\.doWork\([^)]*\) · /));
     expect(onSelect).toHaveBeenLastCalledWith(null);
   });
 
   it('returns to the whole call from the reset link and keeps the selection', () => {
     const onSelect = vi.fn();
     render(<Harness model={fixture()} onSelect={onSelect} />);
-    fireEvent.click(frame(/^ServiceA\.doWork · /));
-    expect(screen.getByText(/^Zoomed in on/)).toHaveTextContent('Zoomed in on ServiceA.doWork.');
+    fireEvent.click(frame(/\bServiceA\.doWork\([^)]*\) · /));
+    expect(screen.getByText(/^Zoomed in on/)).toHaveTextContent('Zoomed in on s.ServiceA.doWork().');
 
     fireEvent.click(screen.getByRole('button', { name: /Reset zoom/ }));
-    expect(widthOf(/^ServiceA\.doWork · /)).toBe(WIDTH * 0.5);
-    expect(frame(/^ServiceB\.other · /)).toBeInTheDocument();
+    expect(widthOf(/\bServiceA\.doWork\([^)]*\) · /)).toBe(WIDTH * 0.5);
+    expect(frame(/\bServiceB\.other\([^)]*\) · /)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Reset zoom/ })).toBeNull();
     expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(frame(/^ServiceA\.doWork · /)).toHaveAttribute('aria-pressed', 'true');
+    expect(frame(/\bServiceA\.doWork\([^)]*\) · /)).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('reaches a frame with the keyboard and zooms on it with Enter', async () => {
@@ -198,15 +217,15 @@ describe('FlameView', () => {
     render(<Harness model={model} onSelect={onSelect} />);
 
     await user.tab();
-    expect(frame(/^Entry\.handle · /)).toHaveFocus();
+    expect(frame(/\bEntry\.handle\([^)]*\) · /)).toHaveFocus();
     await user.tab();
-    expect(frame(/^ServiceA\.doWork · /)).toHaveFocus();
+    expect(frame(/\bServiceA\.doWork\([^)]*\) · /)).toHaveFocus();
     // Focus feeds the readout, the way hover does.
-    expect(screen.getByText(/^ServiceA\.doWork · 500ms/, { selector: 'span' })).toBeInTheDocument();
+    expect(screen.getByText(/\bServiceA\.doWork\([^)]*\) · 500ms/, { selector: 'span' })).toBeInTheDocument();
 
     await user.keyboard('{Enter}');
     expect(onSelect).toHaveBeenLastCalledWith(byMethod(model, 1).id);
-    expect(widthOf(/^ServiceA\.doWork · /)).toBe(WIDTH);
+    expect(widthOf(/\bServiceA\.doWork\([^)]*\) · /)).toBe(WIDTH);
   });
 
   it('zooms on a node selected in the Call Tree tab, without selecting again', () => {
@@ -214,14 +233,14 @@ describe('FlameView', () => {
     const model = fixture();
     const view = render(<FlameView model={model} selectedId={null} onSelect={onSelect} />);
     view.rerender(<FlameView model={model} selectedId={byMethod(model, 2).id} onSelect={onSelect} />);
-    expect(widthOf(/^Query\.run · /)).toBe(WIDTH);
-    expect(frame(/^Query\.run · /)).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.queryByRole('button', { name: /^ServiceB\.other/ })).toBeNull();
+    expect(widthOf(/\bQuery\.run\([^)]*\) · /)).toBe(WIDTH);
+    expect(frame(/\bQuery\.run\([^)]*\) · /)).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: /\bServiceB\.other\([^)]*\)/ })).toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
 
     // From one zoom straight to a frame the first one hid.
     view.rerender(<FlameView model={model} selectedId={byMethod(model, 3).id} onSelect={onSelect} />);
-    expect(widthOf(/^ServiceB\.other · /)).toBe(WIDTH);
+    expect(widthOf(/\bServiceB\.other\([^)]*\) · /)).toBe(WIDTH);
     expect(onSelect).not.toHaveBeenCalled();
   });
 
@@ -229,11 +248,11 @@ describe('FlameView', () => {
     const onSelect = vi.fn();
     const model = fixture();
     render(<Harness model={model} onSelect={onSelect} />);
-    fireEvent.click(frame(/^Entry\.handle · /));
+    fireEvent.click(frame(/\bEntry\.handle\([^)]*\) · /));
     expect(onSelect).toHaveBeenLastCalledWith(model.root.id);
-    expect(frame(/^Entry\.handle · /)).toHaveAttribute('aria-pressed', 'true');
+    expect(frame(/\bEntry\.handle\([^)]*\) · /)).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByRole('button', { name: /Reset zoom/ })).toBeNull();
-    expect(widthOf(/^ServiceB\.other · /)).toBe(WIDTH * 0.4);
+    expect(widthOf(/\bServiceB\.other\([^)]*\) · /)).toBe(WIDTH * 0.4);
   });
 
   it('does not zoom on a node selected in the Call Tree tab that takes no time', () => {
@@ -241,9 +260,9 @@ describe('FlameView', () => {
     const view = render(<FlameView model={model} selectedId={null} onSelect={() => undefined} />);
     // Tiny.blip takes no time, so the graph draws no frame for it.
     view.rerender(<FlameView model={model} selectedId={byMethod(model, 4).id} onSelect={() => undefined} />);
-    expect(screen.getByText(/^Tiny\.blip · /, { selector: 'span' })).toBeInTheDocument();
+    expect(screen.getByText(/\bTiny\.blip\([^)]*\) · /, { selector: 'span' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Reset zoom/ })).toBeNull();
-    expect(widthOf(/^ServiceA\.doWork · /)).toBe(WIDTH * 0.5);
+    expect(widthOf(/\bServiceA\.doWork\([^)]*\) · /)).toBe(WIDTH * 0.5);
   });
 
   it('names a frame by the raw method text when the text is not a Java signature', () => {
@@ -260,10 +279,10 @@ describe('FlameView', () => {
   it('keeps the zoom when the model is rebuilt', () => {
     const first = fixture();
     const view = render(<FlameView model={first} selectedId={null} onSelect={() => undefined} />);
-    fireEvent.click(frame(/^ServiceA\.doWork · /));
+    fireEvent.click(frame(/\bServiceA\.doWork\([^)]*\) · /));
     // Node ids survive a rebuild (Adjust, Setup), so the zoom finds its node again.
     view.rerender(<FlameView model={fixture()} selectedId={null} onSelect={() => undefined} />);
-    expect(widthOf(/^ServiceA\.doWork · /)).toBe(WIDTH);
+    expect(widthOf(/\bServiceA\.doWork\([^)]*\) · /)).toBe(WIDTH);
     expect(screen.getByRole('button', { name: /Reset zoom/ })).toBeInTheDocument();
   });
 
@@ -275,20 +294,20 @@ describe('FlameView', () => {
       return m;
     };
     const view = render(<FlameView model={fixture()} selectedId={null} onSelect={() => undefined} />);
-    fireEvent.click(frame(/^Query\.run · /));
+    fireEvent.click(frame(/\bQuery\.run\([^)]*\) · /));
     view.rerender(<FlameView model={zeroed(2)} selectedId={null} onSelect={() => undefined} />);
     // The nearest ancestor that still takes time spans the graph instead.
-    expect(widthOf(/^ServiceA\.doWork · /)).toBe(WIDTH);
-    expect(screen.getByText(/^Zoomed in on/)).toHaveTextContent('Zoomed in on ServiceA.doWork.');
+    expect(widthOf(/\bServiceA\.doWork\([^)]*\) · /)).toBe(WIDTH);
+    expect(screen.getByText(/^Zoomed in on/)).toHaveTextContent('Zoomed in on s.ServiceA.doWork().');
 
     view.unmount();
 
     const next = render(<FlameView model={fixture()} selectedId={null} onSelect={() => undefined} />);
-    fireEvent.click(frame(/^ServiceB\.other · /));
+    fireEvent.click(frame(/\bServiceB\.other\([^)]*\) · /));
     // Up to the whole call, which needs no zoom: the other branches are back.
     next.rerender(<FlameView model={zeroed(3)} selectedId={null} onSelect={() => undefined} />);
     expect(screen.queryByRole('button', { name: /Reset zoom/ })).toBeNull();
-    expect(widthOf(/^ServiceA\.doWork · /)).toBe(WIDTH * (500 / 600));
+    expect(widthOf(/\bServiceA\.doWork\([^)]*\) · /)).toBe(WIDTH * (500 / 600));
   });
 
   it('colors frames by category and lists the categories in the legend', () => {
@@ -296,8 +315,8 @@ describe('FlameView', () => {
     applyCategories(model, parseCategoryConfig('db db.Query.run'));
     render(<Harness model={model} />);
     // jsdom applies no stylesheet, so the variable stays unresolved and names the choice.
-    expect(fillOf(/^Query\.run · /)).toBe('var(--pf-color-flame-1)');
-    expect(fillOf(/^ServiceB\.other · /)).toBe('var(--pf-color-bar-soft)');
+    expect(fillOf(/\bQuery\.run\([^)]*\) · /)).toBe('var(--pf-color-flame-1)');
+    expect(fillOf(/\bServiceB\.other\([^)]*\) · /)).toBe('var(--pf-color-bar-soft)');
     expect(screen.getByText('db')).toBeInTheDocument();
     expect(screen.getByText('No category')).toBeInTheDocument();
   });
@@ -308,12 +327,12 @@ describe('FlameView', () => {
     const model = fixture();
     applyCategories(model, parseCategoryConfig('db db.Query.run'));
     render(<Harness model={model} />);
-    expect(fillOf(/^Query\.run · /)).toBe('rgb(1, 2, 3)');
+    expect(fillOf(/\bQuery\.run\([^)]*\) · /)).toBe('rgb(1, 2, 3)');
 
     // theme.css would switch the variable with data-theme; the test switches it by hand.
     root.style.setProperty('--pf-color-flame-1', 'rgb(4, 5, 6)');
     act(() => setThemePreference('dark'));
-    expect(fillOf(/^Query\.run · /)).toBe('rgb(4, 5, 6)');
+    expect(fillOf(/\bQuery\.run\([^)]*\) · /)).toBe('rgb(4, 5, 6)');
   });
 });
 

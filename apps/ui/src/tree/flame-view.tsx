@@ -121,25 +121,32 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
   const [hoverId, setHoverId] = useState<number | null>(null);
   const [focusId, setFocusId] = useState<number | null>(null);
 
-  const { names, describe } = useMemo(() => {
-    const cache = new Map<number, string>();
-    const names = (node: TreeNode): string => {
-      let name = cache.get(node.methodIdx);
-      if (name === undefined) {
+  const { names, qualified, describe } = useMemo(() => {
+    const cache = new Map<number, { name: string; qualified: string }>();
+    const lookup = (node: TreeNode): { name: string; qualified: string } => {
+      let entry = cache.get(node.methodIdx);
+      if (entry === undefined) {
         const word = model.methods[node.methodIdx] ?? '';
         const info = parseMethod(word);
-        name = info.bareSignature === '' ? word : info.bareSignature.replace(/\(.*$/, '');
-        cache.set(node.methodIdx, name);
+        entry =
+          info.bareSignature === ''
+            ? { name: word, qualified: word }
+            : { name: info.bareSignature.replace(/\(.*$/, ''), qualified: info.packagePrefix + info.bareSignature };
+        cache.set(node.methodIdx, entry);
       }
-      return name;
+      return entry;
     };
+    /** The frame label: short, to fit a narrow frame. */
+    const names = (node: TreeNode): string => lookup(node).name;
+    /** The details name the package and the argument types, so overloads and same-named classes differ. */
+    const qualified = (node: TreeNode): string => lookup(node).qualified;
     // Shares are of the whole call, also when the graph is zoomed: a zoom
     // changes the picture, not what the numbers mean.
     const callMs = model.root.durationMs;
     const describe = (node: TreeNode): string =>
-      `${names(node)} · ${formatDurationMs(node.durationMs)} · ${formatShare(shareOf(node.durationMs, callMs))} of the call` +
+      `${qualified(node)} · ${formatDurationMs(node.durationMs)} · ${formatShare(shareOf(node.durationMs, callMs))} of the call` +
       ` · self ${formatDurationMs(node.selfDurationMs)} · ×${formatCount(node.selfExecutions)}`;
-    return { names, describe };
+    return { names, qualified, describe };
   }, [model]);
 
   // The library registers its callbacks once; they read the current props here.
@@ -374,7 +381,7 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
       {zoomedNode !== null ? (
         <div className={styles.zoomRow}>
           <span>
-            Zoomed in on <span className="pf-mono">{names(zoomedNode)}</span>.
+            Zoomed in on <span className="pf-mono">{qualified(zoomedNode)}</span>.
           </span>
           <Button size="small" type="link" icon={<UndoOutlined />} onClick={() => zoomQuietly(null)}>
             Reset zoom

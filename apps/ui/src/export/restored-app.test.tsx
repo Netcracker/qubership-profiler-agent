@@ -95,7 +95,7 @@ describe('RestoredApp', () => {
     expect(screen.getByTitle(WIRE.methods[1]!)).toBeInTheDocument();
     // Flame graph.
     fireEvent.click(screen.getByRole('tab', { name: 'Flame graph' }));
-    expect(screen.getByRole('button', { name: /^InvoiceDao\.select · 6ms · 60% of the call/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /\bInvoiceDao\.select\([^)]*\) · 6ms · 60% of the call/ })).toBeInTheDocument();
     // Hotspots: both methods have self time, so both are hotspots.
     fireEvent.click(screen.getByRole('tab', { name: 'Hotspots' }));
     expect(screen.getAllByTitle(WIRE.methods[1]!).length).toBeGreaterThan(1);
@@ -110,7 +110,7 @@ describe('RestoredApp', () => {
   it('reopens on the tab that was active at export time', () => {
     render(<RestoredApp payload={payload({ activeTab: 'flame' })} />);
     expect(screen.getByRole('tab', { name: 'Flame graph' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('button', { name: /^InvoiceService\.handle · / })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /\bInvoiceService\.handle\([^)]*\) · / })).toBeInTheDocument();
   });
 
   it('reopens on a derived tab that was active at export time', () => {
