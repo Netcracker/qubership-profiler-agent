@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp } from 'antd';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -100,6 +100,8 @@ describe('TreeView row layout', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Stats' });
     expect(within(dialog).getByText('Self suspension').closest('tr')!.textContent).toContain('80ms');
     expect(within(dialog).getByText('Total suspension').closest('tr')!.textContent).toContain('120ms');
+    fireEvent.click(within(dialog.closest('.ant-modal')!).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Stats' })).toBeNull());
   });
 
   it('prints total (self) ×calls in front of the label, with the count always shown', () => {
