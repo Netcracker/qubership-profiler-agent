@@ -510,6 +510,50 @@ describe('CallsPage', () => {
     expect(within(alert as HTMLElement).getByText(/collector-2 timed out/)).toBeInTheDocument();
   });
 
+  it('sends the namespace filter as pods once Retry gets the /pods that failed', async () => {
+    server.use(http.get('/api/v1/pods', () => new HttpResponse(null, { status: 503 }), { once: true }));
+    const calls = recordCalls();
+    try {
+      renderCallsPage(`${window15m()}&filter=${encodeURIComponent('namespace=payments')}`);
+      const title = await screen.findByText(/Cannot resolve the namespace, service, and pod filters/, undefined, {
+        timeout: 5000,
+      });
+      expect(calls.urls).toEqual([]);
+
+      await userEvent.click(within(title.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(calls.urls.length).toBeGreaterThan(0), { timeout: 5000 });
+      const pods = calls.urls[0]!.searchParams.getAll('pod');
+      expect(pods.length).toBeGreaterThan(0);
+      expect(pods.every((p) => p.startsWith('payments/'))).toBe(true);
+    } finally {
+      calls.stop();
+    }
+  });
+
+  it('sends the pod of an old pod link while /pods fails', async () => {
+    server.use(http.get('/api/v1/pods', () => new HttpResponse(null, { status: 503 })));
+    const calls = recordCalls();
+    try {
+      renderCallsPage(`${window15m()}&pod=prod/orders/orders-a`);
+      await waitFor(() => expect(calls.urls.length).toBeGreaterThan(0), { timeout: 5000 });
+      expect(calls.urls[0]!.searchParams.getAll('pod')).toEqual(['prod/orders/orders-a']);
+      expect(screen.queryByText(/Cannot resolve the namespace, service, and pod filters/)).not.toBeInTheDocument();
+    } finally {
+      calls.stop();
+    }
+  });
+
+  it('sends every retention class of a link, huge_clean included', async () => {
+    const calls = recordCalls();
+    try {
+      renderCallsPage(`${window15m()}&filter=${encodeURIComponent('retention_class in long_clean,huge_clean')}`);
+      await waitFor(() => expect(calls.urls.length).toBeGreaterThan(0), { timeout: 5000 });
+      expect(calls.urls[0]!.searchParams.getAll('retention_class')).toEqual(['long_clean', 'huge_clean']);
+    } finally {
+      calls.stop();
+    }
+  });
+
   it('applies a picked period immediately, refetching calls without Run query', async () => {
     // Key the returned pod on the requested window's span so the committed
     // (15 min) and the picked (1 h) windows resolve to distinguishable pods,
