@@ -28,6 +28,6 @@ dependencies {
         api("org.mockito:mockito-core:5.24.0")
         api("org.openjdk.jcstress:jcstress-core:0.16")
         api("org.postgresql:postgresql:42.7.15")
-        api("org.springframework.amqp:spring-rabbit:4.1.2")
+        api("org.springframework.amqp:spring-rabbit:4.2.0")
     }
 }
