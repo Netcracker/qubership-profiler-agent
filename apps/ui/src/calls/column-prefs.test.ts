@@ -113,11 +113,12 @@ describe('loadColumnPrefs', () => {
 });
 
 describe('saveColumnPrefs', () => {
-  it('writes version 2 and removes the version 1 entry', () => {
-    localStorage.setItem(V1, JSON.stringify({ order: V1_ORDER, hidden: [], widths: {} }));
+  it('writes version 2 and keeps the version 1 entry for a rollback', () => {
+    const v1 = JSON.stringify({ order: V1_ORDER, hidden: [], widths: {} });
+    localStorage.setItem(V1, v1);
     const prefs = { ...defaultColumnPrefs(), hidden: ['cpu'] };
     saveColumnPrefs(prefs);
-    expect(localStorage.getItem(V1)).toBeNull();
+    expect(localStorage.getItem(V1)).toBe(v1);
     expect(JSON.parse(localStorage.getItem(V2)!)).toEqual(prefs);
     expect(loadColumnPrefs()).toEqual(prefs);
   });
