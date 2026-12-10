@@ -208,7 +208,9 @@ export function FlameView({ model, selectedId, onSelect }: FlameViewProps) {
     const root = rootFrame();
     const spanned = frame ?? root;
     if (spanned === null) return;
-    culled.current = culledFrames(spanned.data, latestWidth.current);
+    // A zoomed view also draws the frames above the zoomed one, faded; they
+    // take their slots from the same cap.
+    culled.current = culledFrames(spanned.data, latestWidth.current, MAX_FRAMES - spanned.depth);
   };
 
   /** Zooms without touching the selection; the library otherwise reports a zoom as a click. */

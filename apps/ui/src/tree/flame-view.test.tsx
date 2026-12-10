@@ -442,6 +442,20 @@ describe('flame graph scale', () => {
     expect(culledFrames(toFlameData(fixture().root, (n) => String(n.methodIdx)), WIDTH).size).toBe(0);
   });
 
+  it('counts the faded frames above a zoomed frame against the cap', () => {
+    // Three frames above Z, and under Z 400 equal paths of 40 frames: 16,001 frames.
+    const path = (level: number): TreeNodeWire => node(level, 10, level === 43 ? 10 : 0, level === 43 ? undefined : [path(level + 1)]);
+    const z = node(3, 4000, 0, Array.from({ length: 400 }, () => path(4)));
+    const methods = Array.from({ length: 44 }, (_, i) => `void a.Z${i}.run() (Z${i}.java:1) [a.jar]`);
+    const model = buildTreeModel({ v: 1, methods, params: [], root: node(0, 4000, 0, [node(1, 4000, 0, [node(2, 4000, 0, [z])])]) });
+    const view = render(<Harness model={model} />);
+    fireEvent.click(screen.getByRole('button', { name: /\ba\.Z3\.run\(\) · / }));
+    expect(screen.getByText(/^Zoomed in on/)).toHaveTextContent('Zoomed in on a.Z3.run().');
+    const frames = view.container.querySelectorAll('g.frame').length;
+    expect(frames).toBeLessThanOrEqual(MAX_FRAMES);
+    expect(frames).toBeGreaterThan(MAX_FRAMES - 50);
+  });
+
   it('leaves out a frame at the one-pixel cutoff with everything under it', () => {
     // At 1200 px, A takes exactly one pixel. The library measures it by
     // subtracting offsets, which can land just above the cutoff.
