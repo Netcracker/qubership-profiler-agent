@@ -774,4 +774,25 @@ describe('TreeView Expand all and Collapse all', () => {
     fireEvent.click(screen.getByRole('button', { name: /Collapse all/ }));
     expect(rowCount(container)).toBe(201);
   });
+
+  it('opens nothing below a top level wider than the budget and says so', async () => {
+    // 20,001 children of the root: the top level alone is past the budget.
+    const flat: TreeWire = {
+      v: 1,
+      methods: ['void a.Root.run() (Root.java:1) [a.jar]', 'void a.Mid.run() (Mid.java:1) [a.jar]', 'void a.Leaf.run() (Leaf.java:1) [a.jar]'],
+      params: [],
+      root: branch(0, 40_002, Array.from({ length: 20_001 }, () => branch(1, 2, [leaf(2, 1)]))),
+    };
+    const { container } = render(
+      <AntdApp>
+        <TreeView model={buildTreeModel(flat)} />
+      </AntdApp>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Expand all/ }));
+    // The root and its children; none of the children opens.
+    expect(rowCount(container)).toBe(20_002);
+    expect(
+      await screen.findByText(/^The top level alone has 20,002 rows, more than 20,000, so nothing below it is expanded\./),
+    ).toBeInTheDocument();
+  });
 });

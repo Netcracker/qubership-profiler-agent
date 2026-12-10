@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { App as AntdApp } from 'antd';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { TreeWire } from '../msgpack/tree-wire';
@@ -89,6 +90,33 @@ describe('HotspotsView', () => {
     fireEvent.click(toggle);
     expect(screen.getAllByTitle(METHODS[2]!)).toHaveLength(2);
     expect(screen.getAllByTitle(METHODS[0]!).length).toBeGreaterThan(1);
+  });
+
+  it('stops Expand all after the callers of 200 methods and says so', async () => {
+    // 201 methods with self time under one root: 201 hotspots, each of whose
+    // callers Expand all would have to find.
+    const leaves = Array.from({ length: 201 }, (_, i) => ({
+      methodIdx: i + 1,
+      durationMs: 1,
+      selfDurationMs: 1,
+      suspensionMs: 0,
+      selfSuspensionMs: 0,
+      executions: 1,
+      selfExecutions: 1,
+    }));
+    const m = buildTreeModel({
+      v: 1,
+      methods: ['void a.Root.run() (Root.java:1) [a.jar]', ...leaves.map((_, i) => `void a.M${i}.run() (M${i}.java:1) [a.jar]`)],
+      params: [],
+      root: { methodIdx: 0, durationMs: 201, selfDurationMs: 0, suspensionMs: 0, selfSuspensionMs: 0, executions: 202, selfExecutions: 1, children: leaves },
+    });
+    render(
+      <AntdApp>
+        <HotspotsView model={m} profiles={computeFlatProfile(m)} />
+      </AntdApp>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Expand all/ }));
+    expect(await screen.findByText(/^Expand all stopped after it found the callers of 200 methods/)).toBeInTheDocument();
   });
 
   it('labels the self time of a group row as the sum over its methods', () => {
