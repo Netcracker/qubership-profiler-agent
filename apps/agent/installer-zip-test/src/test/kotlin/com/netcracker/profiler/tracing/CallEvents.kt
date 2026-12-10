@@ -17,6 +17,11 @@ class CallEvents private constructor(private val events: List<Pair<Int, Any?>>) 
         return events.filter { it.first == tagId }.map { it.second }
     }
 
+    /** The methods whose entry was recorded, in the order they were entered. */
+    fun methodsEntered(): List<String> = events
+        .filter { it.first and DumperConstants.DATA_TYPE_MASK == DumperConstants.DATA_ENTER_RECORD }
+        .map { ProfilerData.resolveMethodId(it.first and DumperConstants.DATA_ID_MASK) }
+
     companion object {
         /**
          * Runs [action] on a fresh buffer and returns the events written while it ran.

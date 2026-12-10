@@ -13,7 +13,7 @@ dependencies {
     api(platform("org.ow2.asm:asm-bom:9.11.1"))
     api(platform("com.google.inject:guice-bom:7.0.0"))
     constraints {
-        api("at.yawk.lz4:lz4-java:1.14.1")
+        api("at.yawk.lz4:lz4-java:1.15.0")
         api("backport-util-concurrent:backport-util-concurrent:3.1")
         api("ch.qos.logback:logback-classic:1.5.35")
         api("ch.qos.logback:logback-core:1.5.35")
@@ -21,7 +21,7 @@ dependencies {
         api("com.google.guava:guava:33.7.2-jre")
         api("com.google.guava:guava:33.7.2-jre")
         api("com.jcraft:jsch:0.1.55")
-        api("io.micrometer:micrometer-core:1.17.2")
+        api("io.micrometer:micrometer-core:1.18.0")
         api("jakarta.servlet:jakarta.servlet-api:6.1.0")
         api("javax:javaee-api:6.0")
         api("net.sf.trove4j:trove4j:3.0.3")
