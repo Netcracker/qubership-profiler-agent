@@ -25,7 +25,7 @@ dependencies {
         api("io.zipkin.brave:brave:6.3.1")
         api("org.jmockit:jmockit-coverage:1.23")
         api("org.jmockit:jmockit:1.50")
-        api("org.mockito:mockito-core:5.24.0")
+        api("org.mockito:mockito-core:5.25.0")
         api("org.openjdk.jcstress:jcstress-core:0.16")
         api("org.postgresql:postgresql:42.7.15")
         api("org.springframework.amqp:spring-rabbit:4.2.0")
