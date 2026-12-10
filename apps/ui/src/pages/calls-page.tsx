@@ -341,6 +341,7 @@ export function CallsPage() {
               virtual={VIRTUAL}
               footer={footer}
               sortNote={sortNote}
+              sortBy={search.order}
             />
           )
         ) : null}
