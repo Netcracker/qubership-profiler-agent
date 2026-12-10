@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { App as AntdApp } from 'antd';
+import { App as AntdApp, ConfigProvider } from 'antd';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TreeNodeWire, TreeWire } from '../msgpack/tree-wire';
@@ -90,10 +90,13 @@ describe('TreeView row layout', () => {
     const w = wire();
     w.root.children![0]!.suspensionMs = 120;
     w.root.children![0]!.selfSuspensionMs = 80;
+    // With motion on, the closing animation never ends in jsdom and the dialog stays mounted.
     render(
-      <AntdApp>
-        <TreeView model={buildTreeModel(w)} />
-      </AntdApp>,
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <AntdApp>
+          <TreeView model={buildTreeModel(w)} />
+        </AntdApp>
+      </ConfigProvider>,
     );
     fireEvent.click(within(screen.getByTitle(METHODS[1]!).closest('div')!).getByTitle('Operations'));
     fireEvent.click(await screen.findByText('Show stats'));

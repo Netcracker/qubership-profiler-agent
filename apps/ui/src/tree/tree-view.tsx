@@ -804,7 +804,7 @@ export function TreeView({
         <pre className={styles.stacktracePre}>{stacktrace}</pre>
       </Modal>
       {/* The same stats as Ctrl+hover, from the row menu: reachable by click, tap, and keyboard. */}
-      <Modal open={statsNode !== null} title="Stats" footer={null} onCancel={() => setStatsNode(null)}>
+      <Modal open={statsNode !== null} title="Stats" footer={null} destroyOnHidden onCancel={() => setStatsNode(null)}>
         {statsNode !== null ? <StatsContent node={statsNode} dict={dict} /> : null}
       </Modal>
       <ParamValueModal target={paramValue} onClose={() => setParamValue(null)} />
