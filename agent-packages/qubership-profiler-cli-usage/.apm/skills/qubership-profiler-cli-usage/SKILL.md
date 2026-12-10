@@ -41,8 +41,9 @@ or `retry_after_seconds` when it sent them.
 ## Filter conditions
 
 `calls`, `hotspots`, `timeline`, and `compare` take repeatable `--filter` conditions; a call must meet all of them.
-Run `profiler calls --help` for the fields and the operators each takes. `services` takes only `namespace`, `service`, and `pod` conditions with `=` or
-`in`. `--service <ns>/<svc>` is shorthand for `namespace=<ns>` and `service=<svc>`.
+Run `profiler calls --help` for the fields and the operators each takes. `services` takes only `namespace`,
+`service`, and `pod` conditions with `=` or `in`. `--service <ns>/<svc>` is shorthand for `namespace=<ns>` and
+`service=<svc>`.
 
 A field or operator the server does not implement fails with an error that names it and what it takes. A name
 outside the built-in fields matches a call parameter of that name, so a misspelled field finds nothing; the empty
