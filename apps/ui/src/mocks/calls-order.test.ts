@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { ApiError } from '../api/client';
+import { comparePk } from '../api/pk';
 import { fetchCallsFirstPage, fetchCallsNextPage } from '../api/endpoints';
 import type { CallJSON } from '../api/types';
 import { server } from './node';
@@ -45,6 +46,25 @@ describe('mock /calls order', () => {
     expect(page.calls.length).toBeGreaterThan(1);
     expectSorted(page.calls, key, asc);
   });
+
+  // An hour spans twelve trace files per pod, so ties can compare file index 9 with 12, which sort apart as text.
+  it.each(['duration_desc', 'start_desc'] as const)(
+    'breaks %s ties on the PK component by component, the same across a page boundary',
+    async (order) => {
+      const hour = { fromMs: NOW - 60 * 60 * 1000, toMs: NOW, order };
+      const whole = await fetchCallsFirstPage({ ...hour, limit: 1000 });
+      const first = await fetchCallsFirstPage({ ...hour, limit: 100 });
+      const second = await fetchCallsNextPage(first.next_cursor!);
+      const paged = [...first.calls, ...second.calls];
+      expect(paged.length).toBeGreaterThan(100);
+      expect(paged.map((c) => c.pk)).toEqual(whole.calls.slice(0, paged.length).map((c) => c.pk));
+      const key = order === 'duration_desc' ? (c: CallJSON) => c.duration_ms : (c: CallJSON) => c.ts_ms;
+      for (let i = 1; i < whole.calls.length; i++) {
+        const [a, b] = [whole.calls[i - 1]!, whole.calls[i]!];
+        if (key(a) === key(b)) expect(comparePk(a.pk, b.pk)).toBeLessThan(0);
+      }
+    },
+  );
 
   it('rejects an order outside the contract', async () => {
     await expect(fetchCallsFirstPage({ ...WINDOW, order: 'pod_desc' })).rejects.toBeInstanceOf(ApiError);
