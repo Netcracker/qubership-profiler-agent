@@ -86,6 +86,7 @@ describe('translateConditions', () => {
       durationMaxMs: 5000,
     });
     expect(translate('duration>5s', 'duration<1s').contradiction).toBe(true);
+    expect(translate('duration>=3s', 'duration<=100ms').contradiction).toBe(true);
   });
 
   it('skips an upper bound /calls cannot express', () => {

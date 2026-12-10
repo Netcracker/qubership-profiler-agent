@@ -88,12 +88,13 @@ export function convertLegacyParams(sp: URLSearchParams): LegacyConversion {
   // The old page sent its 500 ms default when the parameter was absent; 0 meant no lower bound.
   const minMs = readMs(sp.get('duration_min_ms')) ?? LEGACY_DEFAULT_MIN_MS;
   const maxMs = readMs(sp.get('duration_max_ms')) ?? 0;
-  if (minMs > 0 && maxMs > 0) {
+  // A range reads its bounds in either order (02 §2.3), so a minimum above the maximum stays two conditions: the old
+  // page matched no call for it, and so do they.
+  if (minMs > 0 && maxMs > 0 && minMs <= maxMs) {
     out.push({ field: 'duration', op: 'between', values: [`${formatMs(minMs)}..${formatMs(maxMs)}`] });
-  } else if (minMs > 0) {
-    out.push({ field: 'duration', op: '>=', values: [formatMs(minMs)] });
-  } else if (maxMs > 0) {
-    out.push({ field: 'duration', op: '<=', values: [formatMs(maxMs)] });
+  } else {
+    if (minMs > 0) out.push({ field: 'duration', op: '>=', values: [formatMs(minMs)] });
+    if (maxMs > 0) out.push({ field: 'duration', op: '<=', values: [formatMs(maxMs)] });
   }
 
   if (sp.get('error_only') === 'true') out.push({ field: 'error', op: '=', values: ['true'] });

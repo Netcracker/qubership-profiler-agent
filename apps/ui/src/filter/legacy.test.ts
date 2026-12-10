@@ -100,6 +100,13 @@ describe('conditionsFromLegacyParams', () => {
     ]);
   });
 
+  it('keeps a minimum above the maximum as two bounds that match no call', () => {
+    expect(convert('duration_min_ms=3000&duration_max_ms=100')).toEqual([
+      { field: 'duration', op: '>=', values: ['3s'] },
+      { field: 'duration', op: '<=', values: ['100ms'] },
+    ]);
+  });
+
   it('turns error_only into error=true', () => {
     expect(convert(`error_only=true&${NO_MIN}`)).toEqual([{ field: 'error', op: '=', values: ['true'] }]);
     expect(convert(`error_only=false&${NO_MIN}`)).toEqual([]);
