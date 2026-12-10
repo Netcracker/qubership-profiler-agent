@@ -108,6 +108,16 @@ export function CallsPage() {
   const { state: podsState, refetch: refetchPods } = usePods(search.fromMs, search.toMs);
   const namespaces = podsState.kind === 'ready' ? podsState.namespaces : null;
   const values = useMemo(() => podValueSource(namespaces), [namespaces]);
+  // A failed /pods leaves the namespace, service, and pod values empty; the value list says why and offers Retry,
+  // even while no such filter is applied and the page shows no /pods alert.
+  const podsError = podsState.kind === 'error' ? podsState.message : null;
+  const valuesError = useCallback(
+    (field: string) =>
+      podsError !== null && ['namespace', 'service', 'pod'].includes(field)
+        ? `Cannot load the ${field} values from /pods: ${podsError}`
+        : null,
+    [podsError],
+  );
 
   // /calls takes no `filter` parameter yet: the applied conditions travel as today's parameters (plan §4.2.1).
   const translation = useMemo(
@@ -259,6 +269,8 @@ export function CallsPage() {
                   tokenNote={browserNote}
                   tokenReason={tokenReason}
                   values={values}
+                  valuesError={valuesError}
+                  onRetryValues={refetchPods}
                   onRun={run}
                 />
               </div>

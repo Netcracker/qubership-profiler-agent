@@ -134,6 +134,22 @@ describe('FilterBar', () => {
     expect(onConditions).not.toHaveBeenCalled();
   });
 
+  it('says why the values of a field are missing and retries from the value list', async () => {
+    const onRetryValues = vi.fn();
+    const { input } = setup({
+      values: () => [],
+      valuesError: (field) => (field === 'namespace' ? 'Cannot load the namespace values from /pods: HTTP 503' : null),
+      onRetryValues,
+    });
+    await userEvent.click(input);
+    await userEvent.type(input, 'namespace{Enter}{Enter}');
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Cannot load the namespace values from /pods: HTTP 503');
+    await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+    expect(onRetryValues).toHaveBeenCalledTimes(1);
+    expect(input).toHaveFocus();
+  });
+
   it('disables an unsupported field and operator with the reason, and cannot pick them', async () => {
     const { input, onConditions } = setup({ supported: unsupportedReason });
     await userEvent.click(input);

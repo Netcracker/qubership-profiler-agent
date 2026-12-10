@@ -542,6 +542,22 @@ describe('CallsPage', () => {
     }
   });
 
+  it('shows a failed /pods in the namespace value list and loads the values on Retry', async () => {
+    server.use(http.get('/api/v1/pods', () => new HttpResponse(null, { status: 503 }), { once: true }));
+    renderCallsPage(`${window15m()}&order=start_desc`);
+    await rowsLoaded();
+
+    await userEvent.click(filterBar());
+    await userEvent.type(filterBar(), 'namespace{Enter}{Enter}');
+    const alert = await screen.findByText(/Cannot load the namespace values from \/pods/);
+    expect(screen.getAllByTitle('Open the call tree in a new tab').length).toBeGreaterThan(0);
+    await userEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/Cannot load the namespace values/)).not.toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(within(screen.getByRole('listbox')).getAllByRole('option').length).toBeGreaterThan(0);
+  });
+
   it('sends the pod of an old pod link while /pods fails', async () => {
     server.use(http.get('/api/v1/pods', () => new HttpResponse(null, { status: 503 })));
     const calls = recordCalls();
