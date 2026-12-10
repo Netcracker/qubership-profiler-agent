@@ -191,6 +191,7 @@ export function PodsPage() {
               values={values}
               onRun={apply}
               placeholder="Filter pods: pick namespace, service, or pod"
+              label="Filter pods"
             />
           </div>
           {/* Enabled only when there is unapplied work, so grey means "everything is applied". */}

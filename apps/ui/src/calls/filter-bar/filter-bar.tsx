@@ -55,6 +55,8 @@ export interface FilterBarProps {
   /** Ctrl+Enter or Cmd+Enter in the input. */
   onRun?: () => void;
   placeholder?: string;
+  /** The accessible name of the input, which names what the bar filters. */
+  label?: string;
 }
 
 const ALL_SUPPORTED: SupportedPredicate = () => null;
@@ -77,6 +79,7 @@ export function FilterBar({
   params = fields === undefined,
   onRun,
   placeholder,
+  label = 'Filter calls',
 }: FilterBarProps) {
   const listed = fields ?? ALL_FIELDS;
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
@@ -241,7 +244,7 @@ export function FilterBar({
       <input
         className={`${styles.input}${error === null ? '' : ` ${styles.inputError}`}`}
         role="combobox"
-        aria-label="Filter calls"
+        aria-label={label}
         aria-expanded={showList}
         aria-controls={listId}
         aria-autocomplete="list"

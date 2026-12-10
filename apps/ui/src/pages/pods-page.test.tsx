@@ -54,7 +54,7 @@ describe('PodsPage', () => {
   it('offers a period picker and a filter bar, and no rail, without any URL window', async () => {
     renderPodsPage('/pods');
     expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'Filter calls' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Filter pods' })).toBeInTheDocument();
     expect(screen.queryByRole('tree')).not.toBeInTheDocument();
     expect(document.querySelector('aside')).toBeNull();
     expect(screen.getByText('Pick a time range to see pods.')).toBeInTheDocument();
@@ -79,7 +79,7 @@ describe('PodsPage', () => {
     await waitFor(() => expect(screen.getAllByRole('row').length).toBeGreaterThan(1), { timeout: 5000 });
     expect(screen.getAllByRole('row').slice(1).some((row) => !row.textContent!.includes('/billing/'))).toBe(true);
 
-    const bar = screen.getByRole('combobox', { name: 'Filter calls' });
+    const bar = screen.getByRole('combobox', { name: 'Filter pods' });
     await userEvent.click(bar);
     await userEvent.type(bar, 'service{Enter}');
     // The table filters by pod tuples, so only = and in can be picked.
