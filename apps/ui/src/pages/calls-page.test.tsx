@@ -444,6 +444,18 @@ describe('CallsPage', () => {
     }
   });
 
+  it('replaces an applied trace_id condition with the picked ID instead of adding one', async () => {
+    renderCallsPage(`${window15m()}&filter=${encodeURIComponent('trace_id=Any')}`);
+    await rowsLoaded();
+    const pick = screen.getAllByTitle(/^Filter by trace_id /)[0]!;
+    const id = pick.getAttribute('title')!.replace('Filter by trace_id ', '');
+    await userEvent.click(pick);
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`filter=trace_id=${id}`));
+    const filters = new URLSearchParams(screen.getByTestId('location').textContent!).getAll('filter');
+    expect(filters.filter((f) => f.startsWith('trace_id'))).toEqual([`trace_id=${id}`]);
+    expect(screen.queryByRole('button', { name: 'Remove the filter trace_id = Any' })).not.toBeInTheDocument();
+  });
+
   it('keeps the loaded pages when a trace ID from a later page is picked', async () => {
     const calls = recordCalls();
     try {
