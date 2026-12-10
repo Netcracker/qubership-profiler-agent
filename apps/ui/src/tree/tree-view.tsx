@@ -1,20 +1,24 @@
-import { EyeOutlined, MoreOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Dropdown, Input, Modal, Space, Tag, Typography, theme } from 'antd';
+import { EyeOutlined, MinusSquareOutlined, PlusSquareOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Dropdown, Input, Modal, Popover, Switch, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { formatCount, formatDurationMs } from '../calls/format';
+import { setTreePref, useTreePrefs } from '../ui/tree-prefs';
 import { useElementHeight } from '../ui/use-element-height';
 import { parseMethod } from './method-info';
 import type { MethodInfo } from './method-info';
-import { totalExecutions } from './model';
-import type { TreeModel, TreeNode } from './model';
+import { chainEnd, findNodeById, totalExecutions } from './model';
+import type { CategoryDef, TreeModel, TreeNode } from './model';
 import { detectLanguage, InlineHighlight, ParamValueModal } from './param-value-viewer';
 import type { ParamValueTarget } from './param-value-viewer';
+import { formatShare, rowHighlight, shareBar, shareOf } from './row-metrics';
+import type { Heat } from './row-metrics';
 import { searchTree } from './search';
 import { stacktraceText } from './stacktrace';
+import { TreeHelp } from './tree-help';
 import { VirtualList } from './virtual-list';
-import { buildRows, expandLarge, initialExpansion } from './visible-rows';
+import { buildRows, expandAll, expandLarge, guideCells, initialExpansion } from './visible-rows';
 import type { NodeRow, ParamRow, TreeRow } from './visible-rows';
 import styles from './tree-view.module.css';
 
@@ -23,9 +27,22 @@ import styles from './tree-view.module.css';
 // Ctrl+hover stats, and the per-row operations (stacktrace and mark-red now;
 // the transform-backed operations land with 5.3).
 
-const ROW_HEIGHT = 26;
+const ROW_HEIGHT = 28;
+
+const GUIDE_CLASS = {
+  none: undefined,
+  pass: styles.guidePass,
+  tee: styles.guideTee,
+  end: styles.guideEnd,
+};
 /** Size guard (07 §5.4): bound the auto-expansion, never freeze the tab. */
 export const ROW_BUDGET = 20_000;
+/**
+ * The most lazy nodes (hotspot methods whose callers are not built yet) one
+ * Expand all builds. Each scans the source tree, about 2.5 ms on a large call,
+ * so the limit keeps a click under about half a second.
+ */
+export const LAZY_EXPAND_LIMIT = 200;
 
 interface MethodDict {
   info: (idx: number) => MethodInfo;
@@ -131,14 +148,57 @@ interface TreeViewProps {
   initialExpanded?: ReadonlySet<number>;
   /** Builds a `notComputed` node's children right before it expands. */
   computeChildren?: (node: TreeNode) => void;
+  /**
+   * The selected node's id, when the page owns the selection and shares it
+   * with another view. Left out, the tree keeps a selection of its own.
+   */
+  selectedId?: number | null;
+  onSelect?: (id: number | null) => void;
+  /**
+   * The whole call's duration: the denominator of every share, highlight, and
+   * bar. Defaults to the root of `model`. A derived view (incoming or outgoing
+   * calls, usages, local hotspots) passes its source call's, because its own
+   * root holds only part of the call.
+   */
+  callDurationMs?: number;
+  /**
+   * The method whose own time a row's self time is, when that is not the row's
+   * method. In a caller tree (incoming calls, usages, a hotspot's callers) a
+   * caller row reports the time of the method its path leads to, so the self
+   * time and the bar are labeled with that method. 'group' marks a row whose
+   * self time sums the self time of several methods, such as a Hotspots
+   * category. Null keeps the plain labels.
+   */
+  selfOf?: (node: TreeNode) => number | 'group' | null;
 }
 
-export function TreeView({ model, direction = 'top-down', onCapped, ops, initialExpanded, computeChildren }: TreeViewProps) {
+const HEAT_CLASS: Record<Heat, string | undefined> = {
+  none: undefined,
+  warn: styles.heatWarn,
+  crit: styles.heatCrit,
+};
+
+function classNames(...names: (string | false | undefined)[]): string {
+  return names.filter(Boolean).join(' ');
+}
+
+export function TreeView({
+  model,
+  direction = 'top-down',
+  onCapped,
+  ops,
+  initialExpanded,
+  computeChildren,
+  selectedId: sharedSelectedId,
+  onSelect,
+  callDurationMs,
+  selfOf,
+}: TreeViewProps) {
   const { message } = App.useApp();
-  const { token } = theme.useToken();
   const dict = useMethodDict(model);
-  const [containerRef, height] = useElementHeight<HTMLDivElement>(480);
+  const [containerRef, height, heightMeasured] = useElementHeight<HTMLDivElement>(480);
   const ctrlHeld = useCtrlHeld();
+  const prefs = useTreePrefs();
 
   const initial = useMemo(
     () =>
@@ -161,9 +221,45 @@ export function TreeView({ model, direction = 'top-down', onCapped, ops, initial
   const [query, setQuery] = useState('');
   const [hoverNode, setHoverNode] = useState<TreeNode | null>(null);
   const [stacktrace, setStacktrace] = useState<string | null>(null);
+  const [statsNode, setStatsNode] = useState<TreeNode | null>(null);
   const [paramValue, setParamValue] = useState<ParamValueTarget | null>(null);
+  const [ownSelectedId, setOwnSelectedId] = useState<number | null>(null);
+  const selectedId = sharedSelectedId !== undefined ? sharedSelectedId : ownSelectedId;
 
-  const search = useMemo(() => searchTree(model, query), [model, query]);
+  const toggleSelected = (node: TreeNode): void => {
+    (onSelect ?? setOwnSelectedId)(selectedId === node.id ? null : node.id);
+  };
+
+  // A selection made in another view (the flame graph) can sit under a closed
+  // node or inside a skipped chain. Open the way to it, so the row exists when
+  // this tab shows next. A row selected here is on screen already, and both
+  // updates are then no-ops.
+  useEffect(() => {
+    if (sharedSelectedId === undefined || sharedSelectedId === null) return;
+    const target = findNodeById(model.root, sharedSelectedId);
+    if (target === null) return;
+    const ancestors: TreeNode[] = [];
+    for (let n = target.parent; n !== null; n = n.parent) ancestors.push(n);
+    const path = new Set<TreeNode>([target, ...ancestors]);
+    // A chain head shows the children of its chain end. It hides the target
+    // when the target is the end itself or branches off before it.
+    const hiding = ancestors.filter((a) => {
+      if (a.collapseLevels === 0) return false;
+      const end = chainEnd(a, a.collapseLevels);
+      return end === target || !path.has(end);
+    });
+    setExpanded((prev) =>
+      ancestors.every((a) => prev.has(a.id)) ? prev : new Set([...prev, ...ancestors.map((a) => a.id)]),
+    );
+    setRevealedChains((prev) =>
+      hiding.every((a) => prev.has(a.id)) ? prev : new Set([...prev, ...hiding.map((a) => a.id)]),
+    );
+  }, [model, sharedSelectedId]);
+
+  const search = useMemo(
+    () => searchTree(model, query, callDurationMs ?? model.root.durationMs),
+    [model, query, callDurationMs],
+  );
 
   const rows = useMemo(() => {
     const effectiveExpanded = search === null ? expanded : new Set([...expanded, ...search.expand]);
@@ -173,6 +269,18 @@ export function TreeView({ model, direction = 'top-down', onCapped, ops, initial
       search !== null,
     );
   }, [model, expanded, revealedChains, expandedParams, search]);
+
+  // Only a shared selection asks for a scroll: one made in this tab is under the pointer.
+  const ensureVisible = useMemo(
+    () =>
+      sharedSelectedId === undefined || sharedSelectedId === null
+        ? undefined
+        : {
+            key: sharedSelectedId,
+            index: rows.findIndex((r) => r.kind === 'node' && r.node.id === sharedSelectedId),
+          },
+    [rows, sharedSelectedId],
+  );
 
   const toggleNode = (row: NodeRow): void => {
     // Lazy children (hotspots): build them before the expansion walks them.
@@ -244,51 +352,129 @@ export function TreeView({ model, direction = 'top-down', onCapped, ops, initial
     });
   };
 
-  const scale = model.root.durationMs > 0 ? 60 / model.root.durationMs : 0;
+  /** Opens the whole tree, breadth first, as far as the row budget and the lazy-node limit allow. */
+  const expandEverything = (): void => {
+    const result = expandAll(model.root, ROW_BUDGET, {
+      revealedChains,
+      expandedParams,
+      computeChildren,
+      lazyLimit: LAZY_EXPAND_LIMIT,
+    });
+    setExpanded(result.expanded);
+    if (result.stoppedBy === 'rows') {
+      void message.warning(
+        `The tree has more than ${formatCount(ROW_BUDGET)} rows, so it is expanded only that far, level by level. ` +
+          'Expand the remaining branches by hand.',
+      );
+    } else if (result.stoppedBy === 'root-rows') {
+      void message.warning(
+        `The top level alone has ${formatCount(result.rows)} rows, more than ${formatCount(ROW_BUDGET)}, so nothing ` +
+          'below it is expanded. Expand the branches you need by hand.',
+      );
+    } else if (result.stoppedBy === 'lazy') {
+      void message.warning(
+        `Expand all stopped after it found the callers of ${formatCount(LAZY_EXPAND_LIMIT)} methods, to keep the page ` +
+          'responsive. Expand the remaining methods by hand.',
+      );
+    }
+  };
+
+  /** Closes everything under the root; the root's children stay in view. */
+  const collapseEverything = (): void => {
+    setExpanded(new Set([model.root.id]));
+  };
+
+  const rootDurationMs = callDurationMs ?? model.root.durationMs;
+
+  /** The indent of a row. The cells keep their width with the lines switched off. */
+  const renderGuides = (row: TreeRow): ReactNode => (
+    <span className={styles.guides}>
+      {guideCells(row).map((cell, i) => (
+        <span key={i} className={classNames(styles.guide, prefs.treeLines && GUIDE_CLASS[cell])} />
+      ))}
+    </span>
+  );
 
   const renderNodeRow = (row: NodeRow): ReactNode => {
     const { node } = row;
     const info = dict.info(node.methodIdx);
-    const barWidth = Math.min(60, node.durationMs * scale);
     const isMatch = search !== null && search.matched.has(node.id);
-    const content = (
+    const isSelected = selectedId === node.id;
+    // Always on, with no switch: the numbers that stand out in this call (09 §3.3).
+    const highlight = rowHighlight(node, rootDurationMs);
+    const bar = shareBar(node, rootDurationMs);
+    const totalShare = formatShare(shareOf(node.durationMs, rootDurationMs));
+    const selfShare = formatShare(shareOf(node.selfDurationMs, rootDurationMs));
+    const calls = node.selfExecutions;
+    // On a caller row, the self time belongs to the method the path leads to.
+    const ownerIdx = selfOf?.(node) ?? null;
+    const isGroup = ownerIdx === 'group';
+    const owner =
+      ownerIdx === null || ownerIdx === 'group' || ownerIdx === node.methodIdx
+        ? null
+        : (dict.info(ownerIdx).bareSignature.replace(/\(.*$/, '') || (model.methods[ownerIdx] ?? ''));
+    // The badge marks where a category starts; the nodes below inherit it.
+    const ownCategory = node.category !== undefined && node.category !== node.parent?.category ? node.category : null;
+    // A category can also start on a level this row skips. Its badge goes on
+    // this row, or no visible row would show that the rule matched.
+    const skippedCategories: CategoryDef[] = [];
+    for (let n = node, i = 0; i < row.skippedLevels && n.children.length > 0; i++) {
+      n = n.children[0]!;
+      if (n.category !== undefined && n.category !== n.parent?.category) skippedCategories.push(n.category);
+    }
+    return (
       <div
-        className={styles.row}
-        style={{
-          paddingLeft: row.depth * 16,
-          background: marked.has(node.id) ? token.colorErrorBg : isMatch ? token.colorWarningBg : node.category?.color,
-        }}
+        className={classNames(
+          styles.row,
+          isSelected && styles.rowSelected,
+          marked.has(node.id) && styles.rowMarked,
+          search !== null && !isMatch && styles.rowDim,
+        )}
         onMouseEnter={() => setHoverNode(node)}
         onMouseLeave={() => setHoverNode((cur) => (cur?.id === node.id ? null : cur))}
       >
-        <Button
-          size="small"
-          type="text"
-          className={styles.iconBtn}
-          disabled={!row.hasChildren}
-          aria-label={row.hasChildren ? (row.expanded ? 'Collapse node' : 'Expand node') : undefined}
-          aria-hidden={row.hasChildren ? undefined : true}
-          onClick={() => toggleNode(row)}
-        >
-          {row.hasChildren ? (row.expanded ? '−' : '+') : '·'}
-        </Button>
+        {renderGuides(row)}
+        {row.hasChildren ? (
+          <button
+            type="button"
+            className={styles.iconBtn}
+            aria-label={row.expanded ? 'Collapse node' : 'Expand node'}
+            aria-expanded={row.expanded}
+            onClick={() => toggleNode(row)}
+          >
+            <svg
+              className={classNames(styles.icon, !row.expanded && styles.caretClosed)}
+              width="10"
+              height="10"
+              viewBox="0 0 12 12"
+              aria-hidden="true"
+            >
+              <path d="M2.5 4.5 6 8l3.5-3.5" />
+            </svg>
+          </button>
+        ) : (
+          <span className={styles.iconSlot} />
+        )}
         <Dropdown
           trigger={['click']}
           menu={{
             items: [
-              { key: 'stacktrace', label: 'Get stacktrace' },
-              { key: 'mark', label: marked.has(node.id) ? 'Unmark red' : 'Mark red' },
-              { type: 'divider' },
               { key: 'incoming', label: 'Incoming calls', disabled: ops === undefined },
               { key: 'outgoing', label: 'Outgoing calls', disabled: ops === undefined },
+              { key: 'stacktrace', label: 'Get stacktrace' },
+              { key: 'stats', label: 'Show stats' },
+              { type: 'divider' },
               { key: 'usages', label: 'Find usages', disabled: ops === undefined },
               { key: 'local', label: 'Local hotspots', disabled: ops === undefined },
               { key: 'adjust', label: 'Adjust duration', disabled: ops === undefined },
               { key: 'category', label: 'Add category', disabled: ops === undefined },
+              { key: 'mark', label: marked.has(node.id) ? 'Unmark red' : 'Mark red' },
             ],
             onClick: ({ key }) => {
               if (key === 'stacktrace') {
                 setStacktrace(stacktraceText(model, node));
+              } else if (key === 'stats') {
+                setStatsNode(node);
               } else if (key === 'mark') {
                 setMarked((prev) => {
                   const next = new Set(prev);
@@ -309,65 +495,127 @@ export function TreeView({ model, direction = 'top-down', onCapped, ops, initial
         >
           {/* A kebab icon reads as an actions menu; the old UI's direction
               arrow alone was easy to mistake for a tree marker (PR 708
-              review #19). Left of the bar, so it never scrolls away. */}
-          <Button
-            size="small"
-            type="text"
+              review #19). Left of the numbers, so it never scrolls away. */}
+          <button
+            type="button"
             title="Operations"
             aria-label={`Open node operations${direction === 'bottom-up' ? ' (bottom-up view)' : ''}`}
-            className={styles.iconBtnMuted}
+            aria-haspopup="menu"
+            className={styles.iconBtn}
           >
-            <MoreOutlined />
-          </Button>
+            <svg className={styles.icon} width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M6 2.5v.01M6 6v.01M6 9.5v.01" strokeWidth="2" />
+            </svg>
+          </button>
         </Dropdown>
-        {row.skippedLevels > 0 ? (
-          <Tag
-            className={styles.chainTag}
-            title={`${row.skippedLevels} pass-through level${row.skippedLevels > 1 ? 's' : ''} skipped — click to reveal`}
-            onClick={() => revealChain(row)}
+        <span className={`pf-mono ${styles.numbers}`}>
+          <span className={highlight.totalBold ? styles.totalBold : styles.total}>{formatDurationMs(node.durationMs)}</span>{' '}
+          <span
+            className={classNames(styles.dimNumber, HEAT_CLASS[highlight.self])}
+            title={
+              isGroup
+                ? `${selfShare} of the call is self time summed over the methods in this group`
+                : owner === null
+                ? `${selfShare} of the call is spent in this method itself`
+                : `${owner} spent ${selfShare} of the call in its own code on this path`
+            }
           >
-            ⤵{row.skippedLevels}
-          </Tag>
-        ) : node.collapseLevels > 0 && revealedChains.has(node.id) && search === null ? (
-          <Tag
-            className={styles.chainTag}
-            title={`${node.collapseLevels} pass-through level${node.collapseLevels > 1 ? 's' : ''} revealed — click to fold back`}
-            onClick={() => collapseChain(row)}
+            ({formatDurationMs(node.selfDurationMs)})
+          </span>{' '}
+          <span
+            className={classNames(styles.dimNumber, HEAT_CLASS[highlight.calls])}
+            title={
+              highlight.calls === 'none'
+                ? `Called ${formatCount(calls)} time${calls === 1 ? '' : 's'}`
+                : `${formatCount(calls)} calls in this row. If they come from one loop, one batch call could replace them.`
+            }
           >
-            ⤴{node.collapseLevels}
-          </Tag>
-        ) : null}
-        {barWidth >= 0.6 ? (
-          <span className={styles.durationBar} style={{ width: barWidth }} />
-        ) : null}
-        <Typography.Text className={styles.tabularNums}>
-          {formatDurationMs(node.durationMs)} ({formatDurationMs(node.selfDurationMs)})
-        </Typography.Text>
-        {node.suspensionMs > 0 ? (
-          <Typography.Text type="secondary" title="suspension total (self)">
-            ⏸ {formatDurationMs(node.suspensionMs)} ({formatDurationMs(node.selfSuspensionMs)})
-          </Typography.Text>
-        ) : null}
-        {node.selfExecutions !== 1 || node.childExecutions > 0 ? (
-          <Typography.Text type="secondary" title={`invocations: ${node.selfExecutions} direct, ${totalExecutions(node)} total`}>
-            ×{formatCount(node.selfExecutions)}
-          </Typography.Text>
-        ) : null}
-        <Typography.Text ellipsis className={styles.methodName} title={info.original}>
+            ×{formatCount(calls)}
+          </span>
+        </span>
+        {/* A span, not a button: the text of a button cannot be selected, and
+            copying the qualified name off a row is what the package is there for. */}
+        <span
+          role="button"
+          tabIndex={0}
+          aria-pressed={isSelected}
+          className={styles.signature}
+          title={info.original}
+          onClick={() => {
+            // The label stays selectable text. A drag that ends on it is a copy
+            // in progress, not a click on the row. Enter and Space below are an
+            // explicit choice, so they toggle whatever text is selected.
+            if ((window.getSelection()?.toString() ?? '') !== '') return;
+            toggleSelected(node);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            toggleSelected(node);
+          }}
+        >
           {info.bareSignature === '' ? (
-            info.original
+            <span className={classNames(isMatch && styles.match)}>{info.original}</span>
           ) : (
             <>
-              {/* font-size:0 hides the package yet keeps it selectable, so
-                  copying the row yields the qualified name (old span.p). */}
-              <span className={styles.pkgPrefix}>{info.packagePrefix}</span>
-              {info.bareSignature}
+              <span className={styles.pkg}>{info.packagePrefix}</span>
+              <span className={classNames(isMatch && styles.match, highlight.self !== 'none' && styles.nameHot)}>
+                {info.bareSignature}
+              </span>
             </>
           )}
-        </Typography.Text>
+        </span>
+        {row.skippedLevels > 0 ? (
+          <button
+            type="button"
+            className={classNames(styles.badge, styles.chainBadge)}
+            title={`${row.skippedLevels} pass-through level${row.skippedLevels > 1 ? 's are' : ' is'} skipped under this method. Click to show ${row.skippedLevels > 1 ? 'them' : 'it'}.`}
+            onClick={() => revealChain(row)}
+          >
+            +{row.skippedLevels}
+          </button>
+        ) : node.collapseLevels > 0 && revealedChains.has(node.id) && search === null ? (
+          <button
+            type="button"
+            className={classNames(styles.badge, styles.chainBadge)}
+            title={`${node.collapseLevels} pass-through level${node.collapseLevels > 1 ? 's are' : ' is'} shown under this method. Click to skip ${node.collapseLevels > 1 ? 'them' : 'it'} again.`}
+            onClick={() => collapseChain(row)}
+          >
+            −{node.collapseLevels}
+          </button>
+        ) : null}
+        {ownCategory !== null ? (
+          <span className={styles.badge} style={{ background: ownCategory.color }}>
+            {ownCategory.name}
+          </span>
+        ) : null}
+        {skippedCategories.map((category, i) => (
+          <span
+            key={i}
+            className={classNames(styles.badge, styles.badgeSkipped)}
+            style={{ background: category.color }}
+            title={`The category ${category.name} starts on a pass-through level skipped under this method.`}
+          >
+            {category.name}
+          </span>
+        ))}
+        <span className={styles.spacer} />
+        <span
+          className={styles.shareBar}
+          title={
+            isGroup
+              ? `${totalShare} of the call, ${selfShare} as self time summed over the methods in this group`
+              : owner === null
+              ? `${totalShare} of the call, ${selfShare} in the method itself`
+              : `${totalShare} of the call in ${owner} on this path, ${selfShare} in its own code`
+          }
+        >
+          <span className={styles.shareSelf} style={{ width: bar.selfWidth }} />
+          <span className={styles.shareChildren} style={{ width: bar.childrenWidth }} />
+        </span>
+        <span className={`pf-mono ${styles.percent}`}>{totalShare}</span>
       </div>
     );
-    return content;
   };
 
   const renderParamRow = (row: ParamRow): ReactNode => {
@@ -375,31 +623,43 @@ export function TreeView({ model, direction = 'top-down', onCapped, ops, initial
     const isOther = row.group.value === '::other';
     const language = isOther ? null : detectLanguage(key, row.group.value);
     return (
-      <div className={`${styles.row} ${styles.paramRow}`} style={{ paddingLeft: row.depth * 16 + 8 }}>
-        <Button
-          size="small"
-          type="text"
-          className={styles.iconBtn}
-          disabled={!row.hasChildren}
-          onClick={() => toggleParam(row)}
-        >
-          {row.hasChildren ? (row.expanded ? '−' : '+') : '·'}
-        </Button>
+      <div className={`${styles.row} ${styles.paramRow}`}>
+        {renderGuides(row)}
+        {/* A parameter has no operations; the two slots keep it under its method's numbers. */}
+        {row.hasChildren ? (
+          <button
+            type="button"
+            className={styles.iconBtn}
+            aria-label={row.expanded ? 'Collapse parameter' : 'Expand parameter'}
+            aria-expanded={row.expanded}
+            onClick={() => toggleParam(row)}
+          >
+            <svg
+              className={classNames(styles.icon, !row.expanded && styles.caretClosed)}
+              width="10"
+              height="10"
+              viewBox="0 0 12 12"
+              aria-hidden="true"
+            >
+              <path d="M2.5 4.5 6 8l3.5-3.5" />
+            </svg>
+          </button>
+        ) : (
+          <span className={styles.iconSlot} />
+        )}
+        <span className={styles.iconSlot} />
         {/* Duration and invocations sit left of the value, the way the old
             renderSimpleTag laid tags out (duration, count, then the value). */}
-        <Typography.Text type="secondary" className={styles.tabularNums}>
+        <span className={`pf-mono ${styles.numbers}`}>
           {formatDurationMs(row.group.durationMs)} ×{formatCount(row.group.executions)}
-        </Typography.Text>
-        <Tag className={styles.tagFlush}>{key}</Tag>
-        <Typography.Text
-          type={isOther ? 'secondary' : undefined}
-          italic={isOther}
-          ellipsis={language === null}
-          className={styles.paramValue}
+        </span>
+        <span className={`pf-mono ${styles.badge} ${styles.keyBadge}`}>{key}</span>
+        <span
+          className={classNames('pf-mono', styles.paramValue, isOther && styles.paramOther)}
           title={row.group.value}
         >
           {language === null ? row.group.value : <InlineHighlight language={language} value={row.group.value} />}
-        </Typography.Text>
+        </span>
         {row.group.unresolved === true ? <Tag color="warning">unresolved</Tag> : null}
         {!isOther ? (
           <Button
@@ -418,7 +678,7 @@ export function TreeView({ model, direction = 'top-down', onCapped, ops, initial
 
   return (
     <div className={styles.treeView}>
-      <Space>
+      <div className={styles.toolbar}>
         <Input.Search
           placeholder="Search in the tree"
           allowClear
@@ -429,23 +689,91 @@ export function TreeView({ model, direction = 'top-down', onCapped, ops, initial
             if (e.target.value === '') setQuery('');
           }}
         />
+        <Typography.Text type="secondary">
+          {search !== null
+            ? `${search.matchCount} match${search.matchCount === 1 ? '' : 'es'}`
+            : 'Ctrl+hover a row, or open its menu, for its stats.'}
+        </Typography.Text>
+        <span className={`${styles.legend} ${styles.toolbarEnd}`}>
+          <span className={`${styles.swatch} ${styles.shareSelf}`} />
+          Self time
+        </span>
+        <span className={styles.legend}>
+          <span className={`${styles.swatch} ${styles.shareChildren}`} />
+          Time in children
+        </span>
+        <label
+          className={styles.switchLabel}
+          title={
+            direction === 'bottom-up'
+              ? 'Draw connectors from a method to its callers'
+              : 'Draw connectors from a method to the methods it calls'
+          }
+        >
+          <Switch size="small" checked={prefs.treeLines} onChange={(on) => setTreePref('treeLines', on)} />
+          Tree lines
+        </label>
+        <label className={styles.switchLabel} title="Draw a line between rows">
+          <Switch size="small" checked={prefs.rowLines} onChange={(on) => setTreePref('rowLines', on)} />
+          Row lines
+        </label>
         {search !== null ? (
-          <Typography.Text type="secondary">
-            {search.matchCount} match{search.matchCount === 1 ? '' : 'es'}
-          </Typography.Text>
-        ) : null}
-        <Typography.Text type="secondary">Ctrl+hover a row for its stats.</Typography.Text>
-      </Space>
+          // A search opens the paths to its matches and reveals every chain, so
+          // the two buttons would act on a tree other than the one drawn. A
+          // disabled button fires no pointer events: the wrapper takes the tooltip.
+          <Tooltip title="Clear the search to expand or collapse the whole tree. The search keeps the paths to its matches open.">
+            <span className={styles.disabledGroup} tabIndex={0}>
+              <Button size="small" icon={<PlusSquareOutlined />} disabled>
+                Expand all
+              </Button>
+              <Button size="small" icon={<MinusSquareOutlined />} disabled>
+                Collapse all
+              </Button>
+            </span>
+          </Tooltip>
+        ) : (
+          <>
+            <Button
+              size="small"
+              icon={<PlusSquareOutlined />}
+              title={`Expand every node, up to ${formatCount(ROW_BUDGET)} rows`}
+              onClick={expandEverything}
+            >
+              Expand all
+            </Button>
+            <Button
+              size="small"
+              icon={<MinusSquareOutlined />}
+              title="Collapse every node under the root"
+              onClick={collapseEverything}
+            >
+              Collapse all
+            </Button>
+          </>
+        )}
+        <Popover trigger="click" placement="bottomRight" content={<TreeHelp direction={direction} callerRows={selfOf !== undefined} />}>
+          <Button size="small" icon={<QuestionCircleOutlined />} title="How to read this page">
+            Help
+          </Button>
+        </Popover>
+      </div>
       {search !== null && search.matchCount === 0 ? (
         <Alert type="info" showIcon title="Nothing in the tree matches the search." />
       ) : null}
-      <div ref={containerRef} className={styles.listContainer}>
+      <div className={styles.listHeader}>
+        <span className={styles.listHeaderMain}>Total (self) ×calls · Method</span>
+        <span>Share of the call</span>
+      </div>
+      <div ref={containerRef} className={classNames(styles.listContainer, !prefs.rowLines && styles.noRowLines)}>
         <VirtualList
           items={rows}
           rowHeight={ROW_HEIGHT}
           height={height}
           itemKey={(row: TreeRow) => (row.kind === 'node' ? `n${row.node.id}` : row.pathKey)}
           renderRow={(row) => (row.kind === 'node' ? renderNodeRow(row) : renderParamRow(row))}
+          // Before the container is measured, its height is a guess, and a row
+          // that fits the guess can still be below the fold.
+          ensureVisible={heightMeasured ? ensureVisible : undefined}
         />
       </div>
       {/* The stats float in their own layer instead of wrapping the row in a
@@ -474,6 +802,10 @@ export function TreeView({ model, direction = 'top-down', onCapped, ops, initial
         }
       >
         <pre className={styles.stacktracePre}>{stacktrace}</pre>
+      </Modal>
+      {/* The same stats as Ctrl+hover, from the row menu: reachable by click, tap, and keyboard. */}
+      <Modal open={statsNode !== null} title="Stats" footer={null} destroyOnHidden onCancel={() => setStatsNode(null)}>
+        {statsNode !== null ? <StatsContent node={statsNode} dict={dict} /> : null}
       </Modal>
       <ParamValueModal target={paramValue} onClose={() => setParamValue(null)} />
     </div>

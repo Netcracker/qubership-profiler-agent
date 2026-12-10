@@ -47,7 +47,7 @@ jobs:
             go.sum
             apps/agent/diagtools/go.sum
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -74,6 +74,20 @@ jobs:
         working-directory: apps/ui
         # language=bash
         run: npm run test:coverage
+      # The external-hosts test also scans the built CSS and HTML, but only once a
+      # bundle exists, and the coverage run above comes before any build. Build
+      # with the base path the binary serves, then run that test again with the
+      # bundle required.
+      - name: Build the UI bundle
+        working-directory: apps/ui
+        # language=bash
+        run: UI_BASE_PATH=/ui/ npm run build
+      - name: Check the UI bundle for external hosts
+        working-directory: apps/ui
+        env:
+          REQUIRE_UI_BUNDLE: '1'
+        # language=bash
+        run: npx vitest run src/theme/no-external-hosts.test.ts
       # Codecov refuses a tokenless upload once the branch is protected, so
       # CODECOV_TOKEN is what keeps these steps green. A pull request from a fork
       # sees an empty token, because GitHub withholds secrets from those runs;
@@ -124,7 +138,7 @@ jobs:
         with:
           go-version-file: apps/agent/diagtools/go.mod
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -210,7 +224,7 @@ jobs:
         with:
           go-version-file: apps/agent/diagtools/go.mod
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm

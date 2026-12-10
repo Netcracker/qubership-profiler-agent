@@ -677,6 +677,12 @@ missing, because the value comes from a request header of the profiled applicati
 decodes it again: in a template such as `?query=trace_id:"{trace_id}"`, a `"` in the value would change the query.
 The set admits hexadecimal trace IDs and UUIDs.
 
+**Pod identity values are checked too.** The agent reports `pod_namespace`, `pod_service`, and `pod_name` itself, and a
+logging system decodes the URL before it parses its query, so a `"` or a `}` in one of them could change a selector such
+as `{pod="{pod}"}`. A client treats a `{namespace}`, `{service}`, or `{pod}` value that has a character outside
+`[0-9A-Za-z._-]` as missing. The set admits every Kubernetes name. Only the links that use the rejected value are
+disabled.
+
 **The client expands the templates.** It replaces each placeholder with the URL-encoded value (percent-encoding, as
 `encodeURIComponent` does) and opens the result. The server never sees the expanded URL.
 
