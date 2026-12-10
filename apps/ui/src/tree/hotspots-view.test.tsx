@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { TreeWire } from '../msgpack/tree-wire';
@@ -89,5 +89,17 @@ describe('HotspotsView', () => {
     fireEvent.click(toggle);
     expect(screen.getAllByTitle(METHODS[2]!)).toHaveLength(2);
     expect(screen.getAllByTitle(METHODS[0]!).length).toBeGreaterThan(1);
+  });
+
+  it('labels the self time of a group row as the sum over its methods', () => {
+    const m = model();
+    render(<HotspotsView model={m} profiles={computeFlatProfile(m)} />);
+    const group = screen.getByText('jdbc').closest('div')!;
+    const bar = within(group).getByTitle(/as self time summed over the methods in this group$/);
+    expect(bar).toBeInTheDocument();
+    expect(within(group).queryByTitle(/in the method itself/)).toBeNull();
+    // A hotspot row still names its own method.
+    const hotspot = screen.getByTitle(METHODS[1]!).closest('div')!;
+    expect(within(hotspot).getByTitle(/in the method itself$/)).toBeInTheDocument();
   });
 });

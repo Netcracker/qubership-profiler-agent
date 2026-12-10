@@ -165,9 +165,11 @@ interface TreeViewProps {
    * The method whose own time a row's self time is, when that is not the row's
    * method. In a caller tree (incoming calls, usages, a hotspot's callers) a
    * caller row reports the time of the method its path leads to, so the self
-   * time and the bar are labeled with that method. Null keeps the plain labels.
+   * time and the bar are labeled with that method. 'group' marks a row whose
+   * self time sums the self time of several methods, such as a Hotspots
+   * category. Null keeps the plain labels.
    */
-  selfOf?: (node: TreeNode) => number | null;
+  selfOf?: (node: TreeNode) => number | 'group' | null;
 }
 
 const HEAT_CLASS: Record<Heat, string | undefined> = {
@@ -406,8 +408,9 @@ export function TreeView({
     const calls = node.selfExecutions;
     // On a caller row, the self time belongs to the method the path leads to.
     const ownerIdx = selfOf?.(node) ?? null;
+    const isGroup = ownerIdx === 'group';
     const owner =
-      ownerIdx === null || ownerIdx === node.methodIdx
+      ownerIdx === null || ownerIdx === 'group' || ownerIdx === node.methodIdx
         ? null
         : (dict.info(ownerIdx).bareSignature.replace(/\(.*$/, '') || (model.methods[ownerIdx] ?? ''));
     // The badge marks where a category starts; the nodes below inherit it.
@@ -510,7 +513,9 @@ export function TreeView({
           <span
             className={classNames(styles.dimNumber, HEAT_CLASS[highlight.self])}
             title={
-              owner === null
+              isGroup
+                ? `${selfShare} of the call is self time summed over the methods in this group`
+                : owner === null
                 ? `${selfShare} of the call is spent in this method itself`
                 : `${owner} spent ${selfShare} of the call in its own code on this path`
             }
@@ -598,7 +603,9 @@ export function TreeView({
         <span
           className={styles.shareBar}
           title={
-            owner === null
+            isGroup
+              ? `${totalShare} of the call, ${selfShare} as self time summed over the methods in this group`
+              : owner === null
               ? `${totalShare} of the call, ${selfShare} in the method itself`
               : `${totalShare} of the call in ${owner} on this path, ${selfShare} in its own code`
           }
