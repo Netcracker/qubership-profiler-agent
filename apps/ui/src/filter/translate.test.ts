@@ -34,7 +34,7 @@ const translate = (...texts: string[]) => translateConditions(conds(...texts), N
 
 describe('translateConditions', () => {
   it('sends no parameters and skips nothing for no conditions', () => {
-    expect(translate()).toEqual({ params: {}, skipped: [], noPods: false, contradiction: false });
+    expect(translate()).toEqual({ params: {}, skipped: [], needsPods: false, noPods: false, contradiction: false });
   });
 
   it('expands namespace, service, and pod to pod tuples and intersects them', () => {
@@ -55,6 +55,19 @@ describe('translateConditions', () => {
   it('waits for the /pods data before it expands identity conditions', () => {
     expect(translateConditions(conds('service=checkout'), null).params).toBeNull();
     expect(translateConditions(conds('duration>1s'), null).params).toEqual({ durationMinMs: 1001 });
+  });
+
+  it('sends the pods that conditions on all three identity fields spell out, without the /pods data', () => {
+    // A saved link to one pod: its pod need not be in the /pods data, which may be partial or may have failed.
+    const one = translateConditions(conds('namespace=prod', 'service=orders', 'pod=orders-a'), null);
+    expect(one.params?.pods).toEqual(['prod/orders/orders-a']);
+    expect(one.needsPods).toBe(false);
+    expect(translateConditions(conds('namespace=prod', 'service=orders', 'pod=orders-a'), NAMESPACES).params?.pods).toEqual([
+      'prod/orders/orders-a',
+    ]);
+    const two = translateConditions(conds('namespace in prod,stage', 'service=orders', 'pod in a,b', 'pod=a'), null);
+    expect(two.params?.pods).toEqual(['prod/orders/a', 'stage/orders/a']);
+    expect(translate('service=checkout', 'pod=checkout-b').needsPods).toBe(true);
   });
 
   it.each([

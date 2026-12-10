@@ -114,9 +114,7 @@ export function CallsPage() {
     () => translateConditions(search.conditions, namespaces, search.selection),
     [search.conditions, namespaces, search.selection],
   );
-  const needsPods =
-    search.conditions.some((c) => ['namespace', 'service', 'pod'].includes(c.field)) ||
-    (search.selection?.services.length ?? 0) > 0;
+  const needsPods = translation.needsPods;
   const waitingForPods = translation.params === null && podsState.kind !== 'error';
 
   // A draft token the translation skips renders disabled with the reason, and is not sent. A trace_id token is not

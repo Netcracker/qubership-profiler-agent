@@ -86,7 +86,7 @@ its existing parameters (redesign plan §4.2.1):
 
 | Condition | Sent as |
 |-----------|---------|
-| `namespace`, `service`, or `pod` with `=` or `in` | `pod` tuples, expanded from `/pods` in the browser and intersected across conditions, under the 6000-character request-line guard |
+| `namespace`, `service`, or `pod` with `=` or `in` | `pod` tuples, expanded from `/pods` in the browser and intersected across conditions, under the 6000-character request-line guard. Conditions on all three fields spell the tuples out, every combination of their values, and need no `/pods`, so a saved link to a pod works while `/pods` fails or leaves the pod out |
 | `duration` with `>`, `>=`, `<`, `<=`, or `between` | `duration_min_ms` and `duration_max_ms`; a strict bound moves by 1 ms; several conditions intersect |
 | `error=true` | `error_only=true` |
 | `retention_class` with `=` or `in` | `retention_class`; several conditions intersect |
