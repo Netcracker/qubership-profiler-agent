@@ -7,6 +7,8 @@ import com.netcracker.profiler.agent.http.ServletRequestAdapter
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
+import io.opentelemetry.sdk.trace.export.SpanExporter
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -163,7 +165,11 @@ class ServletTraceHeadersTest {
     @ValueSource(strings = ["traceparent", "b3"])
     fun `every header format gives the same end-to-end ID under a span of another trace`(header: String) {
         val value = if (header == "b3") "$traceparentTraceId-$traceparentParentId-1" else traceparent
-        val span = SdkTracerProvider.builder().build().get("test").spanBuilder("unrelated").startSpan()
+        // A processor keeps SDK tracing enabled even though this test does not export spans.
+        val span = SdkTracerProvider.builder()
+            .addSpanProcessor(SimpleSpanProcessor.create(SpanExporter.composite()))
+            .build()
+            .get("test").spanBuilder("unrelated").startSpan()
         val attributes = mutableMapOf<String, Any?>()
         try {
             span.makeCurrent().use {

@@ -426,7 +426,7 @@ const TREE_METHODS = [
   'Object com.acme.web.OrderController.handle(OrderRequest) (OrderController.java:44) [app.jar]',
 ];
 
-const TREE_PARAM_KEYS = ['sql', 'binds', 'request.id', 'node.name', 'java.thread', 'web.method', 'web.url'];
+const TREE_PARAM_KEYS = ['sql', 'binds', 'request.id', 'node.name', 'java.thread', 'web.method', 'web.url', 'trace.id'];
 
 /**
  * Deterministic merged tree for one call. Invariants the backend guarantees
@@ -547,6 +547,9 @@ export function treeForCall(call: CallJSON): TreeWire {
         : []),
       ...(call.params['web.url'] !== undefined
         ? [{ paramIdx: 6, groups: [{ value: call.params['web.url']![0]!, durationMs: call.duration_ms, executions: 1 }] }]
+        : []),
+      ...(call.params['trace.id'] !== undefined
+        ? [{ paramIdx: 7, groups: [{ value: call.params['trace.id']![0]!, durationMs: call.duration_ms, executions: 1 }] }]
         : []),
     ],
     children: [filter],
