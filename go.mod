@@ -12,7 +12,7 @@ require (
 	github.com/labstack/echo-contrib v0.50.1
 	github.com/labstack/echo/v4 v4.16.6
 	github.com/minio/minio-go/v7 v7.4.1
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/oklog/run v1.2.0
 	github.com/otiai10/copy v1.14.1
 	github.com/parquet-go/parquet-go v0.33.0
