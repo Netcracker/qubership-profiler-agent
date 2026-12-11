@@ -128,8 +128,9 @@ func (c *Client) keptCapabilities() *model.FilterCapabilities {
 	return c.caps
 }
 
-// fetchFilterCapabilities reads /config and keeps an answer that has filter
-// capabilities. A failed read leaves the kept answer in place.
+// fetchFilterCapabilities reads /config and keeps its answer. An answer
+// without filter capabilities, or a 404, shows a query service without the
+// filter model and drops the kept answer; a failed read leaves it in place.
 func (c *Client) fetchFilterCapabilities(ctx context.Context) (*model.FilterCapabilities, error) {
 	var resp struct {
 		FilterCapabilities *model.FilterCapabilities `json:"filter_capabilities"`
@@ -139,7 +140,7 @@ func (c *Client) fetchFilterCapabilities(ctx context.Context) (*model.FilterCapa
 	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
 		err, resp.FilterCapabilities = nil, nil
 	}
-	if err != nil || resp.FilterCapabilities == nil {
+	if err != nil {
 		return nil, err
 	}
 	c.capsMu.Lock()

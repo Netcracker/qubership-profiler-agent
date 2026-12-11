@@ -36,8 +36,9 @@ type reply struct {
 
 // replay serves canned answers in order and records every request. Fixtures
 // are synthetic; they follow the shapes of 02-read-contract §2.3, §2.7, §8.
-// /config is answered apart, from config, and counted in configReqs, so a
-// test of another route does not script the capability check.
+// /config is answered apart, from config (404 when nil), and counted in
+// configReqs, so a test of another route does not script the capability
+// check.
 type replay struct {
 	t          *testing.T
 	mu         sync.Mutex
@@ -63,6 +64,10 @@ func (r *replay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	defer r.mu.Unlock()
 	if req.URL.Path == BasePath+"/config" {
 		r.configReqs++
+		if r.config == nil {
+			http.NotFound(w, req) // a query service that predates /config
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(r.config)
 		return
@@ -355,6 +360,35 @@ func TestCallsKeepsTheCapabilitiesWhenTheRefreshFails(t *testing.T) {
 	_, err = c.Calls(context.Background(), filtered)
 	require.NoError(t, err, "the kept answer still serves the filter check")
 	assert.Equal(t, 2, r.configReqs, "the filtered call reads no /config")
+}
+
+// TestCallsDropsTheCapabilitiesOfADowngradedService pins F18 of the PR 1182
+// review: a re-read of /config that shows no filter model drops the kept
+// answer, so a later filtered call is not sent to a service that ignores it.
+func TestCallsDropsTheCapabilitiesOfADowngradedService(t *testing.T) {
+	for name, config := range map[string][]byte{
+		"no filter_capabilities": []byte(`{"dumps_collector_url":""}`),
+		"no /config":             nil,
+	} {
+		c, r := newReplay(t, nil)
+		caps := model.Capabilities()
+		caps.Orders = []string{OrderNewest}
+		old, err := json.Marshal(map[string]any{"dumps_collector_url": "", "filter_capabilities": caps})
+		require.NoError(t, err)
+		r.config = old
+		_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+		require.ErrorAs(t, err, new(*OrderUnsupportedError), name)
+
+		r.mu.Lock()
+		r.config = config
+		r.mu.Unlock()
+		_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+		require.ErrorAs(t, err, new(*OrderUnsupportedError), name)
+
+		_, err = c.Calls(context.Background(), CallsInput{Filters: Filters{Conditions: []string{"error=true"}}})
+		require.ErrorAs(t, err, new(*FilterModelUnsupportedError), name)
+		assert.Empty(t, r.reqs, "%s: no listing reaches the downgraded service", name)
+	}
 }
 
 func TestCallsRestartKeepsTheOrderOfPageOne(t *testing.T) {
