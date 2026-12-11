@@ -138,6 +138,15 @@ func (c *Client) filterCapabilities(ctx context.Context) (*model.FilterCapabilit
 	return resp.FilterCapabilities, nil
 }
 
+// refreshFilterCapabilities drops the kept answer and reads /config again,
+// for a caller that needs a capability the kept answer does not list.
+func (c *Client) refreshFilterCapabilities(ctx context.Context) (*model.FilterCapabilities, error) {
+	c.capsMu.Lock()
+	c.caps = nil
+	c.capsMu.Unlock()
+	return c.filterCapabilities(ctx)
+}
+
 // requireFilterModel fails when the query service would ignore `filter`:
 // its answer would then list calls that do not match.
 func (c *Client) requireFilterModel(ctx context.Context) (*model.FilterCapabilities, error) {

@@ -309,6 +309,27 @@ func TestCallsFailsWhenTheQueryServiceDoesNotListTheOrder(t *testing.T) {
 	}
 }
 
+// TestCallsRechecksTheOrderAfterAnUpgrade pins F13 of the PR 1182 review: a
+// reused client lists slowest first once the query service gains the order.
+func TestCallsRechecksTheOrderAfterAnUpgrade(t *testing.T) {
+	c, r := newReplay(t, nil, ok("calls.json"))
+	current := r.config
+	caps := model.Capabilities()
+	caps.Orders = []string{OrderNewest}
+	old, err := json.Marshal(map[string]any{"dumps_collector_url": "", "filter_capabilities": caps})
+	require.NoError(t, err)
+	r.config = old
+	_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+	require.ErrorAs(t, err, new(*OrderUnsupportedError))
+
+	r.mu.Lock()
+	r.config = current
+	r.mu.Unlock()
+	_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+	require.NoError(t, err)
+	assert.Equal(t, "duration_desc", r.reqs[0].URL.Query().Get("order"))
+}
+
 func TestCallsRestartKeepsTheOrderOfPageOne(t *testing.T) {
 	c, r := newReplay(t, nil,
 		ok("calls.json"),

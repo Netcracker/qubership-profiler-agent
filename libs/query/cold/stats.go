@@ -21,7 +21,9 @@ import (
 //
 // A compacted object whose footer cannot be read is dropped itself, with a
 // partial reason, and its inputs are kept: reading the inputs while they last
-// counts each call once, while reading both would count it twice.
+// counts each call once, while reading both would count it twice. A later
+// output lists the inputs of its inputs as well, so an input uploaded again
+// beside it is still dropped when the footer in between cannot be read.
 func (s *Source) DropCompactedInputs(ctx context.Context, files []FileRef) (kept []FileRef, partialReasons []string, err error) {
 	inputs := map[string]bool{}
 	unreadable := map[string]bool{}

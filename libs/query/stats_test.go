@@ -310,6 +310,28 @@ func TestStatsSkipsCompactionInputs(t *testing.T) {
 	assert.Equal(t, int64(60), rowsByKey(resp)["billing"].DurationMsSum)
 }
 
+// TestStatsSkipsInputsPastAnUnreadableOutput is the case of the PR 1182
+// review: a first-level input is back beside the second output (a collector
+// re-uploaded it) and the first output's footer cannot be read. The second
+// output lists the inputs of its inputs too, so the call still counts once.
+func TestStatsSkipsInputsPastAnUnreadableOutput(t *testing.T) {
+	store := newMemColdStore()
+	rows := []model.CallRow{statsCall("billing", 1, 1_000, 10, false), statsCall("billing", 2, 2_000, 20, false)}
+	more := []model.CallRow{statsCall("billing", 3, 3_000, 30, false)}
+	in1 := putCold(t, store, 0, rows...)
+	all := append(append([]model.CallRow{}, rows...), more...)
+	m1 := coldObjectKey(cold.MaintainReplica, "1111", 0, all)
+	store.put(m1, []byte("not a parquet file"))
+	m2 := coldObjectKey(cold.MaintainReplica, "2222", 0, all)
+	store.put(m2, writeStatsParquet(t, all,
+		parquet.KeyValueMetadata(storageparquet.CompactionInputsKey, in1+"\n"+m1)))
+
+	api := (&statsFixture{cold: store}).serve(t)
+	resp := getStats(t, api, "group_by", "service")
+	assert.Equal(t, int64(3), resp.Totals.Count, "in1's calls count once, from the second output")
+	assert.True(t, resp.Partial, "the first output's footer failed")
+}
+
 func TestStatsDegradedHotTier(t *testing.T) {
 	t.Run("every probe failed: cold covers the window, partial", func(t *testing.T) {
 		f := tieredFixture(t)

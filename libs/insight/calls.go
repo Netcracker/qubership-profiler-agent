@@ -177,6 +177,12 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 			}
 		}
 		if caps == nil || !slices.Contains(caps.Orders, order) {
+			// The kept answer may predate an upgrade of the query service.
+			if caps, err = c.refreshFilterCapabilities(ctx); err != nil {
+				return CallsResult{}, err
+			}
+		}
+		if caps == nil || !slices.Contains(caps.Orders, order) {
 			return CallsResult{}, &OrderUnsupportedError{BaseURL: c.shownURL, Order: order}
 		}
 	}
