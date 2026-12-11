@@ -149,7 +149,7 @@ jobs:
           arguments: --quiet :installer:prepareDumpsCollectorDocker
 
       - name: "Create metadata"
-        uses: netcracker/qubership-workflow-hub/actions/metadata-action@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
+        uses: netcracker/qubership-workflow-hub/actions/metadata-action@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
         id: metadata
         with:
           ref: ${{ github.head_ref && format('refs/heads/{0}', github.head_ref) || github.ref }}
@@ -181,7 +181,7 @@ jobs:
           echo "**Tags:** ${TAGS}" >> $GITHUB_STEP_SUMMARY
 
       - name: "Build and Publish Docker Image"
-        uses: netcracker/qubership-workflow-hub/actions/docker-action@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
+        uses: netcracker/qubership-workflow-hub/actions/docker-action@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
         with:
           component: ${{ toJson(matrix.component) }}
           platforms: ${{ needs.load-docker-build-components.outputs.platforms }}

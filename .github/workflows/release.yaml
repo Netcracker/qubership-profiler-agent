@@ -278,7 +278,7 @@ jobs:
         run: ./gradlew --quiet -Prelease -PuseInMemoryPgpKeys=false :installer:prepareDumpsCollectorDocker
 
       - name: Docker build and publish
-        uses: netcracker/qubership-workflow-hub/actions/docker-action@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
+        uses: netcracker/qubership-workflow-hub/actions/docker-action@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
         with:
           checkout: "false"
           download-artifact: false
