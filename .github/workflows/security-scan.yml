@@ -69,7 +69,7 @@ jobs:
 
       - name: List GHCR packages for this repo
         id: ghcr
-        uses: Netcracker/qubership-workflow-hub/actions/ghcr-discover-repo-packages@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
+        uses: Netcracker/qubership-workflow-hub/actions/ghcr-discover-repo-packages@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
         env:
           GH_TOKEN: ${{ secrets.GH_ACCESS_TOKEN }} # zizmor: ignore[secrets-outside-env]
 
@@ -122,7 +122,7 @@ jobs:
         tag: ${{ (github.event_name == 'workflow_dispatch' && fromJson(format('["{0}"]', inputs.tag))) || fromJson('["latest","main"]') }}
 
     name: "${{ format('{0}:{1}', matrix.package.path, matrix.tag) }}"
-    uses: netcracker/qubership-workflow-hub/.github/workflows/re-security-scan.yml@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
+    uses: netcracker/qubership-workflow-hub/.github/workflows/re-security-scan.yml@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
     with:
       target: ${{ inputs.target || 'docker' }}
       image: ${{ format('{0}:{1}', matrix.package.path, matrix.tag) }}
@@ -140,7 +140,7 @@ jobs:
       packages: read
       contents: read
     name: "Run Security Scan (single image)"
-    uses: netcracker/qubership-workflow-hub/.github/workflows/re-security-scan.yml@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
+    uses: netcracker/qubership-workflow-hub/.github/workflows/re-security-scan.yml@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
     with:
       target: ${{ inputs.target || 'docker' }}
       image: ${{ inputs.image }}
