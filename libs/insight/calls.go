@@ -173,12 +173,17 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 	}
 
 	if order != "" && order != OrderNewest {
-		if caps == nil {
-			if caps, err = c.filterCapabilities(ctx); err != nil {
+		// An unfiltered call checks the answer it saw as kept rather than
+		// the cache, which another call may clear in between.
+		switch {
+		case caps == nil && kept == nil:
+			if caps, err = c.fetchFilterCapabilities(ctx); err != nil {
 				return CallsResult{}, err
 			}
+		case caps == nil:
+			caps = kept
 		}
-		if kept != nil && !slices.Contains(caps.Orders, order) {
+		if kept != nil && caps != nil && !slices.Contains(caps.Orders, order) {
 			// The answer kept from an earlier call may predate an upgrade
 			// of the query service: read /config once more. An answer read
 			// in this call is not read again.
