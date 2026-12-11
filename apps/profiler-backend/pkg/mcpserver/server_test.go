@@ -306,8 +306,8 @@ func TestToolsReturnTheLibraryResult(t *testing.T) {
 
 	t.Run("explain", func(t *testing.T) {
 		res := call(t, s, "profiler_explain_call", map[string]any{"ref": ref, "node": 1, "threshold": 0.01})
-		node := 1
-		want, err := f.client.Explain(ctx, insight.ExplainInput{Ref: ref, FocusNode: &node, Threshold: 0.01})
+		node, threshold := 1, 0.01
+		want, err := f.client.Explain(ctx, insight.ExplainInput{Ref: ref, FocusNode: &node, Threshold: &threshold})
 		require.NoError(t, err)
 		assert.Equal(t, want, structured[insight.ExplainResult](t, res))
 		assert.Contains(t, text(res), "Focus: #1 a.Repo.load")

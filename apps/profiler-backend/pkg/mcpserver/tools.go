@@ -212,11 +212,11 @@ type CallsArgs struct {
 
 // ExplainArgs is the input of profiler_explain_call.
 type ExplainArgs struct {
-	Ref       string  `json:"ref" jsonschema:"the call's ref from profiler_find_calls"`
-	Node      *int    `json:"node,omitempty" jsonschema:"re-root at this #node from an earlier explain of the same call"`
-	Focus     string  `json:"focus,omitempty" jsonschema:"re-root at the slowest node whose method contains this text; excludes node"`
-	Threshold float64 `json:"threshold,omitempty" jsonschema:"hide nodes under this share of the root, 0 to 1; the default is 0.05"`
-	MaxNodes  int     `json:"max_nodes,omitempty" jsonschema:"most nodes in the hot path; the default is 40"`
+	Ref       string   `json:"ref" jsonschema:"the call's ref from profiler_find_calls"`
+	Node      *int     `json:"node,omitempty" jsonschema:"re-root at this #node from an earlier explain of the same call"`
+	Focus     string   `json:"focus,omitempty" jsonschema:"re-root at the slowest node whose method contains this text; excludes node"`
+	Threshold *float64 `json:"threshold,omitempty" jsonschema:"hide nodes under this share of the root, 0 to 1; the default is 0.05"`
+	MaxNodes  int      `json:"max_nodes,omitempty" jsonschema:"most nodes in the hot path; the default is 40"`
 }
 
 // StatsArgs are the grouping inputs of hotspots and compare.
