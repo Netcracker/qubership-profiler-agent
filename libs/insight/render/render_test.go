@@ -276,6 +276,25 @@ func TestHotspotsLeavesOutTheShareOfOverlappingGroups(t *testing.T) {
 	assert.Contains(t, b.String(), "No SHARE: a call with several user.tenant values counts in each value's group.")
 }
 
+// TestEmptyGroupingIsNotAnEmptyWindow pins that calls without a value of the
+// grouping read as such, not as "No calls match", which the totals contradict.
+func TestEmptyGroupingIsNotAnEmptyWindow(t *testing.T) {
+	var b bytes.Buffer
+	require.NoError(t, render.Hotspots(&b, insight.HotspotsResult{
+		Window: window, GroupBy: "endpoint", Order: insight.OrderDurationSumDesc, Totals: insight.StatsTotals{Count: 7},
+	}))
+	assert.Contains(t, b.String(), "No groups: none of the 7 matching calls carries a value of endpoint.")
+	assert.NotContains(t, b.String(), "No calls match")
+
+	b.Reset()
+	require.NoError(t, render.Compare(&b, insight.CompareResult{
+		Baseline: window, Target: window, GroupBy: "user.tenant", Order: insight.OrderDurationSumDesc,
+		BaselineTotals: insight.StatsTotals{Count: 2}, TargetTotals: insight.StatsTotals{Count: 3},
+	}))
+	assert.Contains(t, b.String(), "No groups: none of the 5 matching calls carries a value of user.tenant.")
+	assert.NotContains(t, b.String(), "No calls match")
+}
+
 func sampleTimeline() insight.TimelineResult {
 	return insight.TimelineResult{
 		Window: window, BucketMs: 1_200_000, Totals: insight.StatsTotals{Count: 1300, Errors: 9},

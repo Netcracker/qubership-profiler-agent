@@ -21,7 +21,7 @@ func Hotspots(w io.Writer, res insight.HotspotsResult) error {
 	writePartial(out, res.Partial)
 	writeApproximate(out, res.Approximate)
 	if len(res.Groups) == 0 {
-		out.println("No calls match.")
+		writeNoGroups(out, res.Totals.Count, res.GroupBy, "No calls match.")
 		writeNotes(out, res.Notes)
 		return out.err
 	}
@@ -149,6 +149,17 @@ func writeSampledCalls(out *errWriter, calls []insight.Call) {
 	for _, c := range calls {
 		out.printf("%8d ms  %s  %s\n", c.DurationMs, c.Ref, safe(insight.ShortMethod(c.Method)))
 	}
+}
+
+// writeNoGroups explains an empty table. Calls can match and still fall into
+// no group, when none carries a value of the grouping (an endpoint, a
+// param), and the totals line above then counts them.
+func writeNoGroups(out *errWriter, matched int64, groupBy, none string) {
+	if matched == 0 {
+		out.println(none)
+		return
+	}
+	out.printf("No groups: none of the %d matching calls carries a value of %s.\n", matched, groupBy)
 }
 
 func writeApproximate(out *errWriter, approximate bool) {

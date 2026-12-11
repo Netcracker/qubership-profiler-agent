@@ -32,7 +32,7 @@ func Compare(w io.Writer, res insight.CompareResult) error {
 	writePartial(out, res.Partial)
 	writeApproximate(out, res.Approximate)
 	if len(res.Groups) == 0 {
-		out.println("No calls match in either window.")
+		writeNoGroups(out, res.BaselineTotals.Count+res.TargetTotals.Count, res.GroupBy, "No calls match in either window.")
 	}
 	for _, sec := range compareSections {
 		var groups []insight.CompareGroup
