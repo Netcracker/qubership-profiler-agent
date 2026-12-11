@@ -133,8 +133,8 @@ flowchart TD
 ```
 
 - **URL is the source of truth.** The route encodes the frozen window (`from`, `to`), the selected pods,
-  the active filters, and — on the tree route — the `pk` plus its `ts_ms` / `retention_class` hints. A
-  bookmarked or shared URL reopens the same view. The `cursor` is scroll state, not URL state.
+  the active filters, and — on the tree route — the `pk` plus its `ts_ms` / `retention_class` hints and the
+  open fixed tab (`tab`). A bookmarked or shared URL reopens the same view. The `cursor` is scroll state, not URL state.
 - **Routes.** `/ui/calls`, `/ui/pods`, `/ui/tree/:pk`. The tree is a route in the same SPA (D2), reachable
   in a new browser tab from a calls row so a wide tree does not lose the list.
 - **Discovery tree.** `/pods` returns a flat list of `{namespace, service, pod, restart_time_ms,
@@ -159,8 +159,9 @@ sibling invocations into counted nodes. So the first requirement is that `/tree`
 (doc 08 R5–R7); the UI then renders it with a virtualised, degenerate-chain-collapsing view and keeps the
 computations as pure functions.
 
-The tree page carries three tabs — **Call Tree**, **Hotspots**, **Parameters**. The old Database and Gantt
-tabs are dropped.
+The tree page carries four fixed tabs — **Call Tree**, **Flame graph**, **Hotspots**, **Parameters** — and
+the open one is in the URL as `tab` (09 §3.2, §6). The Flame graph tab supersedes the earlier three-tab
+decision. The old Database and Gantt tabs are dropped.
 
 ### 5.1 Data flow
 
@@ -240,13 +241,27 @@ The rest of the old operation set to preserve (`profiler.mjs`, `user-guide.md` �
 - **Ctrl+hover panels** — per-node stats (self/total duration and suspension, invocations, avg) and the
   method's full name, `source file:line`, and `jar` (parsed from the `methods[]` string).
 - **Export** — `Download HTML`: a self-contained copy of the tree page that reopens offline with no backend
-  (design 10b, option 2 — a client-side generator). The running SPA inlines its own built JS, CSS, and fonts and embeds
+  (design 10b, option 2 — a client-side generator). The running SPA inlines its own built JS and CSS and embeds
   the tree's MessagePack bytes (base64) plus the view state: the call PK and cold hints, the Adjust and
-  Setup-categories config text, the open derived-view tabs as `(op, methodIdx, category, nodeId)`, and the
-  theme in effect (09 §1). On open, `main.tsx` reads `window.__PROFILER_RESTORE__`, re-decodes the embedded
-  bytes, and boots into the tree in the saved theme; an export without one opens in the reader's theme.
-  Method *indexes* (not words) are stable because the export carries the exact wire the server sent. This
-  replaces the old server-baked download; xlsx and stackcollapse/flamegraph export stay deferred.
+  Setup-categories config text, and the open derived-view tabs as `(op, methodIdx, category, nodeId)`. On
+  open, `main.tsx` reads `window.__PROFILER_RESTORE__`, re-decodes the embedded bytes, and boots into the
+  tree. Method *indexes* (not words) are stable because the export carries the exact wire the server sent.
+  This replaces the old server-baked download; xlsx and stackcollapse/flamegraph export stay deferred.
+  - *Tabs.* The copy has all four fixed tabs, the flame graph included, and reopens on the tab that was
+    active. When that is a derived tab, the payload also saves the fixed tab behind it, so closing the derived
+    tab returns there, as on the live page; an older file returns to Call Tree. The copy has no link buttons,
+    because it has no backend to ask for the templates.
+  - *Theme.* The payload records the theme active at export time, and the copy opens in it, whatever the
+    reader's browser prefers. Opening the file stores nothing; the theme switch in the copy still works. An
+    export without a saved theme, made before the payload had one, opens in the reader's theme preference.
+  - *Fonts.* A font URL does not load from a file on disk, so the export inlines the Latin subsets of Inter
+    and JetBrains Mono as `data:` URLs and drops the `@font-face` rules of the other subsets. Text in another
+    script falls back to the system fonts at the end of the font stacks. The two subsets add about 120 KB;
+    all 13 would add about 410 KB to every export. A Latin font that cannot be read, or that the server
+    answers with its HTML fallback, fails the export with the font's URL and the reason.
+  - *Build.* The export packages the build the server serves, so it checks that build against the page. When the
+    entry modules of the served index differ from the ones the page loaded (Vite names them after a content hash),
+    as after an upgrade or a rollback, the export fails and asks the reader to reload the page.
 
 Open-in-IDE is dropped for the in-cluster UI (it needs a local IDE bridge).
 
@@ -360,8 +375,8 @@ classified by effort in [`08-ui-backend-requirements.md`](08-ui-backend-requirem
 - [x] **Diagnostic dumps link out to `dumps-collector`** from Pods Info; dump-as-tree analysis stays deferred
   — accepted.
 - [x] **A header and a navigation rail replace the top bar and its tab switch** — the header holds the screen's
-  controls, starting with the time range, and the rail links the screens (§1 of `09`). The discovery rail stays
-  inside the screen until the filter bar replaces it — accepted (2026-10-13).
+  controls, starting with the time range, and the rail links the screens (§1 of `09`). The filter bar above the
+  calls table replaces the discovery rail (§2.1 of `09`) — accepted (2026-10-14).
 - [x] **A dark theme, reversing "light only"** — the default follows `prefers-color-scheme`, and the header switch
   stores an override in `localStorage` — accepted (2026-10-13).
 - [x] **An Auto option in the theme switch** — Light, Dark, and Auto; Auto is the default, stores nothing,
@@ -370,3 +385,15 @@ classified by effort in [`08-ui-backend-requirements.md`](08-ui-backend-requirem
 - [x] **Bundled Inter and JetBrains Mono at a 13 px base, reversing "typography left out of the theme"** — local
   `woff2` files, because the embedded UI must not fetch from another host. D6 stands: the redesign stays on plain
   AntD 6 — accepted (2026-10-13).
+- [x] **A fourth tree tab, Flame graph, reversing "one indented tree in v1"** — the tree page has the fixed tabs
+  Call Tree, Flame graph, Hotspots, and Parameters, drawn as line tabs, and the open one is in the URL as `tab`
+  (§3.2 and §6 of `09`). The flame graph is a client-side transform of the same merged model, so it needs no
+  backend change — accepted (2026-10-13).
+- [x] **The flame graph draws with d3-flame-graph, replacing the hand-written block layout** — version 5.0.0,
+  Apache-2.0, with the d3 modules it depends on (`d3-selection`, `d3-hierarchy`, `d3-scale`, `d3-transition`, and
+  others) rather than the full `d3` bundle. The library brings a tested partition layout, click zoom with a faded
+  path back, and frame culling, which the hand-written view reimplemented; zoom on click replaces the double-click
+  re-root. It is a chart library, not a component kit, so D6 stands. The view keeps what the library lacks: theme
+  colors, keyboard access, accessible names, and the selection shared with the Call Tree tab. Cost from
+  `vite build`: the app chunk grows by 60.6 KB (21.1 KB gzipped) and the CSS by 0.7 KB. The bundle carries it,
+  so the HTML export inlines it and works offline — accepted (2026-10-14).
