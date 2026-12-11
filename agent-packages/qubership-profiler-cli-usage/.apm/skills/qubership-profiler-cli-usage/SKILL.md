@@ -154,9 +154,10 @@ so the CLI checks first and fails with `predates the filter model` rather than l
 
 - **Queue wait** is time the call spent queued before it started, usually behind a full thread pool.
 - **Suspension** is time the whole JVM was paused while the call ran, in a stop-the-world pause such as GC or JIT.
-  The profiler records when the pauses happened, not their cause, so do not blame GC from this number alone. When it
-  is a large share of the duration, the call was slowed by a pause rather than by its own code. A hot-path node that
-  was suspended shows that time as `susp`; a node without `susp` was not suspended.
+  The profiler records when the pauses happened, not their cause, so do not blame GC from this number alone. A large
+  share of the duration is a possible cause of the latency, not proof: a call blocked on I/O during a pause may have
+  finished no sooner without it. A hot-path node that was suspended shows that time as `susp`; a node without `susp`
+  was not suspended.
 - **Executions.** `x90` is how often the method ran at that place in the tree, for the whole call. On a fast node
   under a slow parent it is a loop or an N+1 query; the cost is the count, not one execution.
 - **Collapsed and hidden nodes.** `[3 pass-through frames above]` means frames that only passed the time down
