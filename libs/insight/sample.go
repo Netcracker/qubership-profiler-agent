@@ -278,7 +278,9 @@ func (c *Client) fetchTrees(ctx context.Context, refs []CallRef) ([]*calltree.Tr
 // key. It returns an empty condition when the build has none of these
 // operators on the field, and for param_name, whose keys are param names
 // rather than values: no one condition selects the calls that carry any of
-// several params.
+// several params. With `in` or `=`, a key with leading or trailing
+// whitespace stays uncovered: the condition parser trims the value, so the
+// condition would select another group.
 func groupCondition(caps model.FilterCapabilities, field string, keys []string) (string, []string) {
 	if len(keys) == 0 || field == model.GroupByParamName {
 		return "", nil
@@ -287,9 +289,13 @@ func groupCondition(caps model.FilterCapabilities, field string, keys []string) 
 	if !model.IsField(field) {
 		ops = caps.ParamOperators
 	}
+	trimmed := slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return strings.TrimSpace(k) != k })
 	switch {
 	case slices.Contains(ops, model.OpIn):
-		return model.Condition{Field: field, Op: model.OpIn, Values: keys}.String(), keys
+		if len(trimmed) == 0 {
+			return "", nil
+		}
+		return model.Condition{Field: field, Op: model.OpIn, Values: trimmed}.String(), trimmed
 	case slices.Contains(ops, model.OpMatch):
 		quoted := make([]string, len(keys))
 		for i, k := range keys {
@@ -297,8 +303,8 @@ func groupCondition(caps model.FilterCapabilities, field string, keys []string) 
 		}
 		pattern := "^(?:" + strings.Join(quoted, "|") + ")$"
 		return model.Condition{Field: field, Op: model.OpMatch, Values: []string{pattern}}.String(), keys
-	case slices.Contains(ops, model.OpEq):
-		return model.Condition{Field: field, Op: model.OpEq, Values: keys[:1]}.String(), keys[:1]
+	case slices.Contains(ops, model.OpEq) && len(trimmed) > 0:
+		return model.Condition{Field: field, Op: model.OpEq, Values: trimmed[:1]}.String(), trimmed[:1]
 	}
 	return "", nil
 }

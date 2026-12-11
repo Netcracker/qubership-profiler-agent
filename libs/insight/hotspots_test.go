@@ -208,6 +208,18 @@ func TestGroupConditionPicksTheOperatorTheBuildHas(t *testing.T) {
 	assert.Equal(t, "trace_id=~^(?:ab|cd)$", cond, "trace_id has =~ and no in")
 	assert.Equal(t, []string{"ab", "cd"}, covered)
 
+	// The parser trims a value, so `in tenant` would select the "tenant"
+	// group instead of " tenant "; the padded key stays uncovered.
+	cond, covered = groupCondition(model.Capabilities(), "user.tenant", []string{" tenant ", "acme"})
+	assert.Equal(t, "user.tenant in acme", cond)
+	assert.Equal(t, []string{"acme"}, covered)
+	cond, covered = groupCondition(model.Capabilities(), "user.tenant", []string{" tenant "})
+	assert.Empty(t, cond)
+	assert.Empty(t, covered)
+	cond, covered = groupCondition(model.Capabilities(), "trace_id", []string{" ab"})
+	assert.Equal(t, "trace_id=~^(?: ab)$", cond, "an anchored regular expression keeps the space")
+	assert.Equal(t, []string{" ab"}, covered)
+
 	cond, covered = groupCondition(model.Capabilities(), model.GroupByParamName, []string{"user.tenant", "web.url"})
 	assert.Empty(t, cond, "param_name keys are param names, which no one condition selects")
 	assert.Nil(t, covered)
