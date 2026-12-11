@@ -159,3 +159,14 @@ func TestCanonicalConditionsIgnoreOrderAndSpelling(t *testing.T) {
 	assert.Equal(t, CanonicalConditions(a), CanonicalConditions(b))
 	assert.NotEqual(t, CanonicalConditions(a), CanonicalConditions(b[:2]))
 }
+
+func TestCanonicalConditionsKeepALiteralNoneApartFromAbsence(t *testing.T) {
+	for _, pair := range [][2]Condition{
+		{{"user.tenant", OpIn, []string{"None"}}, {"user.tenant", OpEq, []string{"None"}}},
+		{{"user.tenant", OpNotIn, []string{"Any"}}, {"user.tenant", OpNe, []string{"Any"}}},
+	} {
+		assert.NotEqual(t, CanonicalConditions(pair[:1]), CanonicalConditions(pair[1:]), pair[0].String())
+	}
+	assert.Equal(t, CanonicalConditions([]Condition{{"user.tenant", OpIn, []string{"acme"}}}),
+		CanonicalConditions([]Condition{{"user.tenant", OpEq, []string{"acme"}}}), "a plain one-value list is still =")
+}
