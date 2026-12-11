@@ -287,6 +287,28 @@ func TestCallsSendsTheOrder(t *testing.T) {
 	assert.ErrorContains(t, err, `not "cpu_desc"`)
 }
 
+// TestCallsFailsWhenTheQueryServiceDoesNotListTheOrder pins F9 of the PR
+// 1182 review: a query service that predates duration_desc ignores it and
+// would answer with the newest calls.
+func TestCallsFailsWhenTheQueryServiceDoesNotListTheOrder(t *testing.T) {
+	caps := model.Capabilities()
+	caps.Orders = []string{OrderNewest}
+	withoutOrder, err := json.Marshal(map[string]any{"dumps_collector_url": "", "filter_capabilities": caps})
+	require.NoError(t, err)
+	for name, config := range map[string][]byte{
+		"orders without duration_desc": withoutOrder,
+		"no filter_capabilities":       []byte(`{"dumps_collector_url":""}`),
+	} {
+		c, r := newReplay(t, nil)
+		r.config = config
+		_, err := c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+		var unsupported *OrderUnsupportedError
+		require.ErrorAs(t, err, &unsupported, name)
+		assert.Equal(t, OrderSlowest, unsupported.Order, name)
+		assert.Empty(t, r.reqs, "%s: no page is listed in the wrong order", name)
+	}
+}
+
 func TestCallsRestartKeepsTheOrderOfPageOne(t *testing.T) {
 	c, r := newReplay(t, nil,
 		ok("calls.json"),

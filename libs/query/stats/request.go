@@ -163,6 +163,14 @@ func (r Request) InternalValues(fromMs int64, maxGroups int) url.Values {
 	q := r.Query
 	q.FromMs = fromMs
 	v := q.Values()
+	// The legacy parameters of Values drop what they cannot express, such
+	// as duration<1ms, and query has no rows here to re-check, so every
+	// condition also goes as a filter value. Both forms of one condition
+	// select the same calls.
+	v.Del("filter")
+	if filters := q.FilterValues(); len(filters) > 0 {
+		v["filter"] = filters
+	}
 	v.Set("group_by", r.GroupBy)
 	if r.GroupBy == GroupByTime {
 		g := r.Grouping()

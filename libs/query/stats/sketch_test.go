@@ -48,7 +48,8 @@ func TestSketchRelativeError(t *testing.T) {
 					assert.Zero(t, got, "q=%v", q)
 					continue
 				}
-				assert.LessOrEqual(t, math.Abs(got-want)/want, relativeAccuracy+1e-12, "q=%v got %v want %v", q, got, want)
+				// The 1% of 02 §2.9, not relativeAccuracy: a wider sketch must fail.
+				assert.LessOrEqual(t, math.Abs(got-want)/want, 0.01+1e-12, "q=%v got %v want %v", q, got, want)
 			}
 		})
 	}

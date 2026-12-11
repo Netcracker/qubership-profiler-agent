@@ -89,17 +89,18 @@ func writeStatsRow(rows *errWriter, v insight.StatsValues, allMs int64, key stri
 }
 
 // groupKey shortens a method key as explain prints methods; other keys are
-// values to filter on and print as they are.
+// values to filter on and print as they are. Both are escaped: a recorded
+// value can hold a tab or a newline that would break the row.
 func groupKey(field, key string) string {
 	if field == "method" {
-		return insight.ShortMethod(key)
+		return safe(insight.ShortMethod(key))
 	}
-	return key
+	return safe(key)
 }
 
 func writeSampleInfo(out *errWriter, s insight.SampleInfo) {
 	for _, r := range s.Skipped {
-		out.printf("Skipped: %s\n", r)
+		out.printf("Skipped: %s\n", safe(r))
 	}
 	writePartial(out, s.Partial)
 }
@@ -110,7 +111,7 @@ func writeSampledMethods(out *errWriter, title string, methods []insight.Sampled
 	}
 	out.printf("\n%s (self ms, executions, sampled calls that ran it):\n", title)
 	for _, m := range methods {
-		out.printf("%8d ms  x%-6d in %-4d %s\n", m.SelfMs, m.Executions, m.Calls, m.Method)
+		out.printf("%8d ms  x%-6d in %-4d %s\n", m.SelfMs, m.Executions, m.Calls, safe(m.Method))
 	}
 }
 
@@ -120,7 +121,7 @@ func writeSampledSQL(out *errWriter, title string, sql []insight.SampledSQL) {
 	}
 	out.printf("\n%s (ms, executions, sampled calls that ran it):\n", title)
 	for _, s := range sql {
-		out.printf("%8d ms  x%-6d in %-4d %s\n", s.DurationMs, s.Executions, s.Calls, s.Statement)
+		out.printf("%8d ms  x%-6d in %-4d %s\n", s.DurationMs, s.Executions, s.Calls, safe(s.Statement))
 	}
 }
 
@@ -130,7 +131,7 @@ func writeSampledCalls(out *errWriter, calls []insight.Call) {
 	}
 	out.println("\nSlowest sampled calls, to explain:")
 	for _, c := range calls {
-		out.printf("%8d ms  %s  %s\n", c.DurationMs, c.Ref, insight.ShortMethod(c.Method))
+		out.printf("%8d ms  %s  %s\n", c.DurationMs, c.Ref, safe(insight.ShortMethod(c.Method)))
 	}
 }
 

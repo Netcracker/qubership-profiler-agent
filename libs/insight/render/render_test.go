@@ -324,6 +324,33 @@ func sampleCompare() insight.CompareResult {
 	}
 }
 
+// TestSampledTextEscapesRecordedNames pins F12 of the PR 1182 review: a
+// newline in a recorded method name or SQL statement must not split its row
+// from the figures.
+func TestSampledTextEscapesRecordedNames(t *testing.T) {
+	res := sampleCompare()
+	res.Groups[1].Key = "com.example.Health\ncheck"
+	res.Sample.Methods[0].Method = "a.Jdbc\nexecute"
+	res.Sample.SQL[0].Statement = "select *\nfrom orders"
+	var b bytes.Buffer
+	require.NoError(t, render.Compare(&b, res))
+	text := b.String()
+	for _, name := range []string{`com.example.Health\ncheck`, `a.Jdbc\nexecute`, `select *\nfrom orders`} {
+		assert.Contains(t, text, name)
+	}
+
+	hot := sampleHotspots()
+	hot.Groups[1].Key = "com.example.Health\tcheck"
+	hot.Sample.Methods[0].Method = "a.Jdbc\nexecute"
+	hot.Sample.SQL[0].Statement = "select *\nfrom orders"
+	b.Reset()
+	require.NoError(t, render.Hotspots(&b, hot))
+	text = b.String()
+	for _, name := range []string{`com.example.Health\tcheck`, `a.Jdbc\nexecute`, `select *\nfrom orders`} {
+		assert.Contains(t, text, name)
+	}
+}
+
 func TestCompareText(t *testing.T) {
 	var b bytes.Buffer
 	require.NoError(t, render.Compare(&b, sampleCompare()))

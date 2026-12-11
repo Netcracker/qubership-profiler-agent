@@ -3,6 +3,7 @@ package insight
 import (
 	"context"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -166,6 +167,17 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 	if len(conditions) > 0 {
 		if caps, err = c.requireFilterModel(ctx); err != nil {
 			return CallsResult{}, err
+		}
+	}
+
+	if order != "" && order != OrderNewest {
+		if caps == nil {
+			if caps, err = c.filterCapabilities(ctx); err != nil {
+				return CallsResult{}, err
+			}
+		}
+		if caps == nil || !slices.Contains(caps.Orders, order) {
+			return CallsResult{}, &OrderUnsupportedError{BaseURL: c.shownURL, Order: order}
 		}
 	}
 
