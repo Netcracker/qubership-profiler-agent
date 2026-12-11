@@ -114,11 +114,12 @@ so the CLI checks first and fails with `predates the filter model` rather than l
    ```
 
    The table groups the calls by root method (the entry point: an endpoint, a listener, a job) and ranks them by
-   total time. `SHARE` is the group's part of all the time in the window. A group with a large total and a small mean
-   is called often; one with a large mean or `P95` is slow per call. `--order count_desc` ranks by call count, and
-   `--group-by pod` shows whether one pod is worse than the others. `--group-by endpoint` or `class` gives coarser
-   groups, `error` splits failed from successful calls, and a parameter name such as `--group-by user.tenant` splits
-   the calls by its values.
+   total time. `SHARE` is the group's part of all the time in the window. It stays empty when a call can carry
+   several values of the grouping (a parameter, `trace_id`, `request_id`, `param_name`) and so counts in several
+   groups. A group with a large total and a small mean is called often; one with a large mean or `P95` is slow per
+   call. `--order count_desc` ranks by call count, and `--group-by pod` shows whether one pod is worse than the
+   others. `--group-by endpoint` or `class` gives coarser groups, `error` splits failed from successful calls, and a
+   parameter name such as `--group-by user.tenant` splits the calls by its values.
 2. Read the sampled part under the table: the inner methods with the most self time and the slowest SQL across the
    slowest calls of the listed groups. It names where to look inside the code; see "Reading a sampled result".
 3. Explain one of the `Slowest sampled calls` it lists, as in the request workflow, to see the path to the hot

@@ -261,6 +261,21 @@ func TestHotspotsText(t *testing.T) {
 	assert.NotContains(t, b.String(), "Sampled")
 }
 
+// TestHotspotsLeavesOutTheShareOfOverlappingGroups pins that a grouping a
+// call can fall into twice prints no SHARE: one 100 ms call with two tenants
+// would read 50% in each group, though each holds all of the window's time.
+func TestHotspotsLeavesOutTheShareOfOverlappingGroups(t *testing.T) {
+	one := insight.StatsValues{Count: 1, DurationMsSum: 100}
+	var b bytes.Buffer
+	require.NoError(t, render.Hotspots(&b, insight.HotspotsResult{
+		Window: window, GroupBy: "user.tenant", Order: insight.OrderDurationSumDesc, Distinct: 2,
+		Totals: insight.StatsTotals{Count: 1},
+		Groups: []insight.StatsRow{{Key: "a", StatsValues: one}, {Key: "b", StatsValues: one}},
+	}))
+	assert.NotContains(t, b.String(), "50%")
+	assert.Contains(t, b.String(), "No SHARE: a call with several user.tenant values counts in each value's group.")
+}
+
 func sampleTimeline() insight.TimelineResult {
 	return insight.TimelineResult{
 		Window: window, BucketMs: 1_200_000, Totals: insight.StatsTotals{Count: 1300, Errors: 9},

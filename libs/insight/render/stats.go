@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/insight"
+	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
 )
 
 // Hotspots prints a hotspots result: the exact table, then the sampled
@@ -24,12 +25,19 @@ func Hotspots(w io.Writer, res insight.HotspotsResult) error {
 		writeNotes(out, res.Notes)
 		return out.err
 	}
+	// SHARE divides by the sum of the rows. A call with several values of a
+	// multi-valued grouping counts in each value's row, so that sum is not
+	// the window's time, and SHARE stays empty.
 	var allMs int64
-	for _, g := range res.Groups {
-		allMs += g.DurationMsSum
-	}
-	if res.Other != nil {
-		allMs += res.Other.DurationMsSum
+	if model.IsSingleValued(res.GroupBy) {
+		for _, g := range res.Groups {
+			allMs += g.DurationMsSum
+		}
+		if res.Other != nil {
+			allMs += res.Other.DurationMsSum
+		}
+	} else {
+		out.printf("No SHARE: a call with several %s values counts in each value's group.\n", res.GroupBy)
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', tabwriter.AlignRight)
 	rows := &errWriter{w: tw}
