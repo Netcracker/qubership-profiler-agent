@@ -229,7 +229,7 @@ func sampleHotspots() insight.HotspotsResult {
 		Sample: &insight.HotspotsSample{
 			SampleInfo: insight.SampleInfo{
 				Conditions: []string{"namespace=prod", "service=billing", `method=~^(?:x|y)$`},
-				Requested:  20, Listed: 20, Trees: 19, Of: 1220, Calls: calls[:1],
+				Requested:  20, Listed: 20, Trees: 19, Of: i64(1220), Calls: calls[:1],
 				Skipped: []string{"1 calls have no tree (buffer_full)"},
 			},
 			Groups: []string{"void com.example.Billing.charge(long) (Billing.java) [billing.jar]", "com.example.Health.check"},
@@ -259,6 +259,40 @@ func TestHotspotsText(t *testing.T) {
 	require.NoError(t, render.Hotspots(&b, insight.HotspotsResult{Window: window, GroupBy: "service", Order: insight.OrderCountDesc}))
 	assert.Contains(t, b.String(), "No calls match.")
 	assert.NotContains(t, b.String(), "Sampled")
+}
+
+// TestHotspotsLeavesOutTheShareOfOverlappingGroups pins that a grouping a
+// call can fall into twice prints no SHARE: one 100 ms call with two tenants
+// would read 50% in each group, though each holds all of the window's time.
+func TestHotspotsLeavesOutTheShareOfOverlappingGroups(t *testing.T) {
+	one := insight.StatsValues{Count: 1, DurationMsSum: 100}
+	var b bytes.Buffer
+	require.NoError(t, render.Hotspots(&b, insight.HotspotsResult{
+		Window: window, GroupBy: "user.tenant", Order: insight.OrderDurationSumDesc, Distinct: 2,
+		Totals: insight.StatsTotals{Count: 1},
+		Groups: []insight.StatsRow{{Key: "a", StatsValues: one}, {Key: "b", StatsValues: one}},
+	}))
+	assert.NotContains(t, b.String(), "50%")
+	assert.Contains(t, b.String(), "No SHARE: a call with several user.tenant values counts in each value's group.")
+}
+
+// TestEmptyGroupingIsNotAnEmptyWindow pins that calls without a value of the
+// grouping read as such, not as "No calls match", which the totals contradict.
+func TestEmptyGroupingIsNotAnEmptyWindow(t *testing.T) {
+	var b bytes.Buffer
+	require.NoError(t, render.Hotspots(&b, insight.HotspotsResult{
+		Window: window, GroupBy: "endpoint", Order: insight.OrderDurationSumDesc, Totals: insight.StatsTotals{Count: 7},
+	}))
+	assert.Contains(t, b.String(), "No groups: none of the 7 matching calls carries a value of endpoint.")
+	assert.NotContains(t, b.String(), "No calls match")
+
+	b.Reset()
+	require.NoError(t, render.Compare(&b, insight.CompareResult{
+		Baseline: window, Target: window, GroupBy: "user.tenant", Order: insight.OrderDurationSumDesc,
+		BaselineTotals: insight.StatsTotals{Count: 2}, TargetTotals: insight.StatsTotals{Count: 3},
+	}))
+	assert.Contains(t, b.String(), "No groups: none of the 5 matching calls carries a value of user.tenant.")
+	assert.NotContains(t, b.String(), "No calls match")
 }
 
 func sampleTimeline() insight.TimelineResult {
@@ -310,8 +344,8 @@ func sampleCompare() insight.CompareResult {
 		Partial: []string{"target lookup: collector 10.0.0.7 stats: timeout"},
 		Sample: &insight.CompareSample{
 			Groups:   []string{"void com.example.Billing.charge(long) (Billing.java) [billing.jar]", "com.example.Export.run"},
-			Baseline: &insight.SampleInfo{Requested: 10, Listed: 10, Trees: 10, Of: 100},
-			Target:   insight.SampleInfo{Requested: 10, Listed: 10, Trees: 9, Of: 113, Calls: calls[:1], Skipped: []string{"1 calls have no tree (buffer_full)"}},
+			Baseline: &insight.SampleInfo{Requested: 10, Listed: 10, Trees: 10, Of: i64(100)},
+			Target:   insight.SampleInfo{Requested: 10, Listed: 10, Trees: 9, Of: i64(113), Calls: calls[:1], Skipped: []string{"1 calls have no tree (buffer_full)"}},
 			Methods: []insight.MethodChange{
 				{Method: "a.Jdbc.execute", BaselineSelfMsPerCall: 210, TargetSelfMsPerCall: 1650.5, DeltaMsPerCall: 1440.5, BaselineCalls: 10, TargetCalls: 9},
 				{Method: "com.example.Http.call()", BaselineSelfMsPerCall: 40, TargetSelfMsPerCall: 12, DeltaMsPerCall: -28, BaselineCalls: 4, TargetCalls: 2},

@@ -159,18 +159,6 @@ func TestServicesFiltersByIdentity(t *testing.T) {
 	assert.ErrorAs(t, err, new(*InputError))
 }
 
-// TestServicesTakesTheOperatorsCallsTakes pins that a condition works on
-// both commands or on neither: /calls does not implement != on service.
-func TestServicesTakesTheOperatorsCallsTakes(t *testing.T) {
-	c, r := newReplay(t, nil)
-	for _, cond := range []string{"service!=billing", "namespace=~pro", "pod not in a,b"} {
-		_, err := c.Services(context.Background(), ServicesInput{Filters: Filters{Conditions: []string{cond}}})
-		assert.ErrorContains(t, err, "is not implemented", cond)
-		assert.ErrorAs(t, err, new(*InputError), cond)
-	}
-	assertNoRequest(t, r, "unimplemented operator")
-}
-
 func TestCallsSendsTheFiltersUnchangedAndMapsRows(t *testing.T) {
 	c, r := newReplay(t, nil, ok("calls.json"))
 	res, err := c.Calls(context.Background(), CallsInput{
@@ -273,7 +261,7 @@ func TestCallsRestartsFromPageOneOnARejectedCursor(t *testing.T) {
 }
 
 func TestCallsSendsTheOrder(t *testing.T) {
-	c, r := newReplay(t, nil, ok("calls.json"), ok("calls.json"), ok("calls.json"))
+	c, r := newReplay(t, nil, ok("calls.json"), ok("calls.json"), ok("calls.json"), ok("calls.json"))
 	_, err := c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
 	require.NoError(t, err)
 	assert.Equal(t, "duration_desc", r.reqs[0].URL.Query().Get("order"))
@@ -288,8 +276,13 @@ func TestCallsSendsTheOrder(t *testing.T) {
 	assert.Equal(t, "duration_desc", r.reqs[2].URL.Query().Get("order"),
 		"a cursor page re-sends the order, so the server checks it against page 1")
 
-	_, err = c.Calls(context.Background(), CallsInput{Order: "cpu_desc"})
-	assert.ErrorContains(t, err, `not "cpu_desc"`)
+	_, err = c.Calls(context.Background(), CallsInput{Order: "cpu_asc"})
+	require.NoError(t, err, "the server decides which orders work")
+	assert.Equal(t, "cpu_asc", r.reqs[3].URL.Query().Get("order"))
+
+	_, err = c.Calls(context.Background(), CallsInput{Order: "slowest"})
+	assert.ErrorContains(t, err, `not "slowest"`)
+	assert.Len(t, r.reqs, 4, "a malformed order sends no request")
 }
 
 // TestCallsFailsWhenTheQueryServiceDoesNotListTheOrder pins F9 of the PR
@@ -415,6 +408,19 @@ func TestCallsRestartKeepsTheOrderOfPageOne(t *testing.T) {
 	assert.Equal(t, OrderSlowest, next.Order, "the restarted listing's cursor keeps the order")
 }
 
+func TestCallsCursorKeepsAStageBOrder(t *testing.T) {
+	c, r := newReplay(t, nil,
+		reply{status: http.StatusBadRequest, fixture: "problem_cursor_rejected.json"},
+		ok("calls.json"))
+	cursor := encodeCallsCursor("stale", nil, "cpu_asc", &testSpan)
+	res, err := c.Calls(context.Background(), CallsInput{Cursor: cursor})
+	require.NoError(t, err)
+	assert.True(t, res.Restarted)
+	assert.Equal(t, "stale", r.reqs[0].URL.Query().Get("cursor"), "an order beyond newest and slowest decodes")
+	assert.Equal(t, "cpu_asc", r.reqs[0].URL.Query().Get("order"))
+	assert.Equal(t, "cpu_asc", r.reqs[1].URL.Query().Get("order"), "the restart keeps the recorded order")
+}
+
 func TestCallsAcceptsACursorWithoutAnOrder(t *testing.T) {
 	c, r := newReplay(t, nil,
 		reply{status: http.StatusBadRequest, fixture: "problem_cursor_rejected.json"},
@@ -459,6 +465,7 @@ func TestCallsRejectsACursorThatDoesNotDecode(t *testing.T) {
 		encodeCallsCursor("", nil, "", &testSpan),
 		encodeCallsCursor("x", []string{"service"}, "", &testSpan),
 		encodeCallsCursor("x", nil, "", &ResolvedWindow{From: testSpan.To, To: testSpan.From}),
+		encodeCallsCursor("x", nil, "slowest", &testSpan), // not <field>_<asc|desc>
 	} {
 		c, r := newReplay(t, nil)
 		_, err := c.Calls(context.Background(), CallsInput{Cursor: junk, Filters: Filters{Service: "prod/billing"}})
