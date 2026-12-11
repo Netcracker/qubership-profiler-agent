@@ -106,7 +106,8 @@ type (
 
 	// CallsQuery is the frozen /calls query (02 §2.3, §2.3.1): the window and
 	// the filter conditions (§2.3.3), with the legacy parameters already
-	// turned into conditions. It rides inside the cursor verbatim.
+	// turned into conditions. The cursor stores the page-1 parameters, not
+	// this struct, and every page parses them again.
 	CallsQuery struct {
 		FromMs  int64       `json:"from"`
 		ToMs    int64       `json:"to"`

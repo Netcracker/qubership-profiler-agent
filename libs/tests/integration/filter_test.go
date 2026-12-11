@@ -85,6 +85,10 @@ func TestFilterByRequestIdOnBothTiers(t *testing.T) {
 	hotSrv := httptest.NewServer(hotread.New(store).Handler())
 	t.Cleanup(hotSrv.Close)
 	hotURL := queryAPI(&scriptedDiscovery{urls: []string{hotSrv.URL}})
+	internal := decodeCallsJSON(t, hotSrv.URL+"/internal/v1/calls?"+params.Encode())
+	require.Len(t, internal, 1, "the collector applies request_id itself, not only query's re-check")
+	assert.Equal(t, []string{"abc123"}, internal[0].Params["x-request-id"])
+
 	hot := decodeCallsJSON(t, hotURL+"/api/v1/calls?"+params.Encode())
 	require.Len(t, hot, 1, "the hot tier finds the call by its request ID")
 	assert.Equal(t, []string{"abc123"}, hot[0].Params["x-request-id"])

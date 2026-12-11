@@ -322,20 +322,19 @@ func (c *Client) callCount(ctx context.Context, w ResolvedWindow, conds []string
 	return &n, prefixed("count", st.Partial), "", nil
 }
 
-// configResponse is the part of /config the operations read.
-type configResponse struct {
-	FilterCapabilities model.FilterCapabilities `json:"filter_capabilities"`
-}
-
 // capabilities reads what the build implements of the filter model
-// (02 §2.3.4). A build older than the filter model has none, which leaves
-// every field without a set condition.
+// (02 §2.3.4), through the client's cached /config answer. A build older than
+// the filter model has none, which leaves every field without a set
+// condition.
 func (c *Client) capabilities(ctx context.Context) (model.FilterCapabilities, error) {
-	var resp configResponse
-	if err := c.getJSON(ctx, "/config", nil, &resp); err != nil {
+	caps, err := c.filterCapabilities(ctx)
+	if err != nil {
 		return model.FilterCapabilities{}, errors.Wrap(err, "read the filter capabilities")
 	}
-	return resp.FilterCapabilities, nil
+	if caps == nil {
+		return model.FilterCapabilities{}, nil
+	}
+	return *caps, nil
 }
 
 func checkSample(k int) (int, error) {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,6 +88,31 @@ func TestCallsText(t *testing.T) {
 	require.NoError(t, render.Calls(&b, insight.CallsResult{Restarted: true, Window: &window}, cliMore))
 	assert.Contains(t, b.String(), "The cursor was stale")
 	assert.Contains(t, b.String(), "No calls match.")
+
+	// F31 of the PR 1092 review: an empty page that still has a cursor is
+	// not an empty listing.
+	b.Reset()
+	require.NoError(t, render.Calls(&b, insight.CallsResult{Window: &window, NextCursor: "cursor-page-2"}, cliMore))
+	assert.NotContains(t, b.String(), "No calls match.")
+	assert.Contains(t, b.String(), "No calls on this page; follow the cursor below")
+	assert.Contains(t, b.String(), "More calls: --cursor cursor-page-2")
+}
+
+// TestCallsTextEscapesControlCharacters pins F18 of the second PR 1092
+// review: a tab in a recorded ID stays inside one IDS cell, and an escape
+// sequence reaches the terminal as text.
+func TestCallsTextEscapesControlCharacters(t *testing.T) {
+	call := sampleCalls()[1]
+	call.RequestID, call.TraceID, call.HTTP = "a\tb", "\x1b[31mred", "GET /x\ny"
+	var b bytes.Buffer
+	require.NoError(t, render.Calls(&b, insight.CallsResult{Calls: []insight.Call{call}}, cliMore))
+	text := b.String()
+	assert.NotContains(t, text, "\t")
+	assert.NotContains(t, text, "\x1b")
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	require.Len(t, lines, 2, text)
+	assert.Contains(t, lines[1], `request_id=a\tb trace_id=\x1b[31mred GET /x\ny no tree (buffer_full)`)
+	assert.Equal(t, strings.Index(lines[0], "REF"), strings.Index(lines[1], call.Ref), "the REF column stays aligned")
 }
 
 func TestExplainText(t *testing.T) {
@@ -295,6 +321,33 @@ func sampleCompare() insight.CompareResult {
 			},
 		},
 		Notes: []string{"only groups in the top 10 of either window are compared; a larger limit compares more"},
+	}
+}
+
+// TestSampledTextEscapesRecordedNames pins F12 of the PR 1182 review: a
+// newline in a recorded method name or SQL statement must not split its row
+// from the figures.
+func TestSampledTextEscapesRecordedNames(t *testing.T) {
+	res := sampleCompare()
+	res.Groups[1].Key = "com.example.Health\ncheck"
+	res.Sample.Methods[0].Method = "a.Jdbc\nexecute"
+	res.Sample.SQL[0].Statement = "select *\nfrom orders"
+	var b bytes.Buffer
+	require.NoError(t, render.Compare(&b, res))
+	text := b.String()
+	for _, name := range []string{`com.example.Health\ncheck`, `a.Jdbc\nexecute`, `select *\nfrom orders`} {
+		assert.Contains(t, text, name)
+	}
+
+	hot := sampleHotspots()
+	hot.Groups[1].Key = "com.example.Health\tcheck"
+	hot.Sample.Methods[0].Method = "a.Jdbc\nexecute"
+	hot.Sample.SQL[0].Statement = "select *\nfrom orders"
+	b.Reset()
+	require.NoError(t, render.Hotspots(&b, hot))
+	text = b.String()
+	for _, name := range []string{`com.example.Health\tcheck`, `a.Jdbc\nexecute`, `select *\nfrom orders`} {
+		assert.Contains(t, text, name)
 	}
 }
 

@@ -24,7 +24,7 @@ What changed:
 
 Reading the results:
 - CPU close to the duration means the call was computing; a large wait means it was blocked on I/O, a lock, or a pool. Queue wait is time queued before the call started.
-- GC suspension is time in stop-the-world pauses of the whole JVM, not the call's own code.
+- Suspension is time the whole JVM was paused while the call ran, in a stop-the-world pause such as GC or JIT. The profiler records when the pauses happened, not their cause, so do not blame GC from this number alone. A large share is a possible cause of the latency, not proof: a call blocked on I/O during a pause may have finished no sooner without it.
 - A node's total includes its children; its self time is spent in the method itself. Large self time is where the time went.
 - Executions on a fast node under a slow parent mean a loop or an N+1 query.
 - A call marked "no tree" was too big for the agent's buffers; it cannot be explained.

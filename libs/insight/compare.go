@@ -179,15 +179,15 @@ type SQLChange struct {
 func (c *Client) Compare(ctx context.Context, in CompareInput) (CompareResult, error) {
 	in, err := in.withDefaults()
 	if err != nil {
-		return CompareResult{}, err
+		return CompareResult{}, invalid(err)
 	}
 	target, baseline, err := in.windows()
 	if err != nil {
-		return CompareResult{}, err
+		return CompareResult{}, invalid(err)
 	}
 	conditions, err := in.Filters.conditions()
 	if err != nil {
-		return CompareResult{}, err
+		return CompareResult{}, invalid(err)
 	}
 	statsIn := func(w ResolvedWindow, extra string, limit int) StatsInput {
 		cs := conditions

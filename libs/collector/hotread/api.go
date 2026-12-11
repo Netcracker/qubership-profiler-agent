@@ -51,7 +51,7 @@ func New(store *hotstore.Store) *API {
 	// quotes a truncated snippet of the body (02 §7.4).
 	e.HTTPErrorHandler = func(err error, c echo.Context) {
 		if !httpproblem.IsClientSide(err) {
-			log.Error(c.Request().Context(), err, "internal API request failed, uri = %s", c.Request().RequestURI)
+			log.Error(c.Request().Context(), err, "internal API request failed, path = %s", c.Request().URL.Path)
 		}
 		httpproblem.ErrorHandler(err, c)
 	}
@@ -143,7 +143,7 @@ func (a *API) handleCalls(c echo.Context) error {
 	if q.Order.NeedsSort() {
 		queryCalls = a.queryCallsSorted
 	}
-	rows, err := queryCalls(q, after, limit)
+	rows, err := queryCalls(c.Request().Context(), q, after, limit)
 	if err != nil {
 		return err
 	}
@@ -154,6 +154,10 @@ func (a *API) handleCalls(c echo.Context) error {
 	return c.JSON(http.StatusOK, resp)
 }
 
+// maxHotPage bounds the rows one SQL page of partitionPage reads, which it
+// holds in memory at once.
+const maxHotPage = 4096
+
 // queryCalls walks the call partitions newest-first. Partitions are disjoint
 // ts ranges, so their keyset-ordered runs concatenate into the global
 // (ts_ms DESC, pk ASC) order and the walk stops at limit. The SQL-pushable
@@ -162,7 +166,7 @@ func (a *API) handleCalls(c echo.Context) error {
 // partition exhausts, so the Go-side filters (the method among them) can
 // reject rows without losing deeper ones, and no page holds more than limit
 // rows however many calls share a millisecond.
-func (a *API) queryCalls(q model.CallsQuery, after *model.Position, limit int) ([]model.CallRow, error) {
+func (a *API) queryCalls(ctx context.Context, q model.CallsQuery, after *model.Position, limit int) ([]model.CallRow, error) {
 	cfg := a.store.Config()
 	buckets, err := a.store.Buckets()
 	if err != nil {
@@ -184,7 +188,7 @@ func (a *API) queryCalls(q model.CallsQuery, after *model.Position, limit int) (
 		if start >= toMs || start+cfg.TimeBucket.Milliseconds() <= q.FromMs {
 			continue
 		}
-		rows, err := a.partitionPage(bucket, q, matcher, model.OrderStartDesc, after, limit-len(out))
+		rows, err := a.partitionPage(ctx, bucket, q, matcher, model.OrderStartDesc, after, limit-len(out))
 		if err != nil {
 			return nil, err
 		}
@@ -199,7 +203,7 @@ func (a *API) queryCalls(q model.CallsQuery, after *model.Position, limit int) (
 // cursor, and each run merges into the page as it arrives: the request holds
 // at most two runs of `limit` rows at a time, whatever the number of
 // partitions.
-func (a *API) queryCallsSorted(q model.CallsQuery, after *model.Position, limit int) ([]model.CallRow, error) {
+func (a *API) queryCallsSorted(ctx context.Context, q model.CallsQuery, after *model.Position, limit int) ([]model.CallRow, error) {
 	cfg := a.store.Config()
 	buckets, err := a.store.Buckets()
 	if err != nil {
@@ -215,7 +219,7 @@ func (a *API) queryCallsSorted(q model.CallsQuery, after *model.Position, limit 
 		if bucketStart >= q.ToMs || bucketStart+cfg.TimeBucket.Milliseconds() <= q.FromMs {
 			continue
 		}
-		rows, err := a.partitionPage(bucket, q, matcher, q.Order, after, limit)
+		rows, err := a.partitionPage(ctx, bucket, q, matcher, q.Order, after, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -228,14 +232,22 @@ func (a *API) queryCallsSorted(q model.CallsQuery, after *model.Position, limit 
 // after position in the order and meet the query's conditions, already in
 // the order. SQL returns the keyset-ordered rows past the seek; the Go-side
 // matcher drops some, so the read repeats from the last row SQL returned
-// until limit rows match or the partition runs out.
-func (a *API) partitionPage(bucket int64, q model.CallsQuery, matcher *model.Matcher, order model.Order,
-	after *model.Position, limit int) ([]model.CallRow, error) {
+// until limit rows match or the partition runs out. A page the matcher thins
+// out is followed by a larger one, so a rare match costs a logarithmic
+// number of SQL pages over the partition rather than one page per `limit`
+// rows.
+func (a *API) partitionPage(ctx context.Context, bucket int64, q model.CallsQuery, matcher *model.Matcher,
+	order model.Order, after *model.Position, limit int) ([]model.CallRow, error) {
 	var rows []model.CallRow
 	seek := after
+	fetch := limit
 	for len(rows) < limit {
-		want := limit - len(rows)
-		idxRows, err := a.store.CallsPageAfter(bucket, q, q.FromMs, q.ToMs, order, seek, want)
+		if err := ctx.Err(); err != nil {
+			return nil, err // query stopped waiting; do not walk the rest
+		}
+		want := max(limit-len(rows), fetch)
+		fetch = min(2*fetch, maxHotPage)
+		idxRows, err := a.store.CallsPageAfter(ctx, bucket, q, q.FromMs, q.ToMs, order, seek, want)
 		if err != nil {
 			return nil, err
 		}
@@ -248,6 +260,9 @@ func (a *API) partitionPage(bucket int64, q model.CallsQuery, matcher *model.Mat
 			seek = &pos
 			if matcher.Match(&row) {
 				rows = append(rows, row)
+				if len(rows) == limit {
+					return rows, nil // a grown page can hold more matches than the limit
+				}
 			}
 		}
 		if len(idxRows) < want {

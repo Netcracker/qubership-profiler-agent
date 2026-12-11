@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/calltree"
@@ -187,7 +188,7 @@ func (c *Client) Calls(ctx context.Context, baseURL string, q model.CallsQuery, 
 	var body callsBody
 	if err := json.Unmarshal(raw, &body); err != nil {
 		lease.Release()
-		return nil, nil, errors.Wrapf(err, "decode %s", u)
+		return nil, nil, errors.Wrapf(err, "decode %s", safeURL(u))
 	}
 	if q.Order.NeedsSort() && body.Order != q.Order.String() {
 		lease.Release()
@@ -225,18 +226,41 @@ func (c *Client) getBudgeted(ctx context.Context, u string, maxBytes int64) ([]b
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, redactURLError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		if req.URL.RawQuery != "" {
+			// The body may quote a filter value back (a 400 detail does).
+			return nil, nil, fmt.Errorf("GET %s: %s", safeURL(u), resp.Status)
+		}
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 		return nil, nil, fmt.Errorf("GET %s: %s: %s", u, resp.Status, snippet)
 	}
 	body, lease, err := c.readBudgetedBody(ctx, resp, maxBytes)
 	if err != nil {
-		return nil, nil, errors.Wrapf(err, "read %s", u)
+		return nil, nil, errors.Wrapf(err, "read %s", safeURL(u))
 	}
 	return body, lease, nil
+}
+
+// safeURL drops the query string of a replica URL for an error message. A
+// filter there can carry a call param's value, such as a session ID, and the
+// message reaches logs and partial_reasons.
+func safeURL(u string) string {
+	if i := strings.IndexByte(u, '?'); i >= 0 {
+		return u[:i]
+	}
+	return u
+}
+
+// redactURLError applies safeURL to the URL a transport error quotes.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		ue.URL = safeURL(ue.URL)
+	}
+	return err
 }
 
 func (c *Client) readBudgetedBody(ctx context.Context, resp *http.Response, maxBytes int64) ([]byte, *budget.Lease, error) {

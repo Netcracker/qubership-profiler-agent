@@ -68,7 +68,7 @@ func main() {
 		}
 		fmt.Printf("seeded %s/%s/%s with %d calls\n", *namespace, *service, pod, *calls)
 	}
-	if err := waitVisible(*queryURL, *namespace, *service, fmt.Sprintf("%s-1", *service), *calls); err != nil {
+	if err := waitVisible(ctx, *queryURL, *namespace, *service, fmt.Sprintf("%s-1", *service), *calls); err != nil {
 		fmt.Fprintf(os.Stderr, "calls did not become visible: %s\n", err)
 		os.Exit(1)
 	}
@@ -183,26 +183,48 @@ func seedPod(ctx context.Context, agentAddr, namespace, service, pod string, cal
 	return ac.Close()
 }
 
-func waitVisible(queryURL, namespace, service, pod string, want int) error {
-	deadline := time.Now().Add(90 * time.Second)
+// waitVisible polls under one deadline that also bounds each request and each
+// pause, so a stalled connection cannot hold the wait open past it.
+func waitVisible(ctx context.Context, queryURL, namespace, service, pod string, want int) error {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
 	q := url.Values{}
 	q.Set("from", fmt.Sprint(time.Now().Add(-15*time.Minute).UnixMilli()))
 	q.Set("to", fmt.Sprint(time.Now().Add(time.Minute).UnixMilli()))
 	q.Set("pod", namespace+"/"+service+"/"+pod)
 	q.Set("limit", "1000")
-	for time.Now().Before(deadline) {
-		resp, err := http.Get(queryURL + "/api/v1/calls?" + q.Encode())
-		if err == nil {
-			var page struct {
-				Calls []json.RawMessage `json:"calls"`
-			}
-			decodeErr := json.NewDecoder(resp.Body).Decode(&page)
-			_ = resp.Body.Close()
-			if decodeErr == nil && resp.StatusCode == http.StatusOK && len(page.Calls) >= want {
-				return nil
-			}
+	for {
+		if visibleCalls(ctx, queryURL+"/api/v1/calls?"+q.Encode()) >= want {
+			return nil
 		}
-		time.Sleep(2 * time.Second)
+		select {
+		case <-ctx.Done():
+			return errors.Errorf("%s/%s/%s never reached %d visible calls", namespace, service, pod, want)
+		case <-time.After(2 * time.Second):
+		}
 	}
-	return errors.Errorf("%s/%s/%s never reached %d visible calls", namespace, service, pod, want)
+}
+
+// visibleCalls returns how many calls the page lists, or -1 when the request
+// or its decoding fails.
+func visibleCalls(ctx context.Context, pageURL string) int {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return -1
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return -1
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return -1
+	}
+	var page struct {
+		Calls []json.RawMessage `json:"calls"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return -1
+	}
+	return len(page.Calls)
 }

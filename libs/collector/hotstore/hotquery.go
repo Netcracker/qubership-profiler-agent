@@ -47,17 +47,17 @@ func (s *Store) HotWindowOldestMs() (int64, bool, error) {
 // SQL and the result bounded to the top `limit` ts values plus the boundary
 // tie group, newest first (№15). Ties still need the caller's component-wise
 // sort — the scalar pod_restart string does not collate like the PK.
-func (s *Store) CallsPage(bucket int64, q model.CallsQuery, fromMs, toMs int64, limit int) ([]CallIndexRow, error) {
-	return s.db.CallsPage(bucket, q, fromMs, toMs, limit)
+func (s *Store) CallsPage(ctx context.Context, bucket int64, q model.CallsQuery, fromMs, toMs int64, limit int) ([]CallIndexRow, error) {
+	return s.db.CallsPage(ctx, bucket, q, fromMs, toMs, limit)
 }
 
 // CallsPageAfter reads one partition's page for the hot /calls path in any
 // order (02 §2.3.5): up to limit rows past the after position, in the full
 // keyset order (sort key in the order's direction, then pk ASC), so no tie
 // group is read whole.
-func (s *Store) CallsPageAfter(bucket int64, q model.CallsQuery, fromMs, toMs int64,
+func (s *Store) CallsPageAfter(ctx context.Context, bucket int64, q model.CallsQuery, fromMs, toMs int64,
 	order model.Order, after *model.Position, limit int) ([]CallIndexRow, error) {
-	return s.db.CallsPageAfter(bucket, q, fromMs, toMs, order, after, limit)
+	return s.db.CallsPageAfter(ctx, bucket, q, fromMs, toMs, order, after, limit)
 }
 
 // FindCall looks one call up by its PK across the partitions (/internal/v1

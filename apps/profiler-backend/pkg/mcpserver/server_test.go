@@ -59,10 +59,12 @@ func (q *query) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, statsBody(r.URL.Query()))
 	case strings.HasSuffix(r.URL.Path, "/tree"):
 		_, _ = w.Write(calltree.Encode(&calltree.Tree{
-			Methods: []string{"a.Main.run", "a.Repo.load"},
-			Root: &calltree.Node{MethodIdx: 0, DurationMs: 1000, SelfDurationMs: 100, Executions: 1, SelfExecutions: 1,
+			Methods: []string{"a.Main.run", "a.Repo.load", "a.Cache.get"},
+			Root: &calltree.Node{MethodIdx: 0, DurationMs: 1000, SelfDurationMs: 90, Executions: 1, SelfExecutions: 1,
 				Children: []*calltree.Node{
 					{MethodIdx: 1, DurationMs: 900, SelfDurationMs: 900, Executions: 3, SelfExecutions: 3},
+					// 1% of the root: below the default threshold, above 0.
+					{MethodIdx: 2, DurationMs: 10, SelfDurationMs: 10, Executions: 1, SelfExecutions: 1},
 				}},
 		}))
 	default:
@@ -306,11 +308,29 @@ func TestToolsReturnTheLibraryResult(t *testing.T) {
 
 	t.Run("explain", func(t *testing.T) {
 		res := call(t, s, "profiler_explain_call", map[string]any{"ref": ref, "node": 1, "threshold": 0.01})
-		node := 1
-		want, err := f.client.Explain(ctx, insight.ExplainInput{Ref: ref, FocusNode: &node, Threshold: 0.01})
+		node, threshold := 1, 0.01
+		want, err := f.client.Explain(ctx, insight.ExplainInput{Ref: ref, FocusNode: &node, Threshold: &threshold})
 		require.NoError(t, err)
 		assert.Equal(t, want, structured[insight.ExplainResult](t, res))
 		assert.Contains(t, text(res), "Focus: #1 a.Repo.load")
+	})
+
+	t.Run("explain threshold", func(t *testing.T) {
+		zero := 0.0
+		res := call(t, s, "profiler_explain_call", map[string]any{"ref": ref, "threshold": 0})
+		want, err := f.client.Explain(ctx, insight.ExplainInput{Ref: ref, Threshold: &zero})
+		require.NoError(t, err)
+		got := structured[insight.ExplainResult](t, res)
+		assert.Equal(t, want, got)
+		assert.Len(t, got.HotPath.Children, 2, "an explicit 0 keeps the 1% child")
+
+		res = call(t, s, "profiler_explain_call", map[string]any{"ref": ref})
+		want, err = f.client.Explain(ctx, insight.ExplainInput{Ref: ref})
+		require.NoError(t, err)
+		got = structured[insight.ExplainResult](t, res)
+		assert.Equal(t, want, got)
+		assert.Len(t, got.HotPath.Children, 1, "the default threshold hides the 1% child")
+		assert.Equal(t, 1, got.HotPath.Hidden)
 	})
 
 	t.Run("hotspots", func(t *testing.T) {

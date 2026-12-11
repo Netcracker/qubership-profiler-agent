@@ -127,8 +127,8 @@ func TestHotspotsSamplesEveryCallWhenEveryGroupIsListed(t *testing.T) {
 	res, err := c.Hotspots(background, HotspotsInput{Window: hour, Filters: Filters{Service: "prod/billing"}})
 	require.NoError(t, err)
 	assert.Nil(t, res.Other)
-	assert.Empty(t, f.requests("/api/v1/config"), "no group was cut, so no restriction is needed")
-	assert.Equal(t, []string{"namespace=prod", "service=billing"}, f.requests("/api/v1/calls")[0]["filter"])
+	assert.Equal(t, []string{"namespace=prod", "service=billing"}, f.requests("/api/v1/calls")[0]["filter"],
+		"no group was cut, so no restriction is needed")
 	assert.Empty(t, res.Sample.Groups)
 	assert.Equal(t, callCountOf(58), res.Sample.Of)
 	assert.Equal(t, DefaultSample, res.Sample.Requested)

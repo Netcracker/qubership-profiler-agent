@@ -64,13 +64,13 @@ func TestCallsRejectsACursorFromOtherFilters(t *testing.T) {
 		assert.EqualError(t, err, "the cursor continues a listing filtered by namespace=secret, service=billing, "+
 			"not by namespace=prod, service=billing: pass the cursor with that listing's filters or with none, "+
 			"or drop it to start a new listing", name)
-		assert.Empty(t, r.reqs, "%s: nothing reached the server", name)
+		assertNoRequest(t, r, name)
 	}
 
 	c, r := newReplay(t, nil)
 	_, err := c.Calls(context.Background(), CallsInput{Cursor: cursor, Filters: Filters{Conditions: []string{"duration>1s"}}})
 	assert.ErrorAs(t, err, new(*CursorMismatchError), "a narrower set of conditions is another listing too")
-	assert.Empty(t, r.reqs)
+	assertNoRequest(t, r, "narrower conditions")
 }
 
 func TestCallsAuthorizesTheNamespacesOfTheCursor(t *testing.T) {
@@ -84,7 +84,7 @@ func TestCallsAuthorizesTheNamespacesOfTheCursor(t *testing.T) {
 	_, err := c.Calls(context.Background(), CallsInput{Cursor: cursor})
 	require.ErrorIs(t, err, errNotProd, "a cursor passed alone reads under its own filters")
 	assert.Equal(t, [][]string{{"secret"}}, seen)
-	assert.Empty(t, r.reqs)
+	assertNoRequest(t, r, "denied cursor")
 }
 
 // emptyStore is a cold tier with no objects.
@@ -119,9 +119,11 @@ func TestQueryServiceChecksTheCursorConditions(t *testing.T) {
 	var reqs []url.Values
 	api := query.New(query.Options{ColdStore: emptyStore{}}).Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		mu.Lock()
-		reqs = append(reqs, req.URL.Query())
-		mu.Unlock()
+		if req.URL.Path == "/api/v1/calls" {
+			mu.Lock()
+			reqs = append(reqs, req.URL.Query())
+			mu.Unlock()
+		}
 		api.ServeHTTP(w, req)
 	}))
 	t.Cleanup(srv.Close)
@@ -137,15 +139,16 @@ func TestQueryServiceChecksTheCursorConditions(t *testing.T) {
 		}
 	}
 	prod := []string{"namespace=prod", "service=billing"}
+	span := ResolvedWindow{From: now.Add(-time.Hour).Truncate(time.Millisecond).UTC(), To: now.Truncate(time.Millisecond).UTC()}
 
-	honest := encodeCallsCursor(serverCursor(t, frozenTo("prod")), prod, "")
-	res, err := c.Calls(context.Background(), CallsInput{Cursor: honest, Window: Window{Since: time.Minute}})
+	honest := encodeCallsCursor(serverCursor(t, frozenTo("prod")), prod, "", &span)
+	res, err := c.Calls(context.Background(), CallsInput{Cursor: honest})
 	require.NoError(t, err)
 	assert.False(t, res.Restarted, "the server accepts the conditions its cursor froze")
 	require.Len(t, reqs, 1)
-	assert.Empty(t, reqs[0].Get("from"), "the window of page 1 holds; the one given is not resolved again")
+	assert.Empty(t, reqs[0].Get("from"), "the window of page 1 holds")
 
-	forged := encodeCallsCursor(serverCursor(t, frozenTo("secret")), prod, "")
+	forged := encodeCallsCursor(serverCursor(t, frozenTo("secret")), prod, "", &span)
 	res, err = c.Calls(context.Background(), CallsInput{Cursor: forged})
 	require.NoError(t, err)
 	assert.True(t, res.Restarted, "the server rejected the cursor")
@@ -153,4 +156,6 @@ func TestQueryServiceChecksTheCursorConditions(t *testing.T) {
 	assert.Equal(t, prod, reqs[1]["filter"])
 	assert.Empty(t, reqs[2].Get("cursor"))
 	assert.Equal(t, prod, reqs[2]["filter"])
+	assert.Equal(t, strconv.FormatInt(span.From.UnixMilli(), 10), reqs[2].Get("from"), "the restart keeps page 1's window")
+	assert.Equal(t, strconv.FormatInt(span.To.UnixMilli(), 10), reqs[2].Get("to"))
 }

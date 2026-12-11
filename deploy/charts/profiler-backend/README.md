@@ -69,6 +69,7 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | `collector.terminationGracePeriodSeconds` | `100` | ≥ the 03 §5.4 shutdown budget. |
 | `collector.env`, `query.env`, `maintain.env` | `{}` | Extra env (name → value) for the remaining `PROFILER_*` knobs. |
 | `query.replicas` / `query.port` | `2` / `8080` | Stateless; scale horizontally. |
+| `query.links` | `[]` | Trace and logs link buttons of the call tree page: a list of `{label, kind, url_template}` entries, passed as `PROFILER_LINKS` (02 §2.8). A malformed entry stops the query pod at startup. |
 | `mcp.enabled` | `false` | Renders the MCP Deployment and its ClusterIP Service. See [MCP server](#mcp-server). |
 | `mcp.port` / `mcp.replicas` | `8090` / `1` | Stateless; any replica answers any request. |
 | `mcp.queryUrl` | `""` | Base URL of the query service; empty means this release's query Service. |

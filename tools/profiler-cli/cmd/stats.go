@@ -22,7 +22,7 @@ func newHotspotsCmd(root *rootFlags) *cobra.Command {
 			"  profiler hotspots --service prod/billing --group-by pod --order count_desc\n" +
 			"  profiler hotspots --service prod/billing --filter 'error=true' --sample 50",
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: root.run(func(cmd *cobra.Command, _ []string) error {
 			client, err := root.client()
 			if err != nil {
 				return err
@@ -38,10 +38,11 @@ func newHotspotsCmd(root *rootFlags) *cobra.Command {
 				return err
 			}
 			return root.print(cmd, res, func(out io.Writer) error { return render.Hotspots(out, res) })
-		},
+		}),
 	}
 	window.add(cmd)
-	filters.add(cmd)
+	filters.add(cmd, "condition such as 'duration>1s', 'error=true', or 'method=~OrderController' "+
+		"(repeatable; all must match; see profiler calls --help for the fields)")
 	cmd.Flags().StringVar(&groupBy, "group-by", insight.DefaultGroupBy, "group by method (the root method), class, endpoint, service, pod, namespace, error, retention_class, "+
 		"trace_id, request_id, param_name, or a call parameter name; a call with several values of a parameter counts in each value's group")
 	cmd.Flags().IntVar(&limit, "limit", insight.DefaultHotspotLimit, "groups to list; the rest are summed as other")
@@ -60,7 +61,7 @@ func newTimelineCmd(root *rootFlags) *cobra.Command {
 		Example: "  profiler timeline --service prod/billing --since 6h\n" +
 			"  profiler timeline --service prod/billing --filter 'method=~OrderController' --since 3h --buckets 60",
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: root.run(func(cmd *cobra.Command, _ []string) error {
 			client, err := root.client()
 			if err != nil {
 				return err
@@ -74,10 +75,11 @@ func newTimelineCmd(root *rootFlags) *cobra.Command {
 				return err
 			}
 			return root.print(cmd, res, func(out io.Writer) error { return render.Timeline(out, res) })
-		},
+		}),
 	}
 	window.add(cmd)
-	filters.add(cmd)
+	filters.add(cmd, "condition such as 'duration>1s', 'error=true', or 'method=~OrderController' "+
+		"(repeatable; all must match; see profiler calls --help for the fields)")
 	cmd.Flags().IntVar(&buckets, "buckets", insight.DefaultTimelineBuckets, "number of equal time buckets")
 	return cmd
 }
@@ -97,7 +99,7 @@ func newCompareCmd(root *rootFlags) *cobra.Command {
 			"  profiler compare --service prod/billing --since 1h --baseline-shift 1d\n" +
 			"  profiler compare --service prod/billing --since 30m --baseline-from 2026-10-14T09:00:00Z --baseline-to 2026-10-14T09:30:00Z",
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: root.run(func(cmd *cobra.Command, _ []string) error {
 			client, err := root.client()
 			if err != nil {
 				return err
@@ -110,16 +112,16 @@ func newCompareCmd(root *rootFlags) *cobra.Command {
 				Target: target, Filters: filters.filters(), GroupBy: groupBy, Limit: limit, Order: stats.Order(order), Sample: sample,
 			}
 			if (baseFrom == "") != (baseTo == "") {
-				return errors.New("give both --baseline-from and --baseline-to, or neither")
+				return usageError{errors.New("give both --baseline-from and --baseline-to, or neither")}
 			}
 			if baseFrom != "" {
 				if in.Baseline, err = insight.ParseWindow("", baseFrom, baseTo); err != nil {
-					return errors.Wrap(err, "baseline")
+					return usageError{errors.Wrap(err, "baseline")}
 				}
 			}
 			if baseShift != "" {
 				if in.BaselineShift, err = insight.ParseDuration(baseShift); err != nil {
-					return errors.Wrap(err, "baseline shift")
+					return usageError{errors.Wrap(err, "baseline shift")}
 				}
 			}
 			res, err := client.Compare(cmd.Context(), in)
@@ -127,10 +129,11 @@ func newCompareCmd(root *rootFlags) *cobra.Command {
 				return err
 			}
 			return root.print(cmd, res, func(out io.Writer) error { return render.Compare(out, res) })
-		},
+		}),
 	}
 	window.add(cmd)
-	filters.add(cmd)
+	filters.add(cmd, "condition such as 'duration>1s', 'error=true', or 'method=~OrderController' "+
+		"(repeatable; all must match; see profiler calls --help for the fields)")
 	cmd.Flags().StringVar(&baseFrom, "baseline-from", "", "baseline start, RFC 3339 or Unix milliseconds")
 	cmd.Flags().StringVar(&baseTo, "baseline-to", "", "baseline end, RFC 3339 or Unix milliseconds")
 	cmd.Flags().StringVar(&baseShift, "baseline-shift", "", "baseline is the target moved back by this much, such as 1d (default: the target's length)")

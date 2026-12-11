@@ -4,14 +4,19 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
 	"github.com/pkg/errors"
 )
 
-// cursorVersion guards the format of the cursor Calls hands out. A cursor of
-// another version restarts the listing, as one the server rejects does.
-const cursorVersion = 1
+// cursorVersion guards the format of the cursor Calls hands out. Calls
+// rejects a cursor of another version as malformed, except version 1, which
+// lacks the window bounds (see callsCursor.window).
+const (
+	cursorVersion       = 2
+	cursorVersionNoSpan = 1
+)
 
 // callsCursor is the NextCursor of Calls: the server's cursor plus the
 // conditions the listing was authorized with.
@@ -26,22 +31,41 @@ const cursorVersion = 1
 // conditions re-sends none and the server keeps the frozen ones, which is
 // safe: the Authorizer then approved a read across every namespace. The
 // window is not re-sent: the server keeps page 1's, so a relative window
-// does not move.
+// does not move. FromMs and ToMs record page 1's window all the same, so
+// that a restart after the server rejects the cursor reads that window and
+// not the default last hour.
 //
 // Order is the order of page 1, empty for the default. When the server
 // rejects the cursor, Calls restarts at page 1, and a caller that continues
 // with the cursor alone sends no order; the recorded one keeps a slowest-first
-// listing slowest-first. A cursor from a build that did not record the order
-// still decodes and restarts in the default order.
+// listing slowest-first. A cursor that does not record the order restarts in
+// the default order.
 type callsCursor struct {
 	V          int      `json:"v"`
 	Server     string   `json:"c"`
 	Conditions []string `json:"f,omitempty"`
 	Order      string   `json:"o,omitempty"`
+	FromMs     int64    `json:"from,omitempty"`
+	ToMs       int64    `json:"to,omitempty"`
 }
 
-func encodeCallsCursor(server string, conditions []string, order string) string {
-	body, err := json.Marshal(callsCursor{V: cursorVersion, Server: server, Conditions: conditions, Order: order})
+// window returns page 1's window, or false for a version 1 cursor, which
+// does not record it.
+func (c callsCursor) window() (ResolvedWindow, bool) {
+	if c.V == cursorVersionNoSpan {
+		return ResolvedWindow{}, false
+	}
+	return ResolvedWindow{From: time.UnixMilli(c.FromMs).UTC(), To: time.UnixMilli(c.ToMs).UTC()}, true
+}
+
+// encodeCallsCursor mints a cursor; a nil window continues a version 1
+// listing in that version.
+func encodeCallsCursor(server string, conditions []string, order string, window *ResolvedWindow) string {
+	cur := callsCursor{V: cursorVersionNoSpan, Server: server, Conditions: conditions, Order: order}
+	if window != nil {
+		cur.V, cur.FromMs, cur.ToMs = cursorVersion, window.From.UnixMilli(), window.To.UnixMilli()
+	}
+	body, err := json.Marshal(cur)
 	if err != nil {
 		panic(err) // a struct of strings always marshals
 	}
@@ -59,8 +83,11 @@ func decodeCallsCursor(text string) (callsCursor, error) {
 	if err := json.Unmarshal(body, &cur); err != nil {
 		return callsCursor{}, errors.Wrap(err, "cursor does not decode")
 	}
-	if cur.V != cursorVersion || cur.Server == "" {
+	if cur.V != cursorVersion && cur.V != cursorVersionNoSpan || cur.Server == "" {
 		return callsCursor{}, errors.Errorf("cursor version %d is not supported", cur.V)
+	}
+	if cur.V == cursorVersion && cur.ToMs <= cur.FromMs {
+		return callsCursor{}, errors.New("cursor window does not end after it starts")
 	}
 	if _, err := canonicalConditions(cur.Conditions); err != nil {
 		return callsCursor{}, err

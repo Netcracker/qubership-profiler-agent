@@ -346,6 +346,22 @@ func TestInternalRequestKeepsTheExternalGrid(t *testing.T) {
 	assert.Equal(t, 77, in.MaxGroups)
 	assert.Equal(t, model.CanonicalConditions(ext.Query.Filters), model.CanonicalConditions(in.Query.Filters))
 
+	t.Run("conditions with no legacy form", func(t *testing.T) {
+		ext, detail := ParseRequest(params("group_by", "time", "buckets", "10", "filter", "duration<1ms",
+			"filter", "retention_class=short_clean", "filter", "retention_class=huge_clean"))
+		require.Empty(t, detail)
+		in, detail := ParseInternalRequest(ext.InternalValues(1000, 10))
+		require.Empty(t, detail)
+		got := model.CanonicalConditions(in.Query.Filters)
+		for _, c := range model.CanonicalConditions(ext.Query.Filters) {
+			assert.Contains(t, got, c)
+		}
+		m, err := in.Query.Matcher()
+		require.NoError(t, err)
+		assert.False(t, m.Match(&model.CallRow{TsMs: 1500, DurationMs: 2, RetentionClass: "short_clean"}),
+			"a 2 ms call fails duration<1ms")
+	})
+
 	field, _ := ParseRequest(params("group_by", "pod", "order", "duration_sum_desc", "limit", "3"))
 	in, detail = ParseInternalRequest(field.InternalValues(1000, 10))
 	require.Empty(t, detail)

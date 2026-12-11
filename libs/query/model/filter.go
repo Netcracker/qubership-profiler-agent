@@ -41,7 +41,7 @@ const FieldPodTuple = "@pod"
 // Condition is one filter condition: a field, an operator, and a value. Every
 // operator takes exactly one value except `in` and `not in`, which take a
 // list. A duration value is kept as written (`500ms`, `1.5s`); a `between`
-// value is the range text (`100ms..2s`). The struct rides inside the cursor.
+// value is the range text (`100ms..2s`).
 type Condition struct {
 	Field  string   `json:"field"`
 	Op     Op       `json:"op"`
@@ -120,7 +120,7 @@ func splitListValues(text string) ([]string, error) {
 var listEscaper = strings.NewReplacer(`\`, `\\`, `,`, `\,`)
 
 // String returns the text form of the condition, the inverse of
-// ParseCondition.
+// ParseCondition for a value without leading or trailing whitespace.
 func (c Condition) String() string {
 	if isListOp(c.Op) {
 		escaped := make([]string, len(c.Values))
@@ -227,7 +227,8 @@ func parseDurationRange(text string) (lo, hi int64, err error) {
 	return lo, hi, nil
 }
 
-// durationAboveMax is the smallest duration no call can have.
+// durationAboveMax is the smallest duration no call can have: a call row
+// stores duration_ms as an int32.
 const durationAboveMax = math.MaxInt32 + 1
 
 func durationMs(number, unit string) (int64, error) {

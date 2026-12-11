@@ -196,4 +196,10 @@ func TestGuardCost(t *testing.T) {
 	rej = guardCost(partial, files, 2, 1000)
 	require.NotNil(t, rej)
 	assert.NotContains(t, rej.SuggestedFilters, "error_only", "filters already present are not re-suggested")
+
+	// F43 of the PR 1092 review: cold keys carry no pod, so an identity
+	// filter would leave the estimate unchanged.
+	rej = guardCost(model.CallsQuery{FromMs: 0, ToMs: 1000}, files, 2, 1000)
+	require.NotNil(t, rej)
+	assert.Equal(t, []string{"retention_class", "duration_min_ms", "error_only"}, rej.SuggestedFilters)
 }

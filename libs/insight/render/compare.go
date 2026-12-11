@@ -90,13 +90,13 @@ func Compare(w io.Writer, res insight.CompareResult) error {
 		if len(s.Methods) > 0 {
 			out.println("\nInner methods, self ms per sampled call (baseline -> target, change):")
 			for _, m := range s.Methods {
-				out.printf("%9.1f -> %-9.1f %+9.1f  %s\n", m.BaselineSelfMsPerCall, m.TargetSelfMsPerCall, m.DeltaMsPerCall, m.Method)
+				out.printf("%9.1f -> %-9.1f %+9.1f  %s\n", m.BaselineSelfMsPerCall, m.TargetSelfMsPerCall, m.DeltaMsPerCall, safe(m.Method))
 			}
 		}
 		if len(s.SQL) > 0 {
 			out.println("\nSQL, ms per sampled call (baseline -> target, change):")
 			for _, q := range s.SQL {
-				out.printf("%9.1f -> %-9.1f %+9.1f  %s\n", q.BaselineMsPerCall, q.TargetMsPerCall, q.DeltaMsPerCall, q.Statement)
+				out.printf("%9.1f -> %-9.1f %+9.1f  %s\n", q.BaselineMsPerCall, q.TargetMsPerCall, q.DeltaMsPerCall, safe(q.Statement))
 			}
 		}
 		writeSampledCalls(out, s.Target.Calls)

@@ -115,15 +115,15 @@ type statsResponse struct {
 func (c *Client) Stats(ctx context.Context, in StatsInput) (StatsResult, error) {
 	window, err := in.Window.Resolve()
 	if err != nil {
-		return StatsResult{}, err
+		return StatsResult{}, invalid(err)
 	}
 	conditions, err := in.Filters.conditions()
 	if err != nil {
-		return StatsResult{}, err
+		return StatsResult{}, invalid(err)
 	}
 	query, err := in.params()
 	if err != nil {
-		return StatsResult{}, err
+		return StatsResult{}, invalid(err)
 	}
 	if err := c.authorize(ctx, namespaces(conditions)); err != nil {
 		return StatsResult{}, err
