@@ -163,6 +163,8 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 	if err := c.authorize(ctx, namespaces(conditions)); err != nil {
 		return CallsResult{}, err
 	}
+	// kept is nil when no earlier call read /config.
+	kept := c.keptCapabilities()
 	var caps *model.FilterCapabilities
 	if len(conditions) > 0 {
 		if caps, err = c.requireFilterModel(ctx); err != nil {
@@ -176,9 +178,11 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 				return CallsResult{}, err
 			}
 		}
-		if caps == nil || !slices.Contains(caps.Orders, order) {
-			// The kept answer may predate an upgrade of the query service.
-			if caps, err = c.refreshFilterCapabilities(ctx); err != nil {
+		if kept != nil && !slices.Contains(caps.Orders, order) {
+			// The answer kept from an earlier call may predate an upgrade
+			// of the query service: read /config once more. An answer read
+			// in this call is not read again.
+			if caps, err = c.fetchFilterCapabilities(ctx); err != nil {
 				return CallsResult{}, err
 			}
 		}

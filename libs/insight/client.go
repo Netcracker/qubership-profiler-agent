@@ -115,12 +115,22 @@ func (c *Client) BaseURL() string { return c.shownURL }
 // so a reused client sees the service once it is upgraded. Concurrent
 // callers may each read /config: each waits under its own context only.
 func (c *Client) filterCapabilities(ctx context.Context) (*model.FilterCapabilities, error) {
-	c.capsMu.Lock()
-	caps := c.caps
-	c.capsMu.Unlock()
-	if caps != nil {
+	if caps := c.keptCapabilities(); caps != nil {
 		return caps, nil
 	}
+	return c.fetchFilterCapabilities(ctx)
+}
+
+// keptCapabilities returns the kept /config answer, or nil before one.
+func (c *Client) keptCapabilities() *model.FilterCapabilities {
+	c.capsMu.Lock()
+	defer c.capsMu.Unlock()
+	return c.caps
+}
+
+// fetchFilterCapabilities reads /config and keeps an answer that has filter
+// capabilities. A failed read leaves the kept answer in place.
+func (c *Client) fetchFilterCapabilities(ctx context.Context) (*model.FilterCapabilities, error) {
 	var resp struct {
 		FilterCapabilities *model.FilterCapabilities `json:"filter_capabilities"`
 	}
@@ -136,15 +146,6 @@ func (c *Client) filterCapabilities(ctx context.Context) (*model.FilterCapabilit
 	c.caps = resp.FilterCapabilities
 	c.capsMu.Unlock()
 	return resp.FilterCapabilities, nil
-}
-
-// refreshFilterCapabilities drops the kept answer and reads /config again,
-// for a caller that needs a capability the kept answer does not list.
-func (c *Client) refreshFilterCapabilities(ctx context.Context) (*model.FilterCapabilities, error) {
-	c.capsMu.Lock()
-	c.caps = nil
-	c.capsMu.Unlock()
-	return c.filterCapabilities(ctx)
 }
 
 // requireFilterModel fails when the query service would ignore `filter`:

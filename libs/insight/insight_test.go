@@ -306,6 +306,7 @@ func TestCallsFailsWhenTheQueryServiceDoesNotListTheOrder(t *testing.T) {
 		require.ErrorAs(t, err, &unsupported, name)
 		assert.Equal(t, OrderSlowest, unsupported.Order, name)
 		assert.Empty(t, r.reqs, "%s: no page is listed in the wrong order", name)
+		assert.Equal(t, 1, r.configReqs, "%s: an answer read in this call is not read again", name)
 	}
 }
 
@@ -328,6 +329,32 @@ func TestCallsRechecksTheOrderAfterAnUpgrade(t *testing.T) {
 	_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
 	require.NoError(t, err)
 	assert.Equal(t, "duration_desc", r.reqs[0].URL.Query().Get("order"))
+}
+
+// TestCallsKeepsTheCapabilitiesWhenTheRefreshFails pins F17 of the PR 1182
+// review: a failed re-read of /config for duration_desc leaves the kept
+// answer, so filtered newest-first listings keep working.
+func TestCallsKeepsTheCapabilitiesWhenTheRefreshFails(t *testing.T) {
+	c, r := newReplay(t, nil, ok("calls.json"), ok("calls.json"))
+	caps := model.Capabilities()
+	caps.Orders = []string{OrderNewest}
+	old, err := json.Marshal(map[string]any{"dumps_collector_url": "", "filter_capabilities": caps})
+	require.NoError(t, err)
+	r.config = old
+	filtered := CallsInput{Filters: Filters{Conditions: []string{"error=true"}}}
+	_, err = c.Calls(context.Background(), filtered)
+	require.NoError(t, err)
+
+	r.mu.Lock()
+	r.config = []byte("not json")
+	r.mu.Unlock()
+	_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+	require.Error(t, err)
+	assert.Len(t, r.reqs, 1, "no page is listed without the order check")
+
+	_, err = c.Calls(context.Background(), filtered)
+	require.NoError(t, err, "the kept answer still serves the filter check")
+	assert.Equal(t, 2, r.configReqs, "the filtered call reads no /config")
 }
 
 func TestCallsRestartKeepsTheOrderOfPageOne(t *testing.T) {
