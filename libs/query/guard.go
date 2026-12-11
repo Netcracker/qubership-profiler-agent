@@ -37,8 +37,11 @@ type guardRejection struct {
 // duration_min_ms below the first tier bound, or a retention_class list
 // naming every class — no longer buys a guard exemption (№28). method and
 // params filter rows inside already-listed files, so they do not exempt.
+// order=duration_desc exempts too: its first page lists only the longest band
+// and the error classes, and the cost layer checks every band before it
+// opens (02 §2.3.5).
 func (s *Service) hasNarrowingFilter(q model.CallsQuery) bool {
-	return q.IdentityFilter() || len(s.cold.ClassesFor(q)) < len(model.RetentionClasses)
+	return q.IdentityFilter() || q.Order.ByDuration() || len(s.cold.ClassesFor(q)) < len(model.RetentionClasses)
 }
 
 // suggestedFilters lists the narrowing filters the query does not use yet.

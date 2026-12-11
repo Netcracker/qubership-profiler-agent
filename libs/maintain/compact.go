@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -151,12 +153,14 @@ func compactedKey(class string, bucketStartMs int64, hash string, timeMinMs, tim
 	return path.Join(parquetPrefix, class, bucketStart.Format("2006/01/02/15"), name)
 }
 
-// compactionInputsKey is the key-value footer entry of a compacted object
-// listing the exact input keys it merged, newline-joined. The delete step
-// reads it back instead of guessing the input set from the group shape, so
-// several outputs of one oversized group (№11) each delete exactly their own
-// inputs.
-const compactionInputsKey = "profiler.compaction_inputs"
+// compactionInputsKey lists the exact input keys a compacted object merged,
+// and the keys its compacted inputs list in turn, so the list holds every
+// object whose rows the output carries. The delete step reads it back
+// instead of guessing the input set from the group shape, so several outputs
+// of one oversized group (№11) each delete exactly their own inputs. The
+// cold /stats scan skips every listed object it finds beside the output,
+// even when the footer of an intermediate output cannot be read.
+const compactionInputsKey = storageparquet.CompactionInputsKey
 
 // compactGroup advances one (bucket, retention_class) group by one step of
 // the write → grace → delete protocol of 01 §6.6. Each pass takes at most
@@ -407,13 +411,16 @@ type compactResult struct {
 // it into this object's error so a foreign or future-versioned file degrades
 // to a skipped subgroup, not a crashed job.
 type mergeCursor struct {
-	key  string
-	obj  Object
-	r    *parquetgo.GenericReader[storageparquet.CallV2]
-	buf  []storageparquet.CallV2
-	pos  int
-	n    int
-	done bool
+	key string
+	// inputs are the keys the input's own footer lists, for an input that
+	// is itself a compacted object.
+	inputs []string
+	obj    Object
+	r      *parquetgo.GenericReader[storageparquet.CallV2]
+	buf    []storageparquet.CallV2
+	pos    int
+	n      int
+	done   bool
 }
 
 func (j *Job) openCursor(ctx context.Context, f parquetObject) (c *mergeCursor, err error) {
@@ -433,8 +440,12 @@ func (j *Job) openCursor(ctx context.Context, f parquetObject) (c *mergeCursor, 
 		_ = obj.Close()
 		return nil, errors.Wrapf(err, "read parquet footer of %s", f.key)
 	}
+	var inputs []string
+	if joined, ok := pf.Lookup(compactionInputsKey); ok && joined != "" {
+		inputs = strings.Split(joined, "\n")
+	}
 	return &mergeCursor{
-		key: f.key, obj: obj,
+		key: f.key, inputs: inputs, obj: obj,
 		r:   parquetgo.NewGenericReader[storageparquet.CallV2](pf),
 		buf: make([]storageparquet.CallV2, mergeBatchRows),
 	}, nil
@@ -490,16 +501,19 @@ func (j *Job) streamCompacted(ctx context.Context, sub []parquetObject) (res com
 			c.close()
 		}
 	}()
-	keys := make([]string, 0, len(sub))
+	lineage := map[string]bool{}
 	for _, f := range sub {
 		c, err := j.openCursor(ctx, f)
 		if err != nil {
 			return compactResult{}, err
 		}
 		cursors = append(cursors, c)
-		keys = append(keys, f.key)
+		lineage[f.key] = true
+		for _, k := range c.inputs {
+			lineage[k] = true
+		}
 	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(lineage))
 
 	var buf bytes.Buffer
 	w := parquetgo.NewGenericWriter[storageparquet.CallV2](&buf,

@@ -2,7 +2,9 @@ package insight
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,8 +36,9 @@ type reply struct {
 
 // replay serves canned answers in order and records every request. Fixtures
 // are synthetic; they follow the shapes of 02-read-contract §2.3, §2.7, §8.
-// /config is answered apart, from config, and counted in configReqs, so a
-// test of another route does not script the capability check.
+// /config is answered apart, from config (404 when nil), and counted in
+// configReqs, so a test of another route does not script the capability
+// check.
 type replay struct {
 	t          *testing.T
 	mu         sync.Mutex
@@ -61,6 +64,10 @@ func (r *replay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	defer r.mu.Unlock()
 	if req.URL.Path == BasePath+"/config" {
 		r.configReqs++
+		if r.config == nil {
+			http.NotFound(w, req) // a query service that predates /config
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(r.config)
 		return
@@ -210,7 +217,7 @@ func TestCallsSendsTheFiltersUnchangedAndMapsRows(t *testing.T) {
 
 func TestCallsCursorPageReSendsTheConditionsButNotTheWindow(t *testing.T) {
 	c, r := newReplay(t, nil, ok("calls.json"))
-	cursor := encodeCallsCursor("cursor-page-2", []string{"namespace=prod", "service=billing"}, &testSpan)
+	cursor := encodeCallsCursor("cursor-page-2", []string{"namespace=prod", "service=billing"}, "", &testSpan)
 	res, err := c.Calls(context.Background(), CallsInput{Cursor: cursor, Filters: Filters{Service: "prod/billing"}})
 	require.NoError(t, err)
 	assert.Equal(t, url.Values{
@@ -222,7 +229,7 @@ func TestCallsCursorPageReSendsTheConditionsButNotTheWindow(t *testing.T) {
 
 func TestCallsCursorPageWithoutFiltersUsesTheCursorFilters(t *testing.T) {
 	c, r := newReplay(t, nil, ok("calls.json"), ok("calls.json"))
-	cursor := encodeCallsCursor("cursor-page-2", []string{"service=billing", "namespace=prod"}, &testSpan)
+	cursor := encodeCallsCursor("cursor-page-2", []string{"service=billing", "namespace=prod"}, "", &testSpan)
 	res, err := c.Calls(context.Background(), CallsInput{Cursor: cursor})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"service=billing", "namespace=prod"}, r.reqs[0].URL.Query()["filter"])
@@ -246,7 +253,7 @@ func TestCallsRestartsFromPageOneOnARejectedCursor(t *testing.T) {
 	c, r := newReplay(t, nil,
 		reply{status: http.StatusBadRequest, fixture: "problem_cursor_rejected.json"},
 		ok("calls.json"))
-	stale := encodeCallsCursor("stale", []string{"namespace=prod", "service=billing"}, &testSpan)
+	stale := encodeCallsCursor("stale", []string{"namespace=prod", "service=billing"}, "", &testSpan)
 	res, err := c.Calls(context.Background(), CallsInput{Cursor: stale, Filters: Filters{Service: "prod/billing"}})
 	require.NoError(t, err)
 	assert.True(t, res.Restarted)
@@ -265,12 +272,171 @@ func TestCallsRestartsFromPageOneOnARejectedCursor(t *testing.T) {
 	assert.Equal(t, testSpan, got, "the next cursor keeps page 1's window")
 }
 
+func TestCallsSendsTheOrder(t *testing.T) {
+	c, r := newReplay(t, nil, ok("calls.json"), ok("calls.json"), ok("calls.json"))
+	_, err := c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+	require.NoError(t, err)
+	assert.Equal(t, "duration_desc", r.reqs[0].URL.Query().Get("order"))
+
+	_, err = c.Calls(context.Background(), CallsInput{})
+	require.NoError(t, err)
+	assert.False(t, r.reqs[1].URL.Query().Has("order"), "the default order sends nothing")
+
+	cursor := encodeCallsCursor("cursor-page-2", nil, "", &testSpan)
+	_, err = c.Calls(context.Background(), CallsInput{Cursor: cursor, Order: OrderSlowest})
+	require.NoError(t, err)
+	assert.Equal(t, "duration_desc", r.reqs[2].URL.Query().Get("order"),
+		"a cursor page re-sends the order, so the server checks it against page 1")
+
+	_, err = c.Calls(context.Background(), CallsInput{Order: "cpu_desc"})
+	assert.ErrorContains(t, err, `not "cpu_desc"`)
+}
+
+// TestCallsFailsWhenTheQueryServiceDoesNotListTheOrder pins F9 of the PR
+// 1182 review: a query service that predates duration_desc ignores it and
+// would answer with the newest calls.
+func TestCallsFailsWhenTheQueryServiceDoesNotListTheOrder(t *testing.T) {
+	caps := model.Capabilities()
+	caps.Orders = []string{OrderNewest}
+	withoutOrder, err := json.Marshal(map[string]any{"dumps_collector_url": "", "filter_capabilities": caps})
+	require.NoError(t, err)
+	for name, config := range map[string][]byte{
+		"orders without duration_desc": withoutOrder,
+		"no filter_capabilities":       []byte(`{"dumps_collector_url":""}`),
+	} {
+		c, r := newReplay(t, nil)
+		r.config = config
+		_, err := c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+		var unsupported *OrderUnsupportedError
+		require.ErrorAs(t, err, &unsupported, name)
+		assert.Equal(t, OrderSlowest, unsupported.Order, name)
+		assert.Empty(t, r.reqs, "%s: no page is listed in the wrong order", name)
+		assert.Equal(t, 1, r.configReqs, "%s: an answer read in this call is not read again", name)
+	}
+}
+
+// TestCallsRechecksTheOrderAfterAnUpgrade pins F13 of the PR 1182 review: a
+// reused client lists slowest first once the query service gains the order.
+func TestCallsRechecksTheOrderAfterAnUpgrade(t *testing.T) {
+	c, r := newReplay(t, nil, ok("calls.json"))
+	current := r.config
+	caps := model.Capabilities()
+	caps.Orders = []string{OrderNewest}
+	old, err := json.Marshal(map[string]any{"dumps_collector_url": "", "filter_capabilities": caps})
+	require.NoError(t, err)
+	r.config = old
+	_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+	require.ErrorAs(t, err, new(*OrderUnsupportedError))
+
+	r.mu.Lock()
+	r.config = current
+	r.mu.Unlock()
+	_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+	require.NoError(t, err)
+	assert.Equal(t, "duration_desc", r.reqs[0].URL.Query().Get("order"))
+}
+
+// TestCallsKeepsTheCapabilitiesWhenTheRefreshFails pins F17 of the PR 1182
+// review: a failed re-read of /config for duration_desc leaves the kept
+// answer, so filtered newest-first listings keep working.
+func TestCallsKeepsTheCapabilitiesWhenTheRefreshFails(t *testing.T) {
+	c, r := newReplay(t, nil, ok("calls.json"), ok("calls.json"))
+	caps := model.Capabilities()
+	caps.Orders = []string{OrderNewest}
+	old, err := json.Marshal(map[string]any{"dumps_collector_url": "", "filter_capabilities": caps})
+	require.NoError(t, err)
+	r.config = old
+	filtered := CallsInput{Filters: Filters{Conditions: []string{"error=true"}}}
+	_, err = c.Calls(context.Background(), filtered)
+	require.NoError(t, err)
+
+	r.mu.Lock()
+	r.config = []byte("not json")
+	r.mu.Unlock()
+	_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+	require.Error(t, err)
+	assert.Len(t, r.reqs, 1, "no page is listed without the order check")
+
+	_, err = c.Calls(context.Background(), filtered)
+	require.NoError(t, err, "the kept answer still serves the filter check")
+	assert.Equal(t, 2, r.configReqs, "the filtered call reads no /config")
+}
+
+// TestCallsDropsTheCapabilitiesOfADowngradedService pins F18 of the PR 1182
+// review: a re-read of /config that shows no filter model drops the kept
+// answer, so a later filtered call is not sent to a service that ignores it.
+func TestCallsDropsTheCapabilitiesOfADowngradedService(t *testing.T) {
+	for name, config := range map[string][]byte{
+		"no filter_capabilities": []byte(`{"dumps_collector_url":""}`),
+		"no /config":             nil,
+	} {
+		c, r := newReplay(t, nil)
+		caps := model.Capabilities()
+		caps.Orders = []string{OrderNewest}
+		old, err := json.Marshal(map[string]any{"dumps_collector_url": "", "filter_capabilities": caps})
+		require.NoError(t, err)
+		r.config = old
+		_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+		require.ErrorAs(t, err, new(*OrderUnsupportedError), name)
+
+		r.mu.Lock()
+		r.config = config
+		r.mu.Unlock()
+		_, err = c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+		require.ErrorAs(t, err, new(*OrderUnsupportedError), name)
+
+		_, err = c.Calls(context.Background(), CallsInput{Filters: Filters{Conditions: []string{"error=true"}}})
+		require.ErrorAs(t, err, new(*FilterModelUnsupportedError), name)
+		assert.Empty(t, r.reqs, "%s: no listing reaches the downgraded service", name)
+	}
+}
+
+func TestCallsRestartKeepsTheOrderOfPageOne(t *testing.T) {
+	c, r := newReplay(t, nil,
+		ok("calls.json"),
+		reply{status: http.StatusBadRequest, fixture: "problem_cursor_rejected.json"},
+		ok("calls.json"))
+	first, err := c.Calls(context.Background(), CallsInput{Order: OrderSlowest})
+	require.NoError(t, err)
+	require.NotEmpty(t, first.NextCursor)
+
+	res, err := c.Calls(context.Background(), CallsInput{Cursor: first.NextCursor})
+	require.NoError(t, err)
+	assert.True(t, res.Restarted)
+	require.Len(t, r.reqs, 3)
+	assert.Equal(t, "cursor-page-2", r.reqs[1].URL.Query().Get("cursor"))
+	assert.Equal(t, "duration_desc", r.reqs[1].URL.Query().Get("order"),
+		"a cursor-only page re-sends the order of page 1")
+	assert.Empty(t, r.reqs[2].URL.Query().Get("cursor"))
+	assert.Equal(t, "duration_desc", r.reqs[2].URL.Query().Get("order"),
+		"the restart lists slowest first, as page 1 did")
+	next, err := decodeCallsCursor(res.NextCursor)
+	require.NoError(t, err)
+	assert.Equal(t, OrderSlowest, next.Order, "the restarted listing's cursor keeps the order")
+}
+
+func TestCallsAcceptsACursorWithoutAnOrder(t *testing.T) {
+	c, r := newReplay(t, nil,
+		reply{status: http.StatusBadRequest, fixture: "problem_cursor_rejected.json"},
+		ok("calls.json"))
+	// A cursor that records no order, as a build without --order minted it.
+	legacy := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(
+		`{"v":2,"c":"stale","f":["namespace=prod"],"from":%d,"to":%d}`,
+		testSpan.From.UnixMilli(), testSpan.To.UnixMilli())))
+	res, err := c.Calls(context.Background(), CallsInput{Cursor: legacy})
+	require.NoError(t, err)
+	assert.True(t, res.Restarted)
+	assert.Equal(t, "stale", r.reqs[0].URL.Query().Get("cursor"), "the cursor decodes")
+	assert.False(t, r.reqs[1].URL.Query().Has("order"), "the restart keeps the default order")
+	assert.Equal(t, []string{"namespace=prod"}, r.reqs[1].URL.Query()["filter"])
+}
+
 // TestCallsSurfacesTheRejectionOfACursorWithoutAWindow covers a version 1
 // cursor: it does not record page 1's window, so a restart would read
 // another window. The rejection reaches the caller instead.
 func TestCallsSurfacesTheRejectionOfACursorWithoutAWindow(t *testing.T) {
 	c, r := newReplay(t, nil, reply{status: http.StatusBadRequest, fixture: "problem_cursor_rejected.json"})
-	old := encodeCallsCursor("stale", []string{"namespace=prod", "service=billing"}, nil)
+	old := encodeCallsCursor("stale", []string{"namespace=prod", "service=billing"}, "", nil)
 	_, err := c.Calls(context.Background(), CallsInput{Cursor: old})
 	assert.True(t, IsCode(err, CodeCursorRejected), "%v", err)
 	assert.Len(t, r.reqs, 1, "no restart")
@@ -290,9 +456,9 @@ func TestCallsRejectsACursorThatDoesNotDecode(t *testing.T) {
 	for _, junk := range []string{
 		"cursor-page-2", // a server cursor: Calls did not hand it out
 		"***",
-		encodeCallsCursor("", nil, &testSpan),
-		encodeCallsCursor("x", []string{"service"}, &testSpan),
-		encodeCallsCursor("x", nil, &ResolvedWindow{From: testSpan.To, To: testSpan.From}),
+		encodeCallsCursor("", nil, "", &testSpan),
+		encodeCallsCursor("x", []string{"service"}, "", &testSpan),
+		encodeCallsCursor("x", nil, "", &ResolvedWindow{From: testSpan.To, To: testSpan.From}),
 	} {
 		c, r := newReplay(t, nil)
 		_, err := c.Calls(context.Background(), CallsInput{Cursor: junk, Filters: Filters{Service: "prod/billing"}})
@@ -304,7 +470,7 @@ func TestCallsRejectsACursorThatDoesNotDecode(t *testing.T) {
 
 func TestCallsRejectsAWindowBesideACursor(t *testing.T) {
 	c, r := newReplay(t, nil)
-	cursor := encodeCallsCursor("cursor-page-2", nil, &testSpan)
+	cursor := encodeCallsCursor("cursor-page-2", nil, "", &testSpan)
 	for _, w := range []Window{{Since: time.Hour}, {From: time.UnixMilli(1)}, {To: time.UnixMilli(2)}} {
 		_, err := c.Calls(context.Background(), CallsInput{Cursor: cursor, Window: w})
 		assert.ErrorContains(t, err, "a cursor page runs over the window of page 1", "%+v", w)

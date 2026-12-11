@@ -253,6 +253,11 @@ func parseCallsQuery(params url.Values, gate bool) (CallsQuery, string) {
 		}
 		q.Filters = append(q.Filters, c)
 	}
+	order, err := ParseOrder(params.Get("order"))
+	if err != nil {
+		return q, err.Error()
+	}
+	q.Order = order
 	return q, ""
 }
 
@@ -319,7 +324,25 @@ func (q CallsQuery) Values() url.Values {
 			v.Add("filter", c.String())
 		}
 	}
+	if q.Order.ByDuration() {
+		v.Set("order", q.Order.String())
+	}
 	return v
+}
+
+// FilterValues returns every condition of the query as `filter` text, those
+// the legacy parameters of Values carry included. A receiver that cannot be
+// re-checked row by row, as /internal/v1/stats returns totals (02 §3), needs
+// the full filter. A condition whose text does not parse back to the same
+// condition is left out, as in Values.
+func (q CallsQuery) FilterValues() []string {
+	var out []string
+	for _, c := range q.Filters {
+		if roundTrips(c) {
+			out = append(out, c.String())
+		}
+	}
+	return out
 }
 
 // roundTrips reports whether the condition's text parses back to the same

@@ -141,14 +141,14 @@ func TestQueryServiceChecksTheCursorConditions(t *testing.T) {
 	prod := []string{"namespace=prod", "service=billing"}
 	span := ResolvedWindow{From: now.Add(-time.Hour).Truncate(time.Millisecond).UTC(), To: now.Truncate(time.Millisecond).UTC()}
 
-	honest := encodeCallsCursor(serverCursor(t, frozenTo("prod")), prod, &span)
+	honest := encodeCallsCursor(serverCursor(t, frozenTo("prod")), prod, "", &span)
 	res, err := c.Calls(context.Background(), CallsInput{Cursor: honest})
 	require.NoError(t, err)
 	assert.False(t, res.Restarted, "the server accepts the conditions its cursor froze")
 	require.Len(t, reqs, 1)
 	assert.Empty(t, reqs[0].Get("from"), "the window of page 1 holds")
 
-	forged := encodeCallsCursor(serverCursor(t, frozenTo("secret")), prod, &span)
+	forged := encodeCallsCursor(serverCursor(t, frozenTo("secret")), prod, "", &span)
 	res, err = c.Calls(context.Background(), CallsInput{Cursor: forged})
 	require.NoError(t, err)
 	assert.True(t, res.Restarted, "the server rejected the cursor")

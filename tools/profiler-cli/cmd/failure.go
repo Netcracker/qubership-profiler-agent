@@ -29,7 +29,8 @@ func (e usageError) Unwrap() error { return e.error }
 // response's, present when the query service sent them.
 type failure struct {
 	// Code is the problem code of the query service, or one of usage_error,
-	// unreachable, timeout, filter_model_unsupported, and error.
+	// unreachable, timeout, filter_model_unsupported, order_unsupported, and
+	// error.
 	Code             string           `json:"code"`
 	Message          string           `json:"message"`
 	ExitCode         int              `json:"exit_code"`
@@ -54,6 +55,7 @@ func describe(err error, flags *rootFlags) failure {
 		transport   *insight.TransportError
 		apiErr      *insight.APIError
 		unsupported *insight.FilterModelUnsupportedError
+		noOrder     *insight.OrderUnsupportedError
 	)
 	switch {
 	case errors.As(err, &usage), errors.As(err, &input), errors.As(err, &mismatch), errors.As(err, &noNode),
@@ -84,6 +86,8 @@ func describe(err error, flags *rootFlags) failure {
 		return f
 	case errors.As(err, &unsupported):
 		return failure{Code: "filter_model_unsupported", Message: err.Error(), ExitCode: exitFailure}
+	case errors.As(err, &noOrder):
+		return failure{Code: "order_unsupported", Message: err.Error(), ExitCode: exitFailure}
 	}
 	return failure{Code: "error", Message: err.Error(), ExitCode: exitFailure}
 }

@@ -4,6 +4,7 @@ import (
 	"io"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/insight"
+	"github.com/Netcracker/qubership-profiler-backend/libs/insight/render"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 )
@@ -28,7 +29,7 @@ func newServicesCmd(root *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return root.print(cmd, res, func(out io.Writer) error { return writeServices(out, res) })
+			return root.print(cmd, res, func(out io.Writer) error { return render.Services(out, res) })
 		}),
 	}
 	window.add(cmd)
@@ -39,7 +40,8 @@ func newServicesCmd(root *rootFlags) *cobra.Command {
 
 // callsLong is the filter summary of `calls --help`; the skill points here,
 // so the field list lives in one place.
-const callsLong = `Find calls in a window, newest first, 20 per page unless --limit says otherwise.
+const callsLong = `Find calls in a window, newest first (slowest first with --order duration_desc), 20 per page
+unless --limit says otherwise.
 
 Each --filter is one condition, <field> <operator> <value>; a call must meet all of them.
 Quote each condition for the shell. The fields and the operators they take:
@@ -64,13 +66,14 @@ func newCallsCmd(root *rootFlags) *cobra.Command {
 	var window windowFlags
 	var filters filterFlags
 	var limit int
-	var cursor string
+	var cursor, order string
 	cmd := &cobra.Command{
 		Use:   "calls",
-		Short: "Find calls by service, duration, error, or a request or trace ID, newest first",
+		Short: "Find calls by service, duration, error, or a request or trace ID, newest or slowest first",
 		Long:  callsLong,
 		Example: "  profiler calls --since 30m --filter 'request_id=abc123'\n" +
 			"  profiler calls --service prod/billing --filter 'duration>2s' --since 6h\n" +
+			"  profiler calls --service prod/billing --order duration_desc --since 24h\n" +
 			"  profiler calls --cursor <next cursor from the previous page>",
 		Args: cobra.NoArgs,
 		RunE: root.run(func(cmd *cobra.Command, _ []string) error {
@@ -94,18 +97,19 @@ func newCallsCmd(root *rootFlags) *cobra.Command {
 				return err
 			}
 			res, err := client.Calls(cmd.Context(), insight.CallsInput{
-				Window: w, Filters: filters.filters(), Limit: limit, Cursor: cursor,
+				Window: w, Filters: filters.filters(), Limit: limit, Cursor: cursor, Order: order,
 			})
 			if err != nil {
 				return err
 			}
-			return root.print(cmd, res, func(out io.Writer) error { return writeCalls(out, res) })
+			return root.print(cmd, res, func(out io.Writer) error { return render.Calls(out, res, "More calls: --cursor %s") })
 		}),
 	}
 	window.add(cmd)
 	filters.add(cmd, "condition such as 'duration>1s', 'request_id=abc123', or 'service in billing,orders' "+
 		"(repeatable; all must match; see the fields above)")
 	cmd.Flags().IntVar(&limit, "limit", insight.DefaultCallsLimit, "calls per page, 1 to 1000")
+	cmd.Flags().StringVar(&order, "order", "", "start_desc lists the newest calls first (the default), duration_desc the slowest")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "continue from the cursor a previous page printed; the page keeps "+
 		"page 1's window and filters, so leave out --since, --from, and --to, and repeat the filters or leave them out")
 	return cmd
@@ -149,7 +153,7 @@ func newExplainCmd(root *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return root.print(cmd, res, func(out io.Writer) error { return writeExplain(out, res) })
+			return root.print(cmd, res, func(out io.Writer) error { return render.Explain(out, res) })
 		}),
 	}
 	cmd.Flags().IntVar(&node, "node", 0, "re-root at this node: a #<id> from an earlier explain of the same call")
