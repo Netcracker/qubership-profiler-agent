@@ -32,8 +32,9 @@ Base path: `/api/v1`. JSON request and response. Error bodies follow RFC 7807 (P
 | GET | `/calls/{pk}/trace` | Fetch the per-call trace blob (raw wire bytes; advanced consumers — see §2.5). |
 | GET | `/calls/{pk}/tree` | Server-decoded call tree, MessagePack-encoded (canonical for UI / MCP / CLI — see §2.5). |
 | GET | `/stats` | Aggregates of the calls a `/calls` query matches: counts, errors, sums, and percentiles per time bucket or per field value (§2.9). |
+| GET | `/config` | Deployment-specific values the UI cannot derive on its own (§2.8). |
 
-> **Not yet implemented.** `/pods/{pod-restart}/dictionary` and `/calls/{pk}` are specified here for advanced and raw-trace consumers, but the query service does not register them today; the MVP serves `/pods`, `/calls`, `/calls/{pk}/trace`, and `/calls/{pk}/tree`. `/stats` is specified in §2.9 and built in stages.
+> **Not yet implemented.** `/pods/{pod-restart}/dictionary` and `/calls/{pk}` are specified here for advanced and raw-trace consumers, but the query service does not register them today; the MVP serves `/pods`, `/calls`, `/calls/{pk}/trace`, `/calls/{pk}/tree`, and `/config`. `/stats` is specified in §2.9 and built in stages.
 
 ### 2.2 Primary key
 
@@ -77,7 +78,7 @@ Query parameters:
 | `duration_min_ms` | int32 | Optional. Shorthand for `duration>=<n>ms`. |
 | `duration_max_ms` | int32 | Optional. Shorthand for `duration<=<n>ms`; `0` means no upper bound. |
 | `error_only` | bool | Optional. Maps to `error_flag = true`. Shorthand for `error=true`. |
-| `retention_class` | string (repeatable) | Optional. `short_clean` / `normal_clean` / `long_clean` / `any_error` / `corrupted`. Shorthand for `retention_class in <values>`. |
+| `retention_class` | string (repeatable) | Optional. `short_clean` / `normal_clean` / `long_clean` / `huge_clean` / `any_error` / `corrupted`. Shorthand for `retention_class in <values>`. |
 | `order` | string | Optional. `<field>_<asc\|desc>`, default `start_desc` (§2.3.5). |
 | `cursor` | string | Opaque cursor from previous page's `next_cursor`. |
 | `limit` | int | Page size. Default 100, max 1000. |
@@ -144,14 +145,20 @@ reason the §6.3 dedup prefers the cold copy.
 
 - a format version,
 - the frozen query — `from`, `to`, every filter, and the ordering,
-- the last-emitted position `(ts_ms, pk)`,
+- the resume position `(ts_ms, pk)`, described below,
 - an issue timestamp, for the TTL below.
 
-The query is frozen at the first page so the window does not drift as wall-clock time and the hot window advance. On pages 2..N the client re-sends only the `cursor`; if it also re-sends filter parameters, they must match the frozen query or the request is rejected with `400`. Re-sent conditions (§2.3.3) match when they are the same set in canonical text form, in any order and from either the `filter` parameter or its legacy shorthand. Freezing `to` is what keeps the upper bound stable — otherwise each page re-evaluates `now` and the result set shifts under the reader.
+The query is frozen at the first page so the window does not drift as wall-clock time and the hot window advance. On pages 2..N the client re-sends only the `cursor`; if it also re-sends filter parameters, they must match the frozen query or the request is rejected with `400`. Re-sent conditions (§2.3.3) match when they are the same set in canonical text form, in any order and from either the `filter` parameter or its legacy shorthand. A blank `from`, `to`, `duration_min_ms`, `duration_max_ms`, or `error_only` counts as not re-sent, as it did before the filter model, so a client that sends every form field on each page keeps paging. Freezing `to` is what keeps the upper bound stable — otherwise each page re-evaluates `now` and the result set shifts under the reader.
 
 **Fan-out and merge.** One global position is enough; no per-source continuation state is kept. For each page `query` re-issues the full fan-out (every hot replica plus the cold LIST), each source seeks past the cursor position and returns up to `limit` rows, and `query` runs a k-way merge, dedups by PK, then truncates to `limit`. Dedup runs before the truncation and before `next_cursor` is computed, so an overlap-window duplicate neither consumes a page slot nor strands the cursor between its two copies. Deep pagination costs one fan-out per page and re-scans cold parquet (no secondary index, §5.4); a stateful scroll cursor is deferred until profiling shows this is too slow.
 
 **Consistency of a pagination session.** A page reflects a snapshot as of the position it reports, not a globally consistent snapshot of the whole window. Data written below an already-passed position — a late call that re-seals an older bucket into a patch file (`01-write-contract.md` §6.6) — is not surfaced in that pagination session. This is the eventual-consistency envelope of §4.3, made explicit for pagination: the profiler favors bounded, slightly stale results over holding a read snapshot open across many seconds.
+
+**Resume position.** The cursor holds the last position the page consumed safely, which is usually its last row.
+`query` re-checks every hot row against the conditions (§2.3.4), because a collector of an older build may ignore a
+condition. A replica that filled its page may hold matches below its last row, so the page never advances past the
+earliest last row among the replicas that filled their pages. When the re-check drops rows, the page can come back
+short or empty, and its cursor then points at that earliest last row, which may be a row that did not match.
 
 **Termination.** `next_cursor` is `null` only when the seek position passes `from` and the window is exhausted. A page may come back empty in the middle of the range — its rows aged out of the hot tier and were deleted from the cold tier by a retention-class TTL between fetches — while a non-null `next_cursor` still points further down; the client keeps paging. An empty page is not an end-of-stream signal on its own.
 
@@ -283,9 +290,9 @@ duration that does not parse, an `error` value other than `true` or `false`, an 
 ### 2.3.4 Filter stages and capabilities
 
 The filter model is specified in full above, and `query` implements it in two stages. A condition the running build
-does not implement answers `400` with `code: invalid_request` and a detail that names the field and the operator,
-such as "`!=` on `service` is not implemented". A client can tell such an answer from a typo only by the detail, so it
-reads `filter_capabilities` instead of probing.
+does not implement answers `400` with `code: invalid_request` and a detail that names the field and the operator, then
+what the build accepts instead, such as "`!=` on `service` is not implemented; service takes = or in". A client can
+tell such an answer from a typo only by the detail, so it reads `filter_capabilities` instead of probing.
 
 | Stage | Operators and fields |
 |---|---|
@@ -601,6 +608,103 @@ Response:
 
 `GET /api/v1/stats` is specified in §2.9.
 
+### 2.8 Deployment configuration
+
+`GET /api/v1/config` returns the values that differ between deployments and that the UI cannot derive on its own.
+The operator sets them through the query environment (§9). The response is static for the life of the process, and
+the UI fetches it once per session.
+
+```json
+{
+  "dumps_collector_url": "https://dumps-collector-prod.example",
+  "links": [
+    {
+      "label": "Open trace · Tempo",
+      "kind": "trace",
+      "url_template": "https://grafana.example/explore?trace={trace_id}"
+    },
+    {
+      "label": "Logs · Grafana",
+      "kind": "logs",
+      "url_template": "https://grafana.example/logs?pod={pod}&from={from_ms}&to={to_ms}"
+    }
+  ]
+}
+```
+
+An empty or absent member means that the feature it backs is unavailable in this deployment. It is not an error.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `dumps_collector_url` | string | Base URL of the `dumps-collector` deployment, for the dump link-out of the Pods Info screen. Empty when unset, or when the configured value is not an absolute `http` or `https` URL. |
+| `links` | array, optional | Link-outs from one call to an external tracing or logging system, in the order the operator listed them. Absent or empty means no links. |
+| `filter_capabilities` | object | The filter operators and fields this build implements (§2.3.4). |
+
+Each `links` entry has three members, all required:
+
+| Member | Meaning |
+|---|---|
+| `label` | The button text. Not empty. |
+| `kind` | `trace` for a link to the call's distributed trace, `logs` for a link to the logs of its pod and time window. No other value is valid. |
+| `url_template` | An absolute `http` or `https` URL with placeholders in braces. |
+
+A template may use the placeholders below, each any number of times. A placeholder is one of these names in braces,
+such as `{pod}`. Every other brace is a literal character of the URL, so the braces of a LogQL or LogsQL stream
+selector (`{app="x"}`), of a regexp escape (`\x{a0}`), or of a Grafana Explore JSON state need no escaping of their
+own. The rest of such a query is URL-encoded as in any URL: `&` in a filter value is written `%26`.
+
+| Placeholder | Value |
+|---|---|
+| `{trace_id}` | The call's trace ID (see below). |
+| `{from_ms}` | Start of the call minus 1000 ms, Unix time in milliseconds. |
+| `{to_ms}` | End of the call (start plus duration) plus 1000 ms, Unix time in milliseconds. |
+| `{namespace}` | `pk.pod_namespace` of the call (§2.2). |
+| `{service}` | `pk.pod_service` of the call. |
+| `{pod}` | `pk.pod_name` of the call: the pod name alone, not the colon-separated key of §2.2. |
+
+**The time window has a margin.** `{from_ms}` and `{to_ms}` widen the call by 1000 ms on each side, because a log
+pipeline timestamps a line apart from the clock the agent reads, and a short call would otherwise open a window that
+misses its own log lines. The placeholders exist only in milliseconds. A system that takes microseconds, such as
+Jaeger, gets them from `{from_ms}000`; a system that takes seconds cannot be linked with a time window.
+
+**The trace ID comes from the call's params.** It is the first non-empty value of the params `trace.id`,
+`brave.trace_id`, and `X-B3-TraceId`, tried in that order. The `::other` overflow bucket of a tree node (§2.5.3) is
+not a value and is skipped. A client that holds the call tree looks through its
+nodes depth first from the root, visiting children in the order of the `/tree` response whatever order it displays
+them in, and takes the first node that carries one. A W3C `traceparent` value is not parsed,
+and `x-request-id` is not a trace ID. A client treats a trace ID that has a character outside `[0-9A-Za-z_-]` as
+missing, because the value comes from a request header of the profiled application, and the system the link opens
+decodes it again: in a template such as `?query=trace_id:"{trace_id}"`, a `"` in the value would change the query.
+The set admits hexadecimal trace IDs and UUIDs.
+
+**Pod identity values are checked too.** The agent reports `pod_namespace`, `pod_service`, and `pod_name` itself, and a
+logging system decodes the URL before it parses its query, so a `"` or a `}` in one of them could change a selector such
+as `{pod="{pod}"}`. A client treats a `{namespace}`, `{service}`, or `{pod}` value that has a character outside
+`[0-9A-Za-z._-]` as missing. The set admits every Kubernetes name. Only the links that use the rejected value are
+disabled.
+
+**The client expands the templates.** It replaces each placeholder with the URL-encoded value (percent-encoding, as
+`encodeURIComponent` does) and opens the result. The server never sees the expanded URL.
+
+**A link without a value stays visible.** A client that has no value for a placeholder of a template, such as
+`{trace_id}` on a call that carries no trace ID, shows that link disabled and states the reason, for example in a
+tooltip. It does not hide the link: the reader then sees that the deployment has a trace link and that this call is
+the exception. A link is absent only when the deployment configures no entry for it.
+
+**The server validates at startup.** `query` refuses to start when an entry has an empty `label`, a `kind` other
+than `trace` or `logs`, or a `url_template` that is not an absolute `http` or `https` URL once the placeholders are
+filled in. The error names the entry by its position and label. The scheme rule keeps a `javascript:` URL out of a
+response that the UI renders as a link. A name in braces that resembles a placeholder, such as `{pod_name}`, `{traceId}`, or
+`{from}`, is valid URL text, so `query` starts and logs a warning that names the entry, the text, and the placeholder
+it resembles. A template that means such text literally writes its opening brace as `%7B` (`%7Bpod_name}`), which
+also drops the warning.
+
+**Every UI user sees the templates.** `/config` returns each `url_template` as written, so a credential in it, such
+as an API token in the query string, reaches everyone who opens the UI. Leave the sign-in to the system the link
+opens.
+
+A response from a build that predates the member carries no `links`; the client treats that as an empty list.
+
 ### 2.9 GET /stats
 
 `GET /api/v1/stats` aggregates the calls that match a `/calls` query. It serves the UI's histogram, its "N calls ·
@@ -718,10 +822,12 @@ longer of the two.
 Compaction leaves its output and its inputs side by side until the delete grace has passed (`01-write-contract.md`
 §6.6), so the cold scan removes that overlap by lineage, not by PK. Before it aggregates, it reads the footer of each
 discovered compacted object (its key carries the `maintain` replica token) and skips every discovered object that a
-footer's `profiler.compaction_inputs` lists, including a compacted object that a later compaction took as input. This
-costs one footer read per discovered compacted object before the scan starts. A call that two replicas both hold after
-a replica transition (§6.2) still counts twice while neither has uploaded it; that case is rare, and removing it would
-need a PK set as large as the window.
+footer's `profiler.compaction_inputs` lists, including a compacted object that a later compaction took as input. A
+compacted object's list also holds the keys its compacted inputs list, so an input that a collector uploaded again
+beside a later output is skipped even when the footer of the output in between cannot be read; an object whose footer
+cannot be read is itself skipped, with a partial reason. This costs one footer read per discovered compacted object
+before the scan starts. A call that two replicas both hold after a replica transition (§6.2) still counts twice while
+neither has uploaded it; that case is rare, and removing it would need a PK set as large as the window.
 
 **Retention.** `/stats` counts the calls the store still holds. The clean classes have shorter TTLs than the error
 classes (`01-write-contract.md` §6.4), so a window older than two days holds no `short_clean` calls, and its counts,
@@ -768,7 +874,7 @@ Base path: `/internal/v1`. Same JSON shapes as `/api/v1`. Aggregation is done in
 | GET | `/internal/v1/pods/{pod-restart}/dictionary` | Same shape as `/api/v1/pods/{pod-restart}/dictionary` (§2.6). For live pod-restarts hosted by this replica. |
 | GET | `/internal/v1/pods/{pod-restart}/suspend` | The pod-restart's stop-the-world timeline from the replica's `suspend.wal` mirror: `{ "events": [{ "end_ms": ..., "duration_ms": ... }] }` — the same event shape the sealed rows inline as `suspend_json` (`01-write-contract.md` §3.6, §5.2), so a consumer parses one format on either tier. `query` intersects it with node work intervals for the per-node suspension of `/tree` (§2.5.3, `08-ui-backend-requirements.md` R7). |
 | GET | `/internal/v1/pods/{pod-restart}/values` | Batched big-parameter values from this replica's `sql` / `xml` segments: `?ref=<stream>:<seq>:<offset>` (repeatable) → `{ "values": { "<ref>": "<value>", ... } }`. A reference that does not resolve is absent, and `query` marks it `unresolved` in the tree (§2.5.3). Internal only — the external API never exposes the value streams (§2.5). |
-| GET | `/internal/v1/calls` | Same params as `/api/v1/calls`, with the keyset in place of `cursor`: `after_ts_ms` and `after_pk` for `start_desc`, `after_duration_ms` and an optional `after_pk` for `duration_desc` (no `after_pk` is a position with no PK, §2.3.5). Returns only rows this replica holds, and echoes the order it sorted by as `order`. A replica without the echo predates `order` and returns its newest rows, so for any other order `query` counts it as a failed source and marks the page partial (§7.4) instead of merging rows in the wrong order. |
+| GET | `/internal/v1/calls` | Same params as `/api/v1/calls`, with the keyset in place of `cursor`: `after_ts_ms` and `after_pk` for `start_desc`, `after_duration_ms` and an optional `after_pk` for `duration_desc` (no `after_pk` is a position with no PK, §2.3.5). Returns only rows this replica holds, and echoes the order it sorted by as `order`. A replica without the echo predates `order` and returns its newest rows, so for any other order `query` counts it as a failed source and marks the page partial (§7.4) instead of merging rows in the wrong order. A `filter` condition outside the implemented stage (§2.3.4) is accepted when the replica can evaluate it, so a newer `query` that forwards it still gets a page during a rolling upgrade; `query` re-checks every hot row. |
 | GET | `/internal/v1/calls/{pk}` | Single-row fetch from this replica. |
 | GET | `/internal/v1/stats` | Same params as `/api/v1/stats`, over the rows this replica holds. Aggregates only the rows whose seal pass is not yet confirmed in S3, leaving the uploaded ones to the cold scan (§2.9). Returns every group up to `PROFILER_STATS_MAX_GROUPS` with its DDSketch bins rather than percentiles, no `other` row, and the PK hashes of exactly the rows it aggregated, so `query` can merge the replicas and the cold scan, skipping cold rows a replica already counted, before it ranks and cuts to `limit` (§2.9). Three more parameters serve the fan-out: `bucket_origin_ms` and `bucket_ms` place the calls of `[t_lo, to)` on the buckets of the external window, and `max_groups` passes `query`'s `PROFILER_STATS_MAX_GROUPS`. The hashes travel as `pk_hashes`, the base64 of their 8-byte big-endian forms. |
 | GET | `/internal/v1/calls/{pk}/trace` | Blob from this replica. |
@@ -1050,7 +1156,7 @@ Partial results (some sources failed but some succeeded) are NOT errors — `par
 
 The two wide-query rejections (§2.3.2) extend the Problem Details body so a client can render a guided prompt instead of a bare error:
 
-- `suggested_filters` — the narrowing filters that would admit the query (`pod`, `retention_class`, `duration_min_ms`, `error_only`). A build with the filter model (§2.3.3) also suggests `namespace` and `service`;
+- `suggested_filters` — the narrowing filters that would admit the query (`pod`, `retention_class`, `duration_min_ms`, `error_only`). A build with the filter model (§2.3.3) also suggests `namespace` and `service`. The cost layer suggests only the class-axis filters: cold object keys carry no pod (`01-write-contract.md` §7), so an identity filter leaves its estimate unchanged;
 - `estimated_files` / `estimated_bytes` — the scan the query would have cost (cost layer only);
 - `by_class` — `estimated_bytes` split by `retention_class`, so the UI can point at the dominant class.
 
@@ -1083,6 +1189,8 @@ Stage 5 UI renders these as a "narrow your query" affordance (`profiler-plan.md`
 | `PROFILER_MAX_SCAN_BYTES` | `2GB` | Estimated-scan-byte ceiling for a `/calls` scan; over it, `400`. Counts compressed object bytes, per request; size it for the widest single query the deployment allows — the pod is sized from the §7.5 budget, not from this guard. |
 | `PROFILER_READ_MEMORY_BUDGET` | `512MB` | Process-wide read memory budget (§7.5): every reader charges materialized bytes against it. Size ≤ (pod limit − baseline) / overhead factor (≈2). |
 | `PROFILER_READ_BUDGET_WAIT` | `5s` | Bounded queue wait on a budget charge (§7.5); past it the request answers `503` + `Retry-After`. A negative value is rejected at startup. |
+| `DUMPS_COLLECTOR_URL` | — | Base URL of the `dumps-collector` deployment, reported by `/config` (§2.8). |
+| `PROFILER_LINKS` | — | Trace and logs link templates reported by `/config`: a JSON array of `{label, kind, url_template}` objects (§2.8). A malformed entry is rejected at startup. |
 | `PROFILER_EXTERNAL_API_PORT` | `8080` | Bind for `/api/v1/*` and the UI. |
 | `PROFILER_METRICS_PORT` | `8081` | Bind for `/metrics` and `/debug/pprof`, on a listener the ingress does not publish (`04-storage-layout.md` §12). |
 | `S3_ENDPOINT` / `S3_BUCKET` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` | — | Same as in `01-write-contract.md` §9. |

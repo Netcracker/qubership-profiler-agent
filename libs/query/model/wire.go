@@ -174,10 +174,22 @@ func ParsePodRestartPath(s string) (PodTuple, error) {
 }
 
 // ParseCallsQuery validates the §2.3 filter parameters and turns them into
-// conditions (§2.3.3). It is shared by the external /api/v1/calls and the
-// internal /internal/v1/calls, which takes the same params (02 §3). The second
+// conditions (§2.3.3). The internal /internal/v1/calls uses it as is: it
+// accepts every condition Matcher compiles, so a query service that
+// implements more of the filter model than a collector still gets a page
+// (02 §3). The external /api/v1/calls uses ParsePublicCallsQuery. The second
 // return is an empty string on success and the 400 detail otherwise.
 func ParseCallsQuery(params url.Values) (CallsQuery, string) {
+	return parseCallsQuery(params, false)
+}
+
+// ParsePublicCallsQuery is ParseCallsQuery for /api/v1/calls: it also
+// rejects a `filter` condition this build does not implement (02 §2.3.4).
+func ParsePublicCallsQuery(params url.Values) (CallsQuery, string) {
+	return parseCallsQuery(params, true)
+}
+
+func parseCallsQuery(params url.Values, gate bool) (CallsQuery, string) {
 	var q CallsQuery
 	fromMs, toMs, errDetail := ParseWindow(params)
 	if errDetail != "" {
@@ -233,16 +245,13 @@ func ParseCallsQuery(params url.Values) (CallsQuery, string) {
 		if err == nil {
 			_, err = compileCondition(c)
 		}
-		if err == nil {
-			err = checkImplemented(c)
+		if err == nil && gate {
+			err = CheckImplemented(c)
 		}
 		if err != nil {
 			return q, "filter " + strconv.Quote(text) + ": " + err.Error()
 		}
 		q.Filters = append(q.Filters, c)
-	}
-	if _, err := q.Matcher(); err != nil {
-		return q, err.Error()
 	}
 	order, err := ParseOrder(params.Get("order"))
 	if err != nil {
@@ -276,10 +285,12 @@ func ParseWindow(params url.Values) (int64, int64, string) {
 // /internal/v1/calls, which takes the same parameters as /api/v1/calls
 // (02 §3). The legacy parameters carry what they can express, so a collector
 // that predates the filter model still pushes it down; every other condition
-// goes as a `filter` value. The parameters select a superset of the query's
-// rows, not always the exact set: an older collector ignores `filter`, and
-// contradicting conditions have no legacy form. query therefore re-checks
-// every hot row with the full Matcher.
+// goes as a `filter` value when its text parses back to the same condition.
+// The parameters select a superset of the query's rows, not always the exact
+// set: an older collector ignores `filter`, contradicting conditions have no
+// legacy form, and a condition whose text does not survive parsing, such as
+// the legacy `method` made only of spaces, is left out. query therefore
+// re-checks every hot row with the full Matcher.
 func (q CallsQuery) Values() url.Values {
 	v := url.Values{}
 	v.Set("from", strconv.FormatInt(q.FromMs, 10))
@@ -309,7 +320,7 @@ func (q CallsQuery) Values() url.Values {
 		v["retention_class"] = classes
 	}
 	for _, c := range q.Filters {
-		if !hasLegacyForm(c) {
+		if !hasLegacyForm(c) && roundTrips(c) {
 			v.Add("filter", c.String())
 		}
 	}
@@ -317,6 +328,28 @@ func (q CallsQuery) Values() url.Values {
 		v.Set("order", q.Order.String())
 	}
 	return v
+}
+
+// FilterValues returns every condition of the query as `filter` text, those
+// the legacy parameters of Values carry included. A receiver that cannot be
+// re-checked row by row, as /internal/v1/stats returns totals (02 §3), needs
+// the full filter. A condition whose text does not parse back to the same
+// condition is left out, as in Values.
+func (q CallsQuery) FilterValues() []string {
+	var out []string
+	for _, c := range q.Filters {
+		if roundTrips(c) {
+			out = append(out, c.String())
+		}
+	}
+	return out
+}
+
+// roundTrips reports whether the condition's text parses back to the same
+// condition, so the collector reads what query meant.
+func roundTrips(c Condition) bool {
+	back, err := ParseCondition(c.String())
+	return err == nil && back.String() == c.String()
 }
 
 // hasLegacyForm reports whether Values carries the condition exactly through

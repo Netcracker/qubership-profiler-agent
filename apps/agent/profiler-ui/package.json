@@ -26,12 +26,12 @@
     "chap-timeline": "^2.9.2",
     "sortablejs": "^1.15.6",
     "jstz": "^2.1.1",
-    "slickgrid": "^5.15.2",
+    "slickgrid": "^6.0.0",
     "code-prettify": "^0.1.0",
     "vkbeautify": "^0.99.3"
   },
   "devDependencies": {
-    "vite": "8.3.4",
+    "vite": "8.4.1",
     "vite-plugin-singlefile": "2.3.4"
   }
 }

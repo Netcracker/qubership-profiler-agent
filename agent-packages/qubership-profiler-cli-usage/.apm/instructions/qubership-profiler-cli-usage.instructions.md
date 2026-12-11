@@ -3,5 +3,5 @@ description: Trigger for investigating performance with the Qubership profiler C
 applyTo: "**/*"
 ---
 
-When investigating why a request or a service is slow, or what got slower after a change, in a Java service
-profiled by the Qubership profiler, apply the `qubership-profiler-cli-usage` skill.
+When investigating why a request or a service is slow in a Java service profiled by the Qubership profiler, apply
+the `qubership-profiler-cli-usage` skill.

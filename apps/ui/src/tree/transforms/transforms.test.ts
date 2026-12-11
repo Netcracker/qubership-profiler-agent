@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TreeWire } from '../../msgpack/tree-wire';
 import { buildTreeModel, findNodeById } from '../model';
 import { applyAdjustments, factorByMethod, invalidAdjustLines, parseAdjustConfig } from './adjust';
-import { applyCategories, invalidCategoryLines, parseCategoryConfig } from './categories';
+import { applyCategories, categoryBlockColor, invalidCategoryLines, parseCategoryConfig } from './categories';
 import { computeFlatProfile } from './flat-profile';
 import { findUsages, incomingCalls, localHotspots, outgoingCalls } from './merge';
 
@@ -265,7 +265,20 @@ describe('setup categories', () => {
     const serviceB = model.root.children.find((c) => c.methodIdx === 3)!;
     expect(serviceA.category?.name).toBe('narrow');
     expect(serviceB.category?.name).toBe('broad');
-    expect(serviceA.category?.color).toMatch(/^hsl\(/);
+    // Longest pattern first, so "narrow" takes the first palette slot and "broad" the second.
+    expect(serviceA.category?.color).toBe('var(--pf-color-cat-1)');
+    expect(serviceB.category?.color).toBe('var(--pf-color-cat-2)');
+    expect(categoryBlockColor(serviceA.category!)).not.toBe(categoryBlockColor(serviceB.category!));
+  });
+
+  it('wraps the palette after six categories', () => {
+    const names = ['a', 'bb', 'ccc', 'dddd', 'eeeee', 'ffffff', 'ggggggg'];
+    const config = parseCategoryConfig(names.map((n) => `${n} ${n}.*`).join('\n'));
+    const colors = new Map(config.categories.map((c) => [c.name, c.color]));
+    expect(new Set(names.slice(1).map((n) => colors.get(n))).size).toBe(6);
+    // The longest pattern takes slot 1; the seventh category, the shortest, wraps around to it.
+    expect(colors.get('ggggggg')).toBe('var(--pf-color-cat-1)');
+    expect(colors.get('a')).toBe('var(--pf-color-cat-1)');
   });
 
   it('flags a line with no pattern', () => {

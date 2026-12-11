@@ -32,6 +32,11 @@ type ResolvedWindow struct {
 // milliseconds. since and from exclude each other; all empty means the last
 // DefaultSince.
 func ParseWindow(since, from, to string) (Window, error) {
+	w, err := parseWindow(since, from, to)
+	return w, invalid(err)
+}
+
+func parseWindow(since, from, to string) (Window, error) {
 	var w Window
 	if since != "" && from != "" {
 		return w, errors.New("give either since or from, not both")

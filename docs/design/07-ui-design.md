@@ -93,7 +93,7 @@ path just does not project it. The full requirement set, classified by effort, i
 | Rich calls query (`$param=value`, `+must`, `-exclude`) | `/calls` `method` is a substring match only. | v1 does method-substring plus typed filters; richer query needs a param index (doc 08 R3). |
 | Per-node suspension / self-time / execution counts in the tree | The `Node` wire is raw: `durationMs` only. | Required, not dropped: `/tree` must return a merged tree with self/total duration and suspension and execution counts (doc 08 R5–R7). Per-node CPU is not needed (the old tree never showed it). |
 
-### 3.4 Correlation and external links (provisioned, deferred)
+### 3.4 Correlation and external links
 
 **Correlation model.** A profiling tree is one call, so it has at most one *incoming* trace context — a
 `trace_id` and a `parent_span_id` from the request that triggered it. That belongs at the call level and may
@@ -101,18 +101,19 @@ be absent (the call was not triggered by a traced request). Its *outgoing* calls
 across the tree — and even several `trace_id`s if the service does not propagate one — so those cannot
 collapse to a single value.
 
-- **Incoming (call-level, at most one, nullable):** one `trace_id` + `parent_span_id` on the call. Drives
-  inbound navigation (trace → profile via the R3 filter) and the call's `Open trace` link.
-- **Outgoing (node-level, many):** trace/span ids stay as tree-node params; each deep-links out on its own.
+- **Incoming (call-level, at most one, nullable):** one `trace_id` + `parent_span_id` on the call, the key for
+  inbound navigation (trace → profile via the R3 filter).
+- **Outgoing (node-level, many):** trace/span ids stay as tree-node params.
 
-The old UI read these from params (`brave.trace_id`, `brave.span_id`; `apps/agent/profiler-ui/src/dataFormat.mjs`);
-whether the new pipeline preserves them is **unverified** — `CallV2` has no trace/span columns. Resolve before
-wiring: verify the params survive into `CallV2.Params`, or promote the incoming pair to dedicated columns
-(doc 08). Either way the UI provisions a **link-template seam** now and defers the wiring: a configurable map from a param to an
-external URL, interpolating the id plus pod, namespace, and time window, so a call or tree node deep-links out
-to a trace in Tempo or VictoriaTraces and to logs in VictoriaLogs / Grafana. Inbound navigation
-(trace / log → profile) needs the param-filter query (doc 08 R3) to find calls by `trace_id`. Building the
-Grafana/Tempo integration is out of v1; the seam keeps it from forcing a rework later.
+The old UI read these from params (`brave.trace_id`, `brave.span_id`; `apps/agent/profiler-ui/src/dataFormat.mjs`).
+The new pipeline keeps them as params on calls and tree nodes, with no dedicated columns (doc 08 §7). The
+**link-template seam** is specified in `02-read-contract.md` §2.8: `/config` serves labeled URL templates with
+placeholders for the trace ID, the pod identity, and the call's time window, so a call deep-links out to a trace in
+Tempo or VictoriaTraces and to logs in VictoriaLogs / Grafana. The call-level `Open trace` link opens the trace ID
+that §2.8 selects from the call and its tree. The selection does not check where the ID came from, so it may name an
+outgoing trace rather than the incoming one. Node-level outgoing
+links are deferred: the contract has no `{span_id}` placeholder, and adding one is an additive change to §2.8.
+Inbound navigation (trace / log → profile) needs the param-filter query (doc 08 R3) to find calls by `trace_id`.
 
 ## 4. Information architecture
 
@@ -132,8 +133,8 @@ flowchart TD
 ```
 
 - **URL is the source of truth.** The route encodes the frozen window (`from`, `to`), the selected pods,
-  the active filters, and — on the tree route — the `pk` plus its `ts_ms` / `retention_class` hints. A
-  bookmarked or shared URL reopens the same view. The `cursor` is scroll state, not URL state.
+  the active filters, and — on the tree route — the `pk` plus its `ts_ms` / `retention_class` hints and the
+  open fixed tab (`tab`). A bookmarked or shared URL reopens the same view. The `cursor` is scroll state, not URL state.
 - **Routes.** `/ui/calls`, `/ui/pods`, `/ui/tree/:pk`. The tree is a route in the same SPA (D2), reachable
   in a new browser tab from a calls row so a wide tree does not lose the list.
 - **Discovery tree.** `/pods` returns a flat list of `{namespace, service, pod, restart_time_ms,
@@ -158,8 +159,9 @@ sibling invocations into counted nodes. So the first requirement is that `/tree`
 (doc 08 R5–R7); the UI then renders it with a virtualised, degenerate-chain-collapsing view and keeps the
 computations as pure functions.
 
-The tree page carries three tabs — **Call Tree**, **Hotspots**, **Parameters**. The old Database and Gantt
-tabs are dropped.
+The tree page carries four fixed tabs — **Call Tree**, **Flame graph**, **Hotspots**, **Parameters** — and
+the open one is in the URL as `tab` (09 §3.2, §6). The Flame graph tab supersedes the earlier three-tab
+decision. The old Database and Gantt tabs are dropped.
 
 ### 5.1 Data flow
 
@@ -239,12 +241,27 @@ The rest of the old operation set to preserve (`profiler.mjs`, `user-guide.md` �
 - **Ctrl+hover panels** — per-node stats (self/total duration and suspension, invocations, avg) and the
   method's full name, `source file:line`, and `jar` (parsed from the `methods[]` string).
 - **Export** — `Download HTML`: a self-contained copy of the tree page that reopens offline with no backend
-  (design 10b, option 2 — a client-side generator). The running SPA inlines its own built JS/CSS and embeds
+  (design 10b, option 2 — a client-side generator). The running SPA inlines its own built JS and CSS and embeds
   the tree's MessagePack bytes (base64) plus the view state: the call PK and cold hints, the Adjust and
   Setup-categories config text, and the open derived-view tabs as `(op, methodIdx, category, nodeId)`. On
   open, `main.tsx` reads `window.__PROFILER_RESTORE__`, re-decodes the embedded bytes, and boots into the
   tree. Method *indexes* (not words) are stable because the export carries the exact wire the server sent.
   This replaces the old server-baked download; xlsx and stackcollapse/flamegraph export stay deferred.
+  - *Tabs.* The copy has all four fixed tabs, the flame graph included, and reopens on the tab that was
+    active. When that is a derived tab, the payload also saves the fixed tab behind it, so closing the derived
+    tab returns there, as on the live page; an older file returns to Call Tree. The copy has no link buttons,
+    because it has no backend to ask for the templates.
+  - *Theme.* The payload records the theme active at export time, and the copy opens in it, whatever the
+    reader's browser prefers. Opening the file stores nothing; the theme switch in the copy still works. An
+    export without a saved theme, made before the payload had one, opens in the reader's theme preference.
+  - *Fonts.* A font URL does not load from a file on disk, so the export inlines the Latin subsets of Inter
+    and JetBrains Mono as `data:` URLs and drops the `@font-face` rules of the other subsets. Text in another
+    script falls back to the system fonts at the end of the font stacks. The two subsets add about 120 KB;
+    all 13 would add about 410 KB to every export. A Latin font that cannot be read, or that the server
+    answers with its HTML fallback, fails the export with the font's URL and the reason.
+  - *Build.* The export packages the build the server serves, so it checks that build against the page. When the
+    entry modules of the served index differ from the ones the page loaded (Vite names them after a content hash),
+    as after an upgrade or a rollback, the export fails and asks the reader to reload the page.
 
 Open-in-IDE is dropped for the in-cluster UI (it needs a local IDE bridge).
 
@@ -316,7 +333,7 @@ Testing follows the project's synthetic-input, semantics-assertion style — no 
 | Rich calls query language (`$param=`, `+/-`) | v1 uses substring plus typed filters. |
 | Heap-dumps screen | Separate concern; the draft's stub is not on the v1 path. |
 | Authentication | Deferred to a thin bearer/Keycloak layer in front of `/api/v1` (read contract §"Auth"). |
-| Tracing/logs integration (Tempo, VictoriaTraces, VictoriaLogs, Grafana) | Provisioned via the §3.4 link-template seam; wiring is out of v1. |
+| Tracing/logs integration beyond call-level links (node-level links, inbound navigation) | Call-level links are in `02-read-contract.md` §2.8 (§3.4); node-level links need a `{span_id}` placeholder, and inbound navigation needs R3. |
 | Analyze dump (thread dump, stackcollapse, DBMS_HPROF, JFR, stored-dump reference) | Deferred; when built it lands on the same tree view via upload / CLI / stored-ref — no arbitrary path or URL. Disposition in doc 08 §10. |
 | Per-node CPU in the tree | The old tree never showed it; only per-call `cpu_time_ms` exists. |
 
@@ -357,3 +374,26 @@ classified by effort in [`08-ui-backend-requirements.md`](08-ui-backend-requirem
   spans as node params (§3.4) — accepted.
 - [x] **Diagnostic dumps link out to `dumps-collector`** from Pods Info; dump-as-tree analysis stays deferred
   — accepted.
+- [x] **A header and a navigation rail replace the top bar and its tab switch** — the header holds the screen's
+  controls, starting with the time range, and the rail links the screens (§1 of `09`). The filter bar above the
+  calls table replaces the discovery rail (§2.1 of `09`) — accepted (2026-10-14).
+- [x] **A dark theme, reversing "light only"** — the default follows `prefers-color-scheme`, and the header switch
+  stores an override in `localStorage` — accepted (2026-10-13).
+- [x] **An Auto option in the theme switch** — Light, Dark, and Auto; Auto is the default, stores nothing,
+  and follows `prefers-color-scheme` live. A stored `light` or `dark` from the two-way switch still reads — accepted
+  (2026-10-14).
+- [x] **Bundled Inter and JetBrains Mono at a 13 px base, reversing "typography left out of the theme"** — local
+  `woff2` files, because the embedded UI must not fetch from another host. D6 stands: the redesign stays on plain
+  AntD 6 — accepted (2026-10-13).
+- [x] **A fourth tree tab, Flame graph, reversing "one indented tree in v1"** — the tree page has the fixed tabs
+  Call Tree, Flame graph, Hotspots, and Parameters, drawn as line tabs, and the open one is in the URL as `tab`
+  (§3.2 and §6 of `09`). The flame graph is a client-side transform of the same merged model, so it needs no
+  backend change — accepted (2026-10-13).
+- [x] **The flame graph draws with d3-flame-graph, replacing the hand-written block layout** — version 5.0.0,
+  Apache-2.0, with the d3 modules it depends on (`d3-selection`, `d3-hierarchy`, `d3-scale`, `d3-transition`, and
+  others) rather than the full `d3` bundle. The library brings a tested partition layout, click zoom with a faded
+  path back, and frame culling, which the hand-written view reimplemented; zoom on click replaces the double-click
+  re-root. It is a chart library, not a component kit, so D6 stands. The view keeps what the library lacks: theme
+  colors, keyboard access, accessible names, and the selection shared with the Call Tree tab. Cost from
+  `vite build`: the app chunk grows by 60.6 KB (21.1 KB gzipped) and the CSS by 0.7 KB. The bundle carries it,
+  so the HTML export inlines it and works offline — accepted (2026-10-14).

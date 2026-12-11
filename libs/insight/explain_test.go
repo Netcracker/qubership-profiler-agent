@@ -2,7 +2,9 @@ package insight
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -72,7 +74,7 @@ func focusNode(node int) reduceOptions {
 	return o
 }
 
-// shownNodes lists the hot path's nodes in preorder as "reference method".
+// shownNodes lists the hot path's nodes in preorder as "ID method".
 func shownNodes(p *PathNode) []string {
 	out := []string{fmt.Sprintf("%d %s", p.Node, p.Method)}
 	for _, ch := range p.Children {
@@ -95,7 +97,7 @@ func TestReduceCollapsesADeepPassThroughChain(t *testing.T) {
 	assert.Equal(t, "a.Service.handle", path.Method, "three pass-through frames collapse")
 	assert.Equal(t, 3, path.Skipped)
 	assert.Zero(t, res.FocusNode)
-	assert.Equal(t, 3, path.Node, "the landed node keeps its own reference, not the chain head's")
+	assert.Equal(t, 3, path.Node, "the landed node keeps its own ID, not the chain head's")
 	require.Len(t, path.Children, 2)
 	assert.Equal(t, "a.Repo.load()", path.Children[0].Method, "slowest first, method shortened")
 	assert.Equal(t, 4, path.Children[0].Node)
@@ -105,7 +107,32 @@ func TestReduceCollapsesADeepPassThroughChain(t *testing.T) {
 	assert.Equal(t, 1, path.Hidden, "a.Log.write is under 5%")
 	assert.Equal(t, int64(2), path.HiddenMs)
 	require.Len(t, res.Notes, 1)
-	assert.Contains(t, res.Notes[0], "1 nodes under 5% of 100 ms are hidden")
+	assert.Equal(t, "1 nodes under 5% of 100 ms are hidden; a lower --threshold shows them", res.Notes[0])
+}
+
+func TestReduceStopsAPassThroughChainAtTheThreshold(t *testing.T) {
+	// Every frame passes 90% of its time to its only child, so the chain
+	// loses time gradually and ends below 5% of the root.
+	var durations []int64
+	for ms := int64(1000); ms >= 20; ms = (ms*9 + 9) / 10 {
+		durations = append(durations, ms)
+	}
+	b := &treeBuilder{}
+	var n *calltree.Node
+	for i := len(durations) - 1; i >= 0; i-- {
+		var children []*calltree.Node
+		if n != nil {
+			children = append(children, n)
+		}
+		n = b.node(fmt.Sprintf("a.Frame%02d.call", i), durations[i], children...)
+	}
+
+	res := mustReduce(t, b.roundTrip(t, n), opts(DefaultThreshold, DefaultMaxNodes))
+	path := res.HotPath
+	assert.GreaterOrEqual(t, path.TotalMs, int64(50), "the chain lands on a frame the threshold shows")
+	assert.Empty(t, path.Children)
+	assert.Equal(t, 1, path.Hidden, "the first frame under 50 ms is reported as hidden")
+	assert.Less(t, path.HiddenMs, int64(50))
 }
 
 func TestReduceDoesNotCollapseAFanOutOrANodeWithParams(t *testing.T) {
@@ -141,7 +168,19 @@ func TestReduceCutsAWideFanOut(t *testing.T) {
 	assert.Len(t, res.HotPath.Children, DefaultMaxNodes-1, "the root plus 39 children fill the budget")
 	assert.Equal(t, 100-(DefaultMaxNodes-1), res.HotPath.Hidden)
 	require.Len(t, res.Notes, 1)
-	assert.Contains(t, res.Notes[0], "the node budget of 40 is reached and 61 nodes are hidden")
+	assert.Equal(t, "the hot path holds at most 40 nodes (--max-nodes) and 61 nodes are hidden; "+
+		"a larger --max-nodes (up to 200), or --node on a node deeper in the tree, shows more", res.Notes[0])
+
+	res = mustReduce(t, tree, opts(0.001, MaxNodesCap))
+	require.Len(t, res.Notes, 0, "200 nodes hold all 101")
+	wide := make([]*calltree.Node, 0, 300)
+	for i := 0; i < 300; i++ {
+		wide = append(wide, b.node(fmt.Sprintf("a.Batch.item%03d", i), 3))
+	}
+	res = mustReduce(t, b.roundTrip(t, b.node("a.Batch.run", 1000, wide...)), opts(0.001, MaxNodesCap))
+	require.Len(t, res.Notes, 1)
+	assert.Contains(t, res.Notes[0], "hidden; --node on a node deeper in the tree shows more",
+		"at the cap, a larger --max-nodes is no way forward")
 }
 
 // TestReduceSpendsTheBudgetOnTheSlowestBranch checks the expansion order: a
@@ -158,7 +197,7 @@ func TestReduceSpendsTheBudgetOnTheSlowestBranch(t *testing.T) {
 	res := mustReduce(t, b.roundTrip(t, root), opts(0.01, 5))
 	// step1 passes 390 of its 400 ms to one child, so it collapses into the
 	// leaf; the budget then takes step2 before Fast's children. Each shown
-	// node keeps its preorder reference: step1 is 2, other is 4, and Fast's
+	// node keeps its preorder ID: step1 is 2, other is 4, and Fast's
 	// children, 7 and 8, are past the budget.
 	assert.Equal(t, []string{"0 a.Main.run", "1 a.Slow.run", "3 a.Slow.leaf", "5 a.Slow.step2", "6 a.Fast.run"},
 		shownNodes(res.HotPath))
@@ -190,7 +229,7 @@ func TestReduceChargesTheBudgetWhenANodeIsShown(t *testing.T) {
 	assert.Equal(t, 3, path.Hidden)
 	assert.Equal(t, int64(21), path.HiddenMs)
 	require.Len(t, res.Notes, 1)
-	assert.Contains(t, res.Notes[0], "the node budget of 40 is reached and 3 nodes are hidden")
+	assert.Contains(t, res.Notes[0], "the hot path holds at most 40 nodes (--max-nodes) and 3 nodes are hidden")
 }
 
 // TestReduceKeepsASiblingAboveTheThreshold pins the fix for a collapse that
@@ -309,7 +348,7 @@ func TestReduceFocusReRootsAtTheSlowestMatch(t *testing.T) {
 	assert.Equal(t, "a.Cache.get", res.TopSelf[0].Method, "top lists cover the focus subtree only")
 	require.NotEmpty(t, res.Notes)
 	assert.Contains(t, res.Notes[0], "2 nodes match \"Repo.load\"; showing the slowest, node 3, with 600 ms of 900 ms")
-	assert.Contains(t, res.Notes[0], "focus on its node: 1 (300 ms)")
+	assert.Contains(t, res.Notes[0], "pass its node ID to --node: 1 (300 ms)")
 	assert.Equal(t, 3, res.FocusNode)
 
 	res = mustReduce(t, tree, reduceOptions{focus: "Nope", threshold: DefaultThreshold, maxNodes: DefaultMaxNodes})
@@ -321,7 +360,7 @@ func TestReduceFocusReRootsAtTheSlowestMatch(t *testing.T) {
 // repeatedMethods is the UI's localHotspots fixture (transforms.test.ts),
 // with the second Query.run made slower: the same method runs under two
 // parents, and Util.recurse calls itself. The comments give each node's
-// preorder reference.
+// preorder ID.
 func repeatedMethods(t *testing.T) *calltree.Tree {
 	b := &treeBuilder{}
 	root := b.node("void e.Entry.handle() (Entry.java:1) [app.jar]", 1000, // 0
@@ -370,7 +409,7 @@ func TestReduceFocusNodePicksOneOfARepeatedMethod(t *testing.T) {
 	assert.Equal(t, 6, res.FocusNode)
 	require.Len(t, res.Notes, 1)
 	assert.Equal(t, "2 nodes match \"Query.run\"; showing the slowest, node 6, with 350 ms of 600 ms over all matches. "+
-		"To explain another, focus on its node: 2 (250 ms)", res.Notes[0])
+		"To explain another, pass its node ID to --node: 2 (250 ms)", res.Notes[0])
 }
 
 func TestReduceFocusNodePicksTheInnerRecursion(t *testing.T) {
@@ -390,7 +429,8 @@ func TestReduceFocusNodePicksTheInnerRecursion(t *testing.T) {
 	res = mustReduce(t, tree, reduceOptions{focus: "Util.recurse", threshold: DefaultThreshold, maxNodes: DefaultMaxNodes})
 	assert.Equal(t, 3, res.FocusNode, "the text focus takes the outer, slower occurrence")
 	require.Len(t, res.Notes, 1)
-	assert.Contains(t, res.Notes[0], "focus on its node: 4 (50 ms)")
+	assert.Contains(t, res.Notes[0], "pass its node ID to --node: 4 (50 ms)")
+	assert.Contains(t, res.Notes[0], "with 150 ms of 150 ms over all matches", "the nested match is inside the outer one")
 }
 
 func TestReduceFocusNodeOnACollapsedChain(t *testing.T) {
@@ -418,7 +458,7 @@ func TestReduceListsAtMostFiveOtherMatches(t *testing.T) {
 		reduceOptions{focus: "Repo.load", threshold: DefaultThreshold, maxNodes: DefaultMaxNodes})
 	assert.Equal(t, 8, res.FocusNode)
 	require.NotEmpty(t, res.Notes)
-	assert.Contains(t, res.Notes[0], "focus on its node: 7 (106 ms), 6 (105 ms), 5 (104 ms), 4 (103 ms), 3 (102 ms), and 2 more")
+	assert.Contains(t, res.Notes[0], "pass its node ID to --node: 7 (106 ms), 6 (105 ms), 5 (104 ms), 4 (103 ms), 3 (102 ms), and 2 more")
 }
 
 func TestReduceRejectsAFocusNodeOutsideTheTree(t *testing.T) {
@@ -427,7 +467,7 @@ func TestReduceRejectsAFocusNodeOutsideTheTree(t *testing.T) {
 	require.ErrorAs(t, err, &notFound)
 	assert.Equal(t, NodeNotFoundError{Node: 8, Count: 8}, *notFound)
 	assert.EqualError(t, err, "the call tree has no node 8: its 8 nodes are numbered 0 to 7; "+
-		"take a node reference from an earlier explain result of the same call")
+		"take a node ID from an earlier explain result of the same call")
 }
 
 // TestReduceDefaultOutputStaysSmall pins the output size of the defaults on
@@ -485,6 +525,7 @@ func TestExplainFetchesTheTreeAndTheRow(t *testing.T) {
 	assert.Equal(t, "/api/v1/calls/prod:billing:billing-7f8c:1760420000000:5:12340:0/tree", r.reqs[0].URL.Path)
 	assert.Equal(t, "1760433000123", r.reqs[0].URL.Query().Get("ts_ms"))
 	assert.Equal(t, "any_error", r.reqs[0].URL.Query().Get("retention_class"))
+	assert.Equal(t, "1", r.reqs[0].Header.Get("Accept-Version"), "the client pins the tree format it reads")
 	q := r.reqs[1].URL.Query()
 	assert.Equal(t, "prod/billing/billing-7f8c", q.Get("pod"))
 	assert.Equal(t, "1760433000124", q.Get("to"), "a one-millisecond window")
@@ -496,27 +537,42 @@ func TestExplainFetchesTheTreeAndTheRow(t *testing.T) {
 	assert.Empty(t, res.Notes)
 }
 
+func TestExplainRejectsATreeFormatItCannotRead(t *testing.T) {
+	b := &treeBuilder{}
+	body := calltree.Encode(&calltree.Tree{Methods: b.methods, Root: b.node("a.Service.handle", 10)})
+	// The envelope opens with field 0, the version, as a positive fixint.
+	require.Equal(t, []byte{0, calltree.Version}, body[1:3])
+	body[2] = calltree.Version + 1
+
+	c, _ := newReplay(t, nil, reply{status: http.StatusOK, body: body})
+	_, err := c.Explain(context.Background(), ExplainInput{Ref: "a:b:c:1:1:1:1@1@any_error"})
+	assert.ErrorContains(t, err, "call tree format v2")
+}
+
 func TestExplainRejectsBadInputBeforeAnyRequest(t *testing.T) {
 	c, r := newReplay(t, nil)
 	negative, zero := -1, 0
+	tooHigh, belowZero, notANumber := 1.5, -0.1, math.NaN()
 	for _, in := range []ExplainInput{
 		{Ref: "nope"},
-		{Ref: "a:b:c:1:1:1:1@1@any_error", Threshold: 1.5},
+		{Ref: "a:b:c:1:1:1:1@1@any_error", Threshold: &tooHigh},
+		{Ref: "a:b:c:1:1:1:1@1@any_error", Threshold: &belowZero},
+		{Ref: "a:b:c:1:1:1:1@1@any_error", Threshold: &notANumber},
 		{Ref: "a:b:c:1:1:1:1@1@any_error", MaxNodes: MaxNodesCap + 1},
 		{Ref: "a:b:c:1:1:1:1@1@any_error", FocusNode: &negative},
 		{Ref: "a:b:c:1:1:1:1@1@any_error", FocusNode: &zero, Focus: "Repo.load"},
 	} {
 		_, err := c.Explain(context.Background(), in)
-		assert.Error(t, err, "%+v", in)
+		assert.ErrorAs(t, err, new(*InputError), "%+v", in)
 	}
-	assert.Empty(t, r.reqs)
+	assertNoRequest(t, r, "bad explain input")
 }
 
 func TestExplainReportsATruncatedCall(t *testing.T) {
 	c, _ := newReplay(t, nil, reply{status: http.StatusNotFound, fixture: "problem_trace_unavailable.json"})
 	_, err := c.Explain(context.Background(), ExplainInput{Ref: "a:b:c:1:1:1:1@1@any_error"})
 	assert.True(t, IsCode(err, CodeTraceUnavailable))
-	assert.ErrorContains(t, err, "truncated call")
+	assert.ErrorContains(t, err, "the collector dropped it")
 }
 
 func TestExplainRejectsAFocusNodeOutsideTheTree(t *testing.T) {
@@ -532,27 +588,37 @@ func TestExplainRejectsAFocusNodeOutsideTheTree(t *testing.T) {
 	assert.Len(t, r.reqs, 1, "the call row is not fetched for a rejected node")
 }
 
+// callRowTree is a one-node call tree, and callRowPage a /calls page of the
+// given rows; row(offset) is a row of the call explainRowRef names when
+// offset is 12340, and of another call in the same millisecond otherwise.
+func callRowTree() []byte {
+	b := &treeBuilder{}
+	root := b.node("void com.example.Billing.charge(long) (Billing.java) [billing.jar]", 2470)
+	return calltree.Encode(&calltree.Tree{Methods: b.methods, Root: root})
+}
+
+const explainRowRef = "prod:billing:billing-7f8c:1760420000000:5:12340:0@1760433000123@any_error"
+
+func row(offset int) string {
+	return fmt.Sprintf(`{"pk": {"pod_namespace": "prod", "pod_service": "billing", "pod_name": "billing-7f8c",
+		"restart_time_ms": 1760420000000, "trace_file_index": 5, "buffer_offset": %d, "record_index": 0},
+		"ts_ms": 1760433000123, "duration_ms": 2470, "method": "m", "cpu_time_ms": 310, "wait_time_ms": 1900,
+		"retention_class": "any_error", "params": {}}`, offset)
+}
+
+func callRowPage(rows, cursor string, partial ...string) reply {
+	reasons, _ := json.Marshal(partial)
+	return reply{status: http.StatusOK, body: []byte(`{"calls": [` + rows + `], "next_cursor": ` + cursor +
+		`, "partial": ` + fmt.Sprint(len(partial) > 0) + `, "partial_reasons": ` + string(reasons) + `}`)}
+}
+
 // TestExplainFollowsTheCursorToTheRow puts the call's row on the third page,
 // behind a page of other calls and an empty page, as a busy millisecond and
 // the contract's mid-listing empty pages allow.
 func TestExplainFollowsTheCursorToTheRow(t *testing.T) {
-	b := &treeBuilder{}
-	root := b.node("void com.example.Billing.charge(long) (Billing.java) [billing.jar]", 2470)
-	tree := calltree.Encode(&calltree.Tree{Methods: b.methods, Root: root})
-	row := func(offset int) string {
-		return fmt.Sprintf(`{"pk": {"pod_namespace": "prod", "pod_service": "billing", "pod_name": "billing-7f8c",
-			"restart_time_ms": 1760420000000, "trace_file_index": 5, "buffer_offset": %d, "record_index": 0},
-			"ts_ms": 1760433000123, "duration_ms": 2470, "method": "m", "cpu_time_ms": 310, "wait_time_ms": 1900,
-			"retention_class": "any_error", "params": {}}`, offset)
-	}
-	page := func(rows, cursor string) reply {
-		return reply{status: http.StatusOK, body: []byte(`{"calls": [` + rows + `], "next_cursor": ` + cursor + `}`)}
-	}
-	ref := "prod:billing:billing-7f8c:1760420000000:5:12340:0@1760433000123@any_error"
-
-	c, r := newReplay(t, nil, reply{status: http.StatusOK, body: tree},
-		page(row(1)+","+row(2), `"c2"`), page("", `"c3"`), page(row(12340), "null"))
-	res, err := c.Explain(context.Background(), ExplainInput{Ref: ref})
+	c, r := newReplay(t, nil, reply{status: http.StatusOK, body: callRowTree()},
+		callRowPage(row(1)+","+row(2), `"c2"`), callRowPage("", `"c3"`), callRowPage(row(12340), "null"))
+	res, err := c.Explain(context.Background(), ExplainInput{Ref: explainRowRef})
 	require.NoError(t, err)
 	require.Len(t, r.reqs, 4)
 	assert.Equal(t, "c2", r.reqs[2].URL.Query().Get("cursor"))
@@ -561,13 +627,161 @@ func TestExplainFollowsTheCursorToTheRow(t *testing.T) {
 	require.NotNil(t, res.Call)
 	assert.Equal(t, int64(1900), res.Call.WaitMs)
 	assert.Empty(t, res.Notes)
+}
 
-	// A server that hands back a cursor it already gave ends the search.
-	c, r = newReplay(t, nil, reply{status: http.StatusOK, body: tree},
-		page(row(1), `"c2"`), page("", `"c2"`))
-	res, err = c.Explain(context.Background(), ExplainInput{Ref: ref})
+// TestExplainStopsAtARepeatedCursor: a server that hands back a cursor it
+// already gave ends the search, and the row is reported missing.
+func TestExplainStopsAtARepeatedCursor(t *testing.T) {
+	c, r := newReplay(t, nil, reply{status: http.StatusOK, body: callRowTree()},
+		callRowPage(row(1), `"c2"`), callRowPage("", `"c2"`))
+	res, err := c.Explain(context.Background(), ExplainInput{Ref: explainRowRef})
 	require.NoError(t, err)
 	require.Len(t, r.reqs, 3)
 	assert.Nil(t, res.Call)
 	assert.Contains(t, res.Notes, "the call's row was not found, so CPU and wait times are missing")
+}
+
+// TestExplainKeepsTheTreeWhenTheRowIsRejected pins F40 of the PR 1092
+// review: a guard that rejects the row lookup costs the header metrics, not
+// the tree already read.
+func TestExplainKeepsTheTreeWhenTheRowIsRejected(t *testing.T) {
+	c, _ := newReplay(t, nil, reply{status: http.StatusOK, body: callRowTree()},
+		reply{status: http.StatusBadRequest, fixture: "problem_query_too_wide.json"})
+	res, err := c.Explain(context.Background(), ExplainInput{Ref: explainRowRef})
+	require.NoError(t, err)
+	assert.Nil(t, res.Call)
+	assert.NotNil(t, res.HotPath)
+	require.Len(t, res.Notes, 1)
+	assert.Contains(t, res.Notes[0], "the call's row could not be read (the query is too wide to scan")
+	assert.Contains(t, res.Notes[0], "so CPU and wait times are missing")
+}
+
+// TestExplainNamesTheFailedSourceOfAMissingRow: a row missing from a partial
+// page is a source failure worth a retry, not a fact about the call.
+func TestExplainNamesTheFailedSourceOfAMissingRow(t *testing.T) {
+	c, _ := newReplay(t, nil, reply{status: http.StatusOK, body: callRowTree()},
+		callRowPage(row(1), `"c2"`, "collector 10.0.0.7 calls: timeout"),
+		callRowPage("", "null", "collector 10.0.0.7 calls: timeout", "s3 list: timeout"))
+	res, err := c.Explain(context.Background(), ExplainInput{Ref: explainRowRef})
+	require.NoError(t, err)
+	assert.Nil(t, res.Call)
+	assert.Equal(t, []string{"the call's row is missing because a source failed " +
+		"(collector 10.0.0.7 calls: timeout; s3 list: timeout), so CPU and wait times are missing; a retry may find it"},
+		res.Notes)
+}
+
+// TestReduceFocusSumsOnlyTheOutermostMatches is the F15 case of the PR 1092
+// review: a re-entrant method must not report more time than the call took.
+func TestReduceFocusSumsOnlyTheOutermostMatches(t *testing.T) {
+	b := &treeBuilder{}
+	root := b.node("a.Main.run", 1000,
+		b.node("a.Svc.handle", 900, b.node("a.Svc.handle", 800, b.node("a.Jdbc.execute", 700))))
+	res := mustReduce(t, b.roundTrip(t, root), reduceOptions{focus: "Svc.handle", threshold: DefaultThreshold, maxNodes: DefaultMaxNodes})
+	require.NotEmpty(t, res.Notes)
+	assert.Contains(t, res.Notes[0], "with 900 ms of 900 ms over all matches")
+}
+
+func TestExplainThresholdZeroCutsNothingThatTookTime(t *testing.T) {
+	b := &treeBuilder{}
+	root := b.node("a.Main.run", 1000, b.node("a.Repo.load", 600), b.node("a.Log.write", 1), b.node("a.Noop.run", 0))
+	tree := b.roundTrip(t, root)
+	in := ExplainInput{Ref: "x"}
+	o, err := in.reduceOptions()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultThreshold, o.threshold, "no threshold means the default")
+	zero := 0.0
+	in.Threshold = &zero
+	o, err = in.reduceOptions()
+	require.NoError(t, err)
+	assert.Zero(t, o.threshold, "an explicit 0 is honored")
+
+	res := mustReduce(t, tree, o)
+	assert.Equal(t, []string{"0 a.Main.run", "1 a.Repo.load", "2 a.Log.write"}, shownNodes(res.HotPath))
+	assert.Equal(t, 1, res.HotPath.Hidden, "the 0 ms child stays hidden")
+	assert.Empty(t, res.Notes, "no flag brings back a 0 ms child, so no note")
+}
+
+// TestReduceDoesNotCountZeroMsChildrenAsThresholdCuts pins F50 of the PR 1092
+// review: a note that a lower threshold shows nodes it can never show.
+func TestReduceDoesNotCountZeroMsChildrenAsThresholdCuts(t *testing.T) {
+	b := &treeBuilder{}
+	root := b.node("a.Main.run", 100, b.node("a.Repo.load", 60), b.node("a.Noop.a", 0), b.node("a.Noop.b", 0))
+	res := mustReduce(t, b.roundTrip(t, root), opts(0.001, DefaultMaxNodes))
+	assert.Equal(t, 2, res.HotPath.Hidden)
+	assert.Empty(t, res.Notes)
+
+	// A pass-through chain's 0 ms side child counts in Hidden only, too.
+	b = &treeBuilder{}
+	root = b.node("a.Main.run", 1000, b.node("a.Repo.load", 960), b.node("a.Noop.run", 0))
+	res = mustReduce(t, b.roundTrip(t, root), opts(DefaultThreshold, DefaultMaxNodes))
+	assert.Equal(t, "a.Repo.load", res.HotPath.Method)
+	assert.Equal(t, 1, res.HotPath.Hidden)
+	assert.Empty(t, res.Notes)
+}
+
+// TestReduceComparesAgainstTheFractionalCutoff pins F20 of the second PR 1092
+// review: 5% of 21 ms is 1.05 ms, so a 1 ms child is under it, while 5% of
+// 20 ms is exactly 1 ms and keeps the child.
+func TestReduceComparesAgainstTheFractionalCutoff(t *testing.T) {
+	b := &treeBuilder{}
+	root := b.node("a.Main.run", 21, b.node("a.Repo.load", 15), b.node("a.Http.call", 5), b.node("a.Log.write", 1))
+	res := mustReduce(t, b.roundTrip(t, root), opts(DefaultThreshold, DefaultMaxNodes))
+	assert.Equal(t, []string{"0 a.Main.run", "1 a.Repo.load", "2 a.Http.call"}, shownNodes(res.HotPath))
+	assert.Equal(t, 1, res.HotPath.Hidden)
+
+	b = &treeBuilder{}
+	root = b.node("a.Main.run", 20, b.node("a.Repo.load", 14), b.node("a.Http.call", 5), b.node("a.Log.write", 1))
+	res = mustReduce(t, b.roundTrip(t, root), opts(DefaultThreshold, DefaultMaxNodes))
+	assert.Equal(t, []string{"0 a.Main.run", "1 a.Repo.load", "2 a.Http.call", "3 a.Log.write"}, shownNodes(res.HotPath))
+	assert.Zero(t, res.HotPath.Hidden)
+}
+
+func TestReduceThresholdNoteKeepsASmallShare(t *testing.T) {
+	b := &treeBuilder{}
+	root := b.node("a.Main.run", 100000, b.node("a.Repo.load", 99000), b.node("a.Log.write", 2), b.node("a.Http.call", 998))
+	res := mustReduce(t, b.roundTrip(t, root), opts(0.0005, DefaultMaxNodes))
+	require.Len(t, res.Notes, 1)
+	assert.Contains(t, res.Notes[0], "1 nodes under 0.05% of 100000 ms are hidden", "a small share does not read as 0%")
+}
+
+// TestReduceCutsTheTopListsAtTenAndCountsThem pins the cut, its count, and
+// the name tie-breaks of both top lists.
+func TestReduceCutsTheTopListsAtTenAndCountsThem(t *testing.T) {
+	// Twelve entries of 100, 95, ... ms, where the 10th and 11th tie at
+	// 55 ms across the cut: the name decides which one stays.
+	ms := func(i int) int64 {
+		if i == 10 {
+			return 55
+		}
+		return int64(100 - 5*i)
+	}
+	b := &treeBuilder{}
+	var leaves []*calltree.Node
+	var total int64
+	for i := 0; i < 12; i++ {
+		leaves = append(leaves, b.node(fmt.Sprintf("a.M.m%02d", 11-i), ms(i)))
+		total += ms(i)
+	}
+	res := mustReduce(t, b.roundTrip(t, b.node("a.Main.run", total, leaves...)), opts(DefaultThreshold, DefaultMaxNodes))
+	require.Len(t, res.TopSelf, topListSize)
+	assert.Equal(t, 12, res.TopSelfTotal, "the root has no self time")
+	assert.Equal(t, "a.M.m01", res.TopSelf[9].Method, "of the two 55 ms methods, the first by name stays")
+
+	var groups []calltree.ParamGroup
+	for i := 0; i < 12; i++ {
+		// The SQL signature keeps each word's first letter only, so the
+		// table names differ there.
+		groups = append(groups, calltree.ParamGroup{
+			Value: fmt.Sprintf("select x from %c_tab", 'a'+11-i), DurationMs: ms(i), Executions: 1,
+		})
+	}
+	b = &treeBuilder{}
+	q := sqlNode(b, "a.Jdbc.execute", groups...)
+	res = mustReduce(t, b.roundTrip(t, b.node("a.Main.run", q.DurationMs, q), "sql"), opts(DefaultThreshold, DefaultMaxNodes))
+	require.Len(t, res.TopSQL, topListSize)
+	assert.Equal(t, 12, res.TopSQLTotal)
+	assert.Equal(t, "select x from b_tab", res.TopSQL[9].Statement, "of the two 55 ms statements, the first by text stays")
+
+	small := mustReduce(t, repeatedMethods(t), opts(DefaultThreshold, DefaultMaxNodes))
+	assert.Equal(t, len(small.TopSelf), small.TopSelfTotal, "an uncut list counts itself")
 }

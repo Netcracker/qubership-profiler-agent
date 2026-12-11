@@ -329,6 +329,28 @@ func TestCompareSamplesTheGroupsThatGotSlower(t *testing.T) {
 	assert.InDelta(t, 190, s.SQL[0].DeltaMsPerCall, 1e-9)
 }
 
+// TestCompareFlagsASlowerP95AtTheSameMean pins F11 of the PR 1182 review: a
+// group whose p95 rises while its mean stays flat is slower and sampled.
+func TestCompareFlagsASlowerP95AtTheSameMean(t *testing.T) {
+	c, f := newFake(t, windowCalls(
+		group{baseStart, "a.Billing.charge", 20, 100},
+		group{targetStart, "a.Billing.charge", 16, 75}, group{targetStart + 60_000, "a.Billing.charge", 4, 200},
+	)...)
+	res, err := c.Compare(background, CompareInput{
+		Target: targetHour, Filters: Filters{Service: "prod/billing"}, Sample: 4,
+	})
+	require.NoError(t, err)
+
+	require.Len(t, res.Groups, 1)
+	g := res.Groups[0]
+	require.Equal(t, StatusCompared, g.Status)
+	assert.InDelta(t, g.Baseline.MeanMs, g.Target.MeanMs, 1e-9, "the mean stays at 100 ms")
+	assert.True(t, g.Slower, "p95 rose from 100 ms to 200 ms")
+	require.NotNil(t, res.Sample)
+	assert.Equal(t, []string{"a.Billing.charge"}, res.Sample.Groups)
+	assert.NotEmpty(t, f.requests("/api/v1/calls"))
+}
+
 func TestCompareWindows(t *testing.T) {
 	c, f := newFake(t)
 	res, err := c.Compare(background, CompareInput{Target: targetHour})

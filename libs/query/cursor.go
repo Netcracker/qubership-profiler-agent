@@ -90,7 +90,7 @@ func decodeCursor(s string, ttl time.Duration) (cursorToken, error) {
 // query parses the frozen parameters. A failure means a forged or damaged
 // cursor: query minted it from parameters that parsed.
 func (tok cursorToken) query() (model.CallsQuery, error) {
-	q, errDetail := model.ParseCallsQuery(tok.Params)
+	q, errDetail := model.ParsePublicCallsQuery(tok.Params)
 	if errDetail != "" {
 		return q, errors.New("cursor query does not parse: " + errDetail)
 	}

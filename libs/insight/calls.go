@@ -3,6 +3,8 @@ package insight
 import (
 	"context"
 	"net/url"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +30,8 @@ const (
 
 // CallsInput selects calls, newest first unless Order says otherwise.
 type CallsInput struct {
+	// Window must be zero with a Cursor: a cursor page runs over the window
+	// of page 1.
 	Window  Window
 	Filters Filters
 	// Order is OrderNewest or OrderSlowest; empty means OrderNewest. On a
@@ -46,16 +50,29 @@ type CallsInput struct {
 // CallsResult is one page of calls.
 type CallsResult struct {
 	// Window is the window the page ran over. It is nil on a cursor page,
-	// which runs over the window of page 1.
+	// which runs over the window of page 1, unless the page restarted.
 	Window *ResolvedWindow `json:"window,omitempty"`
 	Calls  []Call          `json:"calls"`
 	// NextCursor continues the listing; empty on the last page.
 	NextCursor string `json:"next_cursor,omitempty"`
 	// Partial names the sources that failed; the page may miss calls.
 	Partial []string `json:"partial,omitempty"`
-	// Restarted reports that the cursor was rejected (expired, stale, or
-	// damaged) and this page is page 1 again.
+	// Restarted reports that the server rejected the cursor (expired or
+	// stale) and this page is page 1 again, over the window of the original
+	// page 1. A cursor too old to record that window fails with the
+	// rejection instead.
 	Restarted bool `json:"restarted,omitempty"`
+	// ParamFields are the condition fields outside the built-in ones, which
+	// matched call params of that name. Set on an empty page only, where a
+	// misspelled field is a likely cause.
+	ParamFields []ParamField `json:"param_fields,omitempty"`
+}
+
+// ParamField is a condition field that matched a call param, with the
+// built-in field whose name is nearest to it.
+type ParamField struct {
+	Name         string `json:"name"`
+	NearestField string `json:"nearest_field"`
 }
 
 // Call is one profiled call, with what an agent needs to pick the call to
@@ -78,9 +95,12 @@ type Call struct {
 	RetentionClass string    `json:"retention_class"`
 	TraceID        string    `json:"trace_id,omitempty"`
 	RequestID      string    `json:"request_id,omitempty"`
-	// HTTP is "<method> <url>" for a call that served an HTTP request.
+	// HTTP is "<method> <url>" for a call that served an HTTP request. The
+	// URL has no query string or fragment: those carry credentials and end
+	// users' data that do not belong in an agent's transcript.
 	HTTP string `json:"http,omitempty"`
-	// Truncated is why the agent dropped the call tree; explain then fails.
+	// Truncated is why the collector dropped the call tree; explain then
+	// fails.
 	Truncated string `json:"truncated,omitempty"`
 }
 
@@ -95,44 +115,85 @@ type callsResponse struct {
 // or slowest first. A request or trace ID condition finds one request's
 // calls; a service with OrderSlowest finds its slowest calls.
 func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) {
+	if in.Cursor != "" && in.Window != (Window{}) {
+		return CallsResult{}, invalid(errors.New("a cursor page runs over the window of page 1: " +
+			"drop the window, or drop the cursor to start a new listing"))
+	}
 	window, err := in.Window.Resolve()
 	if err != nil {
-		return CallsResult{}, err
+		return CallsResult{}, invalid(err)
 	}
 	conditions, err := in.Filters.conditions()
 	if err != nil {
-		return CallsResult{}, err
+		return CallsResult{}, invalid(err)
 	}
 	limit := in.Limit
 	if limit == 0 {
 		limit = DefaultCallsLimit
 	}
 	if limit < 0 || limit > MaxCallsLimit {
-		return CallsResult{}, errors.Errorf("limit must be between 1 and %d", MaxCallsLimit)
+		return CallsResult{}, invalid(errors.Errorf("limit must be between 1 and %d", MaxCallsLimit))
 	}
 	if in.Order != "" && in.Order != OrderNewest && in.Order != OrderSlowest {
-		return CallsResult{}, errors.Errorf("order must be %s or %s, not %q", OrderNewest, OrderSlowest, in.Order)
+		return CallsResult{}, invalid(errors.Errorf("order must be %s or %s, not %q", OrderNewest, OrderSlowest, in.Order))
 	}
 	// The conditions a cursor page runs under are the cursor's own: authorize
 	// those, not the ones passed beside it (see callsCursor). The cursor's
 	// order applies when the caller passes none, so a restart keeps it.
 	order := in.Order
 	var serverCursor string
+	// spanKnown is false for a version 1 cursor: a restart then has no
+	// page-1 window to run over.
+	spanKnown := true
 	if in.Cursor != "" {
-		if cur, err := decodeCallsCursor(in.Cursor); err == nil {
-			if len(conditions) > 0 && !sameConditions(conditions, cur.Conditions) {
-				return CallsResult{}, &CursorMismatchError{CursorFilters: cur.Conditions, Filters: conditions}
-			}
-			conditions, serverCursor = cur.Conditions, cur.Server
-			if order == "" {
-				order = cur.Order
-			}
+		cur, err := decodeCallsCursor(in.Cursor)
+		if err != nil {
+			return CallsResult{}, invalid(errors.Wrap(err,
+				"the cursor is malformed; pass the cursor after \"More calls: --cursor\" or \"next_cursor\" as printed"))
 		}
-		// A cursor that does not decode restarts from page 1, as one the
-		// server rejects does.
+		if len(conditions) > 0 && !sameConditions(conditions, cur.Conditions) {
+			return CallsResult{}, &CursorMismatchError{CursorFilters: cur.Conditions, Filters: conditions}
+		}
+		if order == "" {
+			order = cur.Order
+		}
+		conditions, serverCursor = cur.Conditions, cur.Server
+		window, spanKnown = cur.window()
 	}
 	if err := c.authorize(ctx, namespaces(conditions)); err != nil {
 		return CallsResult{}, err
+	}
+	// kept is nil when no earlier call read /config.
+	kept := c.keptCapabilities()
+	var caps *model.FilterCapabilities
+	if len(conditions) > 0 {
+		if caps, err = c.requireFilterModel(ctx); err != nil {
+			return CallsResult{}, err
+		}
+	}
+
+	if order != "" && order != OrderNewest {
+		// An unfiltered call checks the answer it saw as kept rather than
+		// the cache, which another call may clear in between.
+		switch {
+		case caps == nil && kept == nil:
+			if caps, err = c.fetchFilterCapabilities(ctx); err != nil {
+				return CallsResult{}, err
+			}
+		case caps == nil:
+			caps = kept
+		}
+		if kept != nil && caps != nil && !slices.Contains(caps.Orders, order) {
+			// The answer kept from an earlier call may predate an upgrade
+			// of the query service: read /config once more. An answer read
+			// in this call is not read again.
+			if caps, err = c.fetchFilterCapabilities(ctx); err != nil {
+				return CallsResult{}, err
+			}
+		}
+		if caps == nil || !slices.Contains(caps.Orders, order) {
+			return CallsResult{}, &OrderUnsupportedError{BaseURL: c.shownURL, Order: order}
+		}
 	}
 
 	query := url.Values(window.values())
@@ -157,12 +218,12 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 			page.Set("order", order)
 		}
 		err = c.getJSON(ctx, "/calls", page, &resp)
-		if IsCode(err, CodeCursorRejected) {
+		if IsCode(err, CodeCursorRejected) && spanKnown {
 			out.Restarted, out.Window = true, &window
 			err = c.getJSON(ctx, "/calls", query, &resp)
 		}
 	} else {
-		out.Restarted, out.Window = in.Cursor != "", &window
+		out.Window = &window
 		err = c.getJSON(ctx, "/calls", query, &resp)
 	}
 	if err != nil {
@@ -174,12 +235,76 @@ func (c *Client) Calls(ctx context.Context, in CallsInput) (CallsResult, error) 
 		out.Calls = append(out.Calls, toCall(row))
 	}
 	if resp.NextCursor != nil {
-		out.NextCursor = encodeCallsCursor(*resp.NextCursor, conditions, order)
+		var span *ResolvedWindow
+		if spanKnown {
+			span = &window
+		}
+		out.NextCursor = encodeCallsCursor(*resp.NextCursor, conditions, order, span)
 	}
 	if resp.Partial {
 		out.Partial = resp.PartialReasons
 	}
+	if len(out.Calls) == 0 && caps != nil {
+		out.ParamFields = paramFields(conditions, caps)
+	}
 	return out, nil
+}
+
+// paramFields lists the fields of the conditions that the server matches as
+// call params, because its filter capabilities do not name them.
+func paramFields(conditions []string, caps *model.FilterCapabilities) []ParamField {
+	builtIn := make([]string, 0, len(caps.Fields))
+	for name := range caps.Fields {
+		builtIn = append(builtIn, name)
+	}
+	sort.Strings(builtIn)
+	var out []ParamField
+	seen := map[string]bool{}
+	for _, text := range conditions {
+		c, err := model.ParseCondition(text)
+		if err != nil || seen[c.Field] {
+			continue
+		}
+		seen[c.Field] = true
+		if _, ok := caps.Fields[c.Field]; ok || len(builtIn) == 0 {
+			continue
+		}
+		out = append(out, ParamField{Name: c.Field, NearestField: nearest(c.Field, builtIn)})
+	}
+	return out
+}
+
+// nearest returns the candidate with the smallest edit distance to name; the
+// first in order wins a tie.
+func nearest(name string, candidates []string) string {
+	best, bestDist := "", -1
+	for _, cand := range candidates {
+		if d := editDistance(strings.ToLower(name), cand); bestDist < 0 || d < bestDist {
+			best, bestDist = cand, d
+		}
+	}
+	return best
+}
+
+// editDistance is the Levenshtein distance between a and b, in bytes.
+func editDistance(a, b string) int {
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
 }
 
 func toCall(row model.CallJSON) Call {
@@ -199,9 +324,11 @@ func toCall(row model.CallJSON) Call {
 		Error:          row.ErrorFlag,
 		RetentionClass: row.RetentionClass,
 		TraceID:        firstParam(row.Params, model.TraceIDParams...),
-		RequestID:      firstParam(row.Params, "x-request-id"),
+		RequestID:      firstParam(row.Params, model.RequestIDParams...),
 	}
 	if u := firstParam(row.Params, "web.url"); u != "" {
+		u, _, _ = strings.Cut(u, "#")
+		u, _, _ = strings.Cut(u, "?")
 		call.HTTP = strings.TrimSpace(firstParam(row.Params, "web.method") + " " + u)
 	}
 	if row.TruncatedReason != nil {
