@@ -177,6 +177,20 @@ func TestSpaceSaving(t *testing.T) {
 		assert.Equal(t, int64(1), groups[0].Count, "the other members cover the calls since entry")
 		assert.Equal(t, int64(7), *groups[0].Sketch.QuantileMs(0.5))
 	})
+	t.Run("a multi-valued call adds once per value to the bound", func(t *testing.T) {
+		// One call with three values and one slot: the kept row counts 3
+		// for 1 call. Its overcount, 2, stays within the 02 §2.9 bound: the
+		// count summed over the 3 contributions divided by 1 slot.
+		agg := NewAggregator(Grouping{Field: "user.tenant"}, OrderCountDesc, 1, nil)
+		r := call("s", "m", 1, 1, false)
+		r.Params = map[string][]string{"user.tenant": {"a", "b", "c"}}
+		require.NoError(t, agg.Add(&r))
+		groups := agg.Groups()
+		require.Len(t, groups, 1)
+		assert.Equal(t, int64(3), groups[0].Count)
+		assert.LessOrEqual(t, groups[0].Count-1, int64(3)/1)
+		assert.Equal(t, Totals{Count: 1}, agg.Totals())
+	})
 	t.Run("a time grouping is never bounded", func(t *testing.T) {
 		agg := NewAggregator(Grouping{Field: GroupByTime, BucketMs: 1}, OrderCountDesc, 1, nil)
 		for ts := int64(0); ts < 5; ts++ {

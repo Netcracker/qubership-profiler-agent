@@ -137,8 +137,11 @@ type Group struct {
 // through Add. It keeps at most maxGroups groups of a field grouping; past
 // that it runs Space-Saving weighted by the order metric (02 §2.9): the
 // lightest group gives its slot to the new value, which inherits that
-// group's metric, and the result is approximate. A time grouping is never
-// bounded: it holds at most MaxBuckets groups.
+// group's metric, and the result is approximate. The overcount of a kept
+// group is at most the metric summed over every Add of a key, divided by
+// maxGroups: a call adds once per key, so under a multi-valued grouping that
+// sum exceeds the window's total. A time grouping is never bounded: it holds
+// at most MaxBuckets groups.
 type Aggregator struct {
 	grouping    Grouping
 	order       Order

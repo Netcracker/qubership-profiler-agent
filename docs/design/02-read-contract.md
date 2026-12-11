@@ -871,11 +871,13 @@ both inside the shortest TTL that matters to it, or adds `duration>=100ms` to bo
 the groups with Space-Saving, weighted by the `order` metric: the heaviest groups stay, a new value replaces the
 lightest one, and the response sets `approximate: true`. The new value inherits the `order` metric of the value it
 replaces (the call count for `count_desc`, the `duration_ms` sum for `duration_sum_desc`), as Space-Saving requires.
-That metric of an approximate row can then exceed the exact value, by at most the window's total of it divided by
-`PROFILER_STATS_MAX_GROUPS`; the row's other members cover the calls since the value last entered the summary.
-`distinct` is then a lower bound. A `time` grouping holds at most 1,000 buckets and is never bounded this way.
-Groupings by a high-cardinality param, such as a request ID, are the expected case; the stage A groupings rarely reach
-the limit.
+That metric of an approximate row can then exceed the exact value, by at most the sum of it over every group
+contribution divided by `PROFILER_STATS_MAX_GROUPS`. Under a single-valued grouping that sum is the window's total.
+Under a grouping by a param, `trace_id`, `request_id`, or `param_name`, a call contributes once per value, so a call
+with three values counts three times. The row's other members cover the calls since the value last entered the
+summary. `distinct` is then a lower bound. A `time` grouping holds at most 1,000 buckets and is never bounded this
+way. Groupings by a high-cardinality param, such as a request ID, are the expected case; the stage A groupings rarely
+reach the limit.
 
 **Guard, budget, and errors.** The wide-query guard (§2.3.2) applies with the same layers, the same narrowing
 filters, and no exemption for an order: an aggregate reads every file of the window, so its cost is the full
