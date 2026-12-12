@@ -128,11 +128,14 @@ gradlew         text eol=lf
 # Files deployed by `apm install`. Skill directories are stored byte for byte (-text): on a clone
 # without local APM receipts, APM 0.36+ adopts a committed skill only if it matches the package
 # source exactly, and qubership-workflow-hub ships its LICENSE with CRLF line endings.
+# Rules and the lockfile are checked out with LF (eol=lf), the line endings APM writes, so
+# `apm install` does not leave them modified where git checks text files out with CRLF.
 /.agents/** linguist-generated=true -text
 /.codex/** linguist-generated=true
 /.claude/apm-hooks.json linguist-generated=true
 /.claude/settings.json linguist-generated=true
-/.claude/rules/** linguist-generated=true
+/.claude/rules/** linguist-generated=true text eol=lf
 /.claude/skills/** linguist-generated=true -text
 /.cursor/hooks.json linguist-generated=true
-/.cursor/rules/** linguist-generated=true
+/.cursor/rules/** linguist-generated=true text eol=lf
+/apm.lock.yaml text eol=lf
