@@ -8,7 +8,8 @@
 	tools-build tools-clean tools-test tools-docker tools-archive \
 	charts-build charts-clean \
 	examples-build examples-clean \
-	delivery-build delivery-clean
+	delivery-build delivery-clean \
+	ui-dev ui-dev-mock ui-test ui-typecheck ui-build
 
 # Variables
 APPS_DIR := apps
@@ -22,7 +23,7 @@ GRADLEW ?= ./gradlew
 APPS := dumps-collector profiler-backend
 
 # Tool names (development/support tools)
-TOOLS := load-generator migration
+TOOLS := load-generator migration profiler-cli
 
 # Default target
 help:
@@ -66,6 +67,13 @@ help:
 		echo "  $$tool-docker       - Build $$tool Docker image"; \
 		echo "  $$tool-archive      - Create $$tool deployment archive"; \
 	done
+	@echo ""
+	@echo "UI targets (apps/ui; see make -C apps/ui help):"
+	@echo "  ui-dev-mock      - Run the UI locally against the MSW mock, no backend needed"
+	@echo "  ui-dev           - Run the UI locally against a query at VITE_QUERY_URL (default :8080)"
+	@echo "  ui-test          - Run the UI tests"
+	@echo "  ui-typecheck     - Type-check the UI"
+	@echo "  ui-build         - Build the UI bundle the query binary embeds"
 	@echo ""
 	@echo "Utility targets:"
 	@echo "  help-apps         - Show help for apps build system"
@@ -184,6 +192,10 @@ migration-build:
 	@echo "==> Building migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration build
 
+profiler-cli-build:
+	@echo "==> Building profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli build
+
 profiler-backend-build:
 	@echo "==> Building profiler-backend..."
 	$(MAKE) -C $(APPS_DIR)/profiler-backend build
@@ -199,6 +211,10 @@ load-generator-clean:
 migration-clean:
 	@echo "==> Cleaning migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration clean
+
+profiler-cli-clean:
+	@echo "==> Cleaning profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli clean
 
 profiler-backend-clean:
 	@echo "==> Cleaning profiler-backend..."
@@ -216,6 +232,10 @@ migration-test:
 	@echo "==> Testing migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration test
 
+profiler-cli-test:
+	@echo "==> Testing profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli test
+
 profiler-backend-test:
 	@echo "==> Testing profiler-backend..."
 	$(MAKE) -C $(APPS_DIR)/profiler-backend test
@@ -231,6 +251,10 @@ load-generator-docker:
 migration-docker:
 	@echo "==> Building Docker image for migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration docker-build
+
+profiler-cli-docker:
+	@echo "==> Building Docker image for profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli docker-build
 
 profiler-backend-docker:
 	@echo "==> Building Docker image for profiler-backend..."
@@ -248,10 +272,35 @@ migration-archive:
 	@echo "==> Creating archive for migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration archive
 
+profiler-cli-archive:
+	@echo "==> Creating archive for profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli archive
+
 profiler-backend-archive:
 	@echo "==> Creating archive for profiler-backend..."
 	$(MAKE) -C $(APPS_DIR)/profiler-backend archive
 
+
+# =============================================================================
+# UI TARGETS
+# =============================================================================
+
+UI_DIR := $(APPS_DIR)/ui
+
+ui-dev-mock:
+	$(MAKE) -C $(UI_DIR) dev-mock
+
+ui-dev:
+	$(MAKE) -C $(UI_DIR) dev
+
+ui-test:
+	$(MAKE) -C $(UI_DIR) test
+
+ui-typecheck:
+	$(MAKE) -C $(UI_DIR) typecheck
+
+ui-build:
+	$(MAKE) -C $(UI_DIR) build
 
 # =============================================================================
 # SMOKE TEST (docker-compose stack: collector + query + SeaweedFS)
@@ -462,6 +511,10 @@ help-load-generator:
 help-migration:
 	@echo "Help for migration tool:"
 	$(MAKE) -C $(TOOLS_DIR)/migration help
+
+help-profiler-cli:
+	@echo "Help for profiler-cli tool:"
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli help
 
 help-profiler-backend:
 	@echo "Help for profiler-backend application:"

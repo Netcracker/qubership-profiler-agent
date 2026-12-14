@@ -1,9 +1,10 @@
 /* A compact segmented control on the header color, in both themes: white
-   icons on a translucent track, and the chosen option on a white thumb. */
+   icons on a track darker than the header, like the time range buttons, and
+   the chosen option on a white thumb. */
 .switch {
   flex: none;
   padding: 2px;
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.16);
 }
 
 .switch :global(.ant-segmented-item) {
@@ -12,7 +13,7 @@
 
 .switch :global(.ant-segmented-item:hover:not(.ant-segmented-item-selected)) {
   color: #fff;
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.12);
 }
 
 .switch :global(.ant-segmented-item-selected),

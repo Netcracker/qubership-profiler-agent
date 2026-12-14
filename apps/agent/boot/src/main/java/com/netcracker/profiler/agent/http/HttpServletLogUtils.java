@@ -112,7 +112,8 @@ public class HttpServletLogUtils {
             String traceId = req.getHeader("X-B3-TraceId");
             Profiler.event(traceId, "X-B3-TraceId");
 
-            Profiler.event(req.getHeader("X-B3-SpanId"), "X-B3-SpanId");
+            String spanId = req.getHeader("X-B3-SpanId");
+            Profiler.event(spanId, "X-B3-SpanId");
             Profiler.event(req.getHeader("X-B3-ParentSpanId"), "X-B3-ParentSpanId");
 
             Profiler.event(req.getHeader("x-version"), "x-version");
@@ -156,15 +157,29 @@ public class HttpServletLogUtils {
                     break;
                 }
             }
-            if (endToEndId == null && traceId != null) {
-                endToEndId = traceId;
+            // The headers read before b3 and traceparent support keep their rank. The trace of the
+            // propagation headers added with it ranks after x-client-transaction-id, so no request
+            // changes its end-to-end ID on upgrade.
+            // An empty value counts as missing, so it does not stop the fallbacks below
+            endToEndId = emptyToNull(endToEndId);
+            if (endToEndId == null) {
+                endToEndId = emptyToNull(traceId);
             }
-            if (endToEndId == null && clientTransactionId != null) {
-                endToEndId = clientTransactionId;
+            if (endToEndId == null) {
+                endToEndId = emptyToNull(clientTransactionId);
             }
-            if (endToEndId != null && endToEndId.length() > 0) {
+            String[] propagationIds = TraceIds.propagationIds(req.getHeader("traceparent"), req.getHeader("b3"), traceId, spanId);
+            // Unlike the headers above, the propagation headers do not replace an end-to-end ID
+            // the call has already, such as the trace of a span created before the request was
+            // logged. The check comes before TraceIds records any span, so every header format
+            // gets the same end-to-end ID.
+            if (endToEndId == null && callInfo.getEndToEndId() == null && propagationIds != null) {
+                endToEndId = propagationIds[0];
+            }
+            if (endToEndId != null) {
                 callInfo.setEndToEndId(endToEndId);
             }
+            TraceIds.recordPropagationIds(propagationIds);
         }
         {
             final String remoteAddr = request.getRemoteAddr();
@@ -174,6 +189,10 @@ public class HttpServletLogUtils {
             dumpNCUserInfo(remoteAddr, callInfo);
         }
         Profiler.event(request.getRemoteHost(), "web.remote.host");
+    }
+
+    private static String emptyToNull(String value) {
+        return value == null || value.isEmpty() ? null : value;
     }
 
     public static void dumpNCUserInfo(String remoteAddr, CallInfo callInfo) {

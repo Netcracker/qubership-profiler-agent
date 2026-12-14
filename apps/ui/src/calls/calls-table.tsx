@@ -74,6 +74,17 @@ export interface CallsTableProps {
   footer?: ReactNode;
   /** Says that "Sort by" ordered the loaded rows in the browser; shown unless a column sort replaces that order. */
   sortNote?: string;
+  /**
+   * The applied "Sort by" order. A change clears the column sort, so the rows show the new order; a later header click
+   * sorts them again.
+   */
+  sortBy?: string;
+}
+
+/** The column sort the header shows, or null for the order of the rows as given. */
+interface ColumnSort {
+  key: string;
+  order: NonNullable<TableColumnType<CallJSON>['sortOrder']>;
 }
 
 // The header row, and the footer with "Load more" and the column settings.
@@ -89,11 +100,18 @@ export function CallsTable({
   virtual = true,
   footer,
   sortNote,
+  sortBy,
 }: CallsTableProps) {
   const [containerRef, containerHeight] = useElementHeight<HTMLDivElement>();
   const zone = useZone();
   // A column sort reorders the loaded rows only (09 §2.3), so the footer says so while one is on.
-  const [columnSorted, setColumnSorted] = useState(false);
+  const [columnSort, setColumnSort] = useState<ColumnSort | null>(null);
+  // Reset during render, not in an effect, so the rows never show one frame in the old column order.
+  const [sortedFor, setSortedFor] = useState(sortBy);
+  if (sortedFor !== sortBy) {
+    setSortedFor(sortBy);
+    setColumnSort(null);
+  }
 
   const columns = useMemo<TableColumnType<CallJSON>[]>(() => {
     const defs = new Map(buildCallColumns({ ...handlers, onPickFilter }, zone).map((d) => [d.key, d]));
@@ -108,6 +126,7 @@ export function CallsTable({
         align: def.align,
         ellipsis: true,
         sorter: def.compare,
+        sortOrder: columnSort?.key === def.key ? columnSort.order : null,
         // Cross-range ranking is 08 R2; make the local scope explicit.
         showSorterTooltip: def.compare === undefined ? undefined : { title: `Sort the loaded rows by ${def.title}` },
         render: (_: unknown, call: CallJSON) => def.render(call),
@@ -119,16 +138,17 @@ export function CallsTable({
               onPrefsChange({ ...prefs, widths: { ...prefs.widths, [key]: width } }),
           }) as ResizableCellProps,
       }));
-  }, [prefs, handlers, onPickFilter, onPrefsChange, zone]);
+  }, [prefs, handlers, onPickFilter, onPrefsChange, zone, columnSort]);
 
   const totalWidth = columns.reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 120), 0);
 
   const onChange: CallsTableChange = (_pagination, _filters, sorter) => {
-    setColumnSorted((Array.isArray(sorter) ? sorter : [sorter]).some((s) => s.order != null));
+    const active = (Array.isArray(sorter) ? sorter : [sorter]).find((s) => s.order != null);
+    setColumnSort(active === undefined ? null : { key: String(active.columnKey), order: active.order! });
   };
 
   // A column sort and a browser-side "Sort by" both cover the loaded rows only (09 §2.3), so the footer says so.
-  const localSortNote = columnSorted ? 'Column sort applies to the loaded rows only' : sortNote;
+  const localSortNote = columnSort !== null ? 'Column sort applies to the loaded rows only' : sortNote;
   // The column settings sit at the right end of the footer, not in a header column of their own, so every data
   // column keeps its width; the footer is there in every state of the table.
   const footerLine = (

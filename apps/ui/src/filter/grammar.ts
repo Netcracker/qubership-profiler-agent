@@ -1,6 +1,6 @@
 import { parseDurationMs, parseDurationRange } from '../calls/duration-filter';
 import { fieldDef } from './catalog';
-import { ANY, NONE, isListOperator } from './condition';
+import { isListOperator } from './condition';
 import type { Condition, Operator } from './condition';
 
 // The text form of a condition, as a `filter=` URL parameter carries it (02 §2.3.3):
@@ -53,30 +53,34 @@ export function formatCondition(c: Condition): string {
 
 export type ParseResult = { ok: true; condition: Condition } | { ok: false; error: string };
 
-/** Reads the text form and checks the condition against the field catalog. */
-export function parseCondition(text: string): ParseResult {
+/**
+ * Reads the text form without checking it against the field catalog: `duration>slow` reads as a condition with a bad
+ * value. The filter bar uses it to tell a mistyped condition from a word to search in the method name.
+ */
+export function readCondition(text: string): ParseResult {
   const trimmed = text.trim();
   const head = HEAD.exec(trimmed);
   if (head === null) return { ok: false, error: `"${trimmed}" does not start with a field name.` };
   const field = head[1]!;
   const rest = trimmed.slice(head[0].length);
-  let condition: Condition;
   const word = head[2] as Operator | undefined;
+  if (word === 'between') return { ok: true, condition: { field, op: word, values: [rest] } };
   if (word !== undefined) {
-    if (word === 'between') {
-      condition = { field, op: word, values: [rest] };
-    } else {
-      const values = splitListValues(rest);
-      if (values === null) return { ok: false, error: `The value list of "${trimmed}" ends with a backslash.` };
-      condition = { field, op: word, values };
-    }
-  } else {
-    const op = SYMBOL_OPS.find((o) => rest.startsWith(o));
-    if (op === undefined) return { ok: false, error: `"${trimmed}" has no operator after the field ${field}.` };
-    condition = { field, op, values: [rest.slice(op.length).trim()] };
+    const values = splitListValues(rest);
+    if (values === null) return { ok: false, error: `The value list of "${trimmed}" ends with a backslash.` };
+    return { ok: true, condition: { field, op: word, values } };
   }
-  const error = validateCondition(condition);
-  return error === null ? { ok: true, condition } : { ok: false, error };
+  const op = SYMBOL_OPS.find((o) => rest.startsWith(o));
+  if (op === undefined) return { ok: false, error: `"${trimmed}" has no operator after the field ${field}.` };
+  return { ok: true, condition: { field, op, values: [rest.slice(op.length).trim()] } };
+}
+
+/** Reads the text form and checks the condition against the field catalog. */
+export function parseCondition(text: string): ParseResult {
+  const read = readCondition(text);
+  if (!read.ok) return read;
+  const error = validateCondition(read.condition);
+  return error === null ? read : { ok: false, error };
 }
 
 /** Checks a condition against the catalog. Returns a message naming the problem, or null for a valid condition. */
@@ -88,10 +92,6 @@ export function validateCondition(c: Condition): string | null {
   if (!isListOperator(c.op) && c.values.length > 1) return `The operator ${c.op} takes one value.`;
   for (const v of c.values) {
     if (v === '' || v.trim() !== v) return `The filter ${c.field} ${c.op} has an empty value.`;
-    if (v === NONE || v === ANY) {
-      if (!def.optional) return `Every call has a ${c.field}, so ${v} does not apply.`;
-      if (c.op !== '=' && c.op !== '!=') return `${v} goes with = or != only.`;
-    }
   }
   const value = c.values[0]!;
   if (def.kind === 'duration') {

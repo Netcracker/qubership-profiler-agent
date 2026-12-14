@@ -160,6 +160,35 @@ describe('ParamValueModal', () => {
     }
   });
 
+  it('sets the full value in the bundled code font, with and without highlighting', () => {
+    // The browser gives <pre> and <code> its generic monospace; theme.css swaps
+    // in the bundled font. jsdom does not resolve var(), so match the variable.
+    const sheets = ['node_modules/highlight.js/styles/github.css', 'src/theme/theme.css'].map((path) => {
+      const style = document.createElement('style');
+      style.textContent = readFileSync(join(process.cwd(), path), 'utf8');
+      return document.head.appendChild(style);
+    });
+    try {
+      const { rerender } = render(
+        <AntdApp>
+          <ParamValueModal target={{ key: 'sql', value: 'SELECT 1' }} onClose={() => undefined} />
+        </AntdApp>,
+      );
+      const code = screen.getByText('SELECT').closest('code')!;
+      expect(getComputedStyle(code).fontFamily).toBe('var(--pf-font-mono)');
+      expect(getComputedStyle(code.closest('pre')!).fontFamily).toBe('var(--pf-font-mono)');
+
+      rerender(
+        <AntdApp>
+          <ParamValueModal target={{ key: 'binds', value: 'plain text' }} onClose={() => undefined} />
+        </AntdApp>,
+      );
+      expect(getComputedStyle(screen.getByText('plain text').closest('pre')!).fontFamily).toBe('var(--pf-font-mono)');
+    } finally {
+      sheets.forEach((style) => style.remove());
+    }
+  });
+
   it('calls onClose when the modal is dismissed', () => {
     const onClose = vi.fn();
     render(

@@ -34,7 +34,7 @@ const translate = (...texts: string[]) => translateConditions(conds(...texts), N
 
 describe('translateConditions', () => {
   it('sends no parameters and skips nothing for no conditions', () => {
-    expect(translate()).toEqual({ params: {}, skipped: [], noPods: false, contradiction: false });
+    expect(translate()).toEqual({ params: {}, skipped: [], needsPods: false, noPods: false, contradiction: false });
   });
 
   it('expands namespace, service, and pod to pod tuples and intersects them', () => {
@@ -57,6 +57,19 @@ describe('translateConditions', () => {
     expect(translateConditions(conds('duration>1s'), null).params).toEqual({ durationMinMs: 1001 });
   });
 
+  it('sends the pods that conditions on all three identity fields spell out, without the /pods data', () => {
+    // A saved link to one pod: its pod need not be in the /pods data, which may be partial or may have failed.
+    const one = translateConditions(conds('namespace=prod', 'service=orders', 'pod=orders-a'), null);
+    expect(one.params?.pods).toEqual(['prod/orders/orders-a']);
+    expect(one.needsPods).toBe(false);
+    expect(translateConditions(conds('namespace=prod', 'service=orders', 'pod=orders-a'), NAMESPACES).params?.pods).toEqual([
+      'prod/orders/orders-a',
+    ]);
+    const two = translateConditions(conds('namespace in prod,stage', 'service=orders', 'pod in a,b', 'pod=a'), null);
+    expect(two.params?.pods).toEqual(['prod/orders/a', 'stage/orders/a']);
+    expect(translate('service=checkout', 'pod=checkout-b').needsPods).toBe(true);
+  });
+
   it.each([
     ['duration>100ms', { durationMinMs: 101 }],
     ['duration>=100ms', { durationMinMs: 100 }],
@@ -73,6 +86,7 @@ describe('translateConditions', () => {
       durationMaxMs: 5000,
     });
     expect(translate('duration>5s', 'duration<1s').contradiction).toBe(true);
+    expect(translate('duration>=3s', 'duration<=100ms').contradiction).toBe(true);
   });
 
   it('skips an upper bound /calls cannot express', () => {
@@ -86,10 +100,16 @@ describe('translateConditions', () => {
 
   it('sends retention_class and intersects several conditions', () => {
     expect(translate('retention_class in long_clean,any_error').params).toEqual({ retentionClasses: ['long_clean', 'any_error'] });
+    expect(translate('retention_class in long_clean,huge_clean').params).toEqual({ retentionClasses: ['long_clean', 'huge_clean'] });
     expect(translate('retention_class in long_clean,any_error', 'retention_class=any_error').params).toEqual({
       retentionClasses: ['any_error'],
     });
     expect(translate('retention_class=long_clean', 'retention_class=any_error').contradiction).toBe(true);
+  });
+
+  it('sends the words Any and None in a method search as they are', () => {
+    expect(translate('method=~Any').params).toEqual({ method: 'Any' });
+    expect(translate('method=~None').params).toEqual({ method: 'None' });
   });
 
   it('sends a plain method word as the substring match', () => {
@@ -102,7 +122,6 @@ describe('translateConditions', () => {
 
   // The grammar rejects these, so they reach the translation only from a caller that builds conditions by hand.
   it.each<[Condition, RegExp]>([
-    [{ field: 'pod', op: '=', values: ['Any'] }, /cannot match pod = None or Any/],
     [{ field: 'retention_class', op: 'in', values: ['long_clean', 'hot'] }, /does not support this filter/],
     [{ field: 'method', op: '=~', values: [] }, /needs a value/],
     [{ field: 'duration', op: '>', values: ['fast'] }, /duration bound cannot be sent/],
