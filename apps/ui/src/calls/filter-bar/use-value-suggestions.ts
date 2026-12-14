@@ -24,7 +24,7 @@ export type ValueSuggestionsState =
       distinct: number;
       /** The counts are estimates of a high-cardinality grouping (02 §2.9). */
       approximate: boolean;
-      /** Some sources did not answer, so the counts may be low. */
+      /** The result is incomplete, so the counts may be low. */
       partial: boolean;
     }
   | { kind: 'failed'; field: string };
@@ -60,7 +60,8 @@ export function useValueSuggestions({
   const filters = groupable
     ? conditions.filter((c) => c.field !== field && caps.conditionReason(c) === null).map(formatCondition)
     : [];
-  const key = groupable ? JSON.stringify([field, fromMs, toMs, filters, pods ?? []]) : null;
+  // No selection (null) and a selection with no pod ([]) ask for different things, so the key tells them apart.
+  const key = groupable ? JSON.stringify([field, fromMs, toMs, filters, pods ?? null]) : null;
   const [state, setState] = useState<ValueSuggestionsState | null>(null);
 
   useEffect(() => {
@@ -108,7 +109,7 @@ export function suggestionNote(state: ValueSuggestionsState | null, field: strin
     notes.push(`The ${state.values.length} most frequent of ${total} values.`);
   }
   if (state.approximate) notes.push('The counts are estimates.');
-  if (state.partial) notes.push('Some sources did not answer, so the counts may be low.');
+  if (state.partial) notes.push('The result is incomplete, so the counts may be low.');
   return notes.length > 0 ? notes.join(' ') : null;
 }
 

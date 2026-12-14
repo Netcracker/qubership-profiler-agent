@@ -129,7 +129,6 @@ export interface FilterCapabilities {
   group_by_params?: boolean;
 }
 
-/** One /stats row (02 §2.9). `key` is absent on the `other` row. */
 /** The aggregates of a group of calls (02 §2.9). */
 export interface StatsAggregate {
   count: number;

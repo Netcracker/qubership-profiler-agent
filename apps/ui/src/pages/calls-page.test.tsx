@@ -975,6 +975,18 @@ describe('CallsPage with the filter model', () => {
     });
   });
 
+  it('shows no /pods error for values that come from /stats', async () => {
+    server.use(http.get('/api/v1/pods', () => new HttpResponse(null, { status: 503 })));
+    renderCallsPage(window15m());
+    await rowsLoaded();
+    await userEvent.click(filterBar());
+    await userEvent.type(filterBar(), 'service');
+    await userEvent.keyboard('{Enter}{Enter}');
+    const list = await screen.findByRole('listbox', { name: 'Values for service' });
+    await waitFor(() => expect(within(list).getAllByRole('option').length).toBeGreaterThan(0), { timeout: 5000 });
+    expect(screen.queryByText(/Cannot load the service values from \/pods/)).not.toBeInTheDocument();
+  });
+
   it('offers the param names of the window as fields', async () => {
     renderCallsPage(window15m());
     await rowsLoaded();

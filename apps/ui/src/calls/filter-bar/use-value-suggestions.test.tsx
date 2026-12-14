@@ -78,6 +78,32 @@ describe('useValueSuggestions', () => {
     expect(urls).toEqual([]);
   });
 
+  it('drops the values of every pod when the selection becomes empty', async () => {
+    const urls = recordStats();
+    const { result, rerender } = renderHook((props: ValueSuggestionsInput) => useValueSuggestions(props), {
+      initialProps: BASE,
+    });
+    await waitFor(() => expect(result.current?.kind).toBe('ready'));
+    expect(result.current).not.toMatchObject({ values: [] });
+    rerender({ ...BASE, pods: [] });
+    await waitFor(() => expect(result.current).toMatchObject({ kind: 'ready', values: [], distinct: 0 }));
+    await delay(SUGGESTION_DEBOUNCE_MS + 50);
+    expect(urls).toHaveLength(1);
+  });
+
+  it('loads the values of every pod when an empty selection is removed', async () => {
+    const urls = recordStats();
+    const { result, rerender } = renderHook((props: ValueSuggestionsInput) => useValueSuggestions(props), {
+      initialProps: { ...BASE, pods: [] } as ValueSuggestionsInput,
+    });
+    await waitFor(() => expect(result.current).toMatchObject({ kind: 'ready', values: [] }));
+    rerender(BASE);
+    await waitFor(() => expect(urls).toHaveLength(1));
+    expect(urls[0]!.searchParams.has('pod')).toBe(false);
+    await waitFor(() => expect(result.current?.kind).toBe('ready'));
+    expect(result.current).not.toMatchObject({ values: [] });
+  });
+
   it('sends one request after a burst of changes, for the latest field', async () => {
     const urls = recordStats();
     const { result, rerender } = renderHook((props: ValueSuggestionsInput) => useValueSuggestions(props), {
@@ -144,10 +170,10 @@ describe('suggestionNote', () => {
     const values = [{ value: 'a', count: 2 }];
     const ready = { kind: 'ready', field: 'pod', values, distinct: 1, approximate: false, partial: false } as const;
     expect(suggestionNote({ ...ready, approximate: true }, 'pod')).toBe('The counts are estimates.');
-    expect(suggestionNote({ ...ready, partial: true }, 'pod')).toBe('Some sources did not answer, so the counts may be low.');
+    expect(suggestionNote({ ...ready, partial: true }, 'pod')).toBe('The result is incomplete, so the counts may be low.');
     expect(suggestionNote({ ...ready, distinct: 10_000, approximate: true, partial: true }, 'pod')).toBe(
       'The 1 most frequent of at least 10,000 values. The counts are estimates. ' +
-        'Some sources did not answer, so the counts may be low.',
+        'The result is incomplete, so the counts may be low.',
     );
   });
 });

@@ -162,6 +162,7 @@ export function CallsPage() {
     [suggestions, podValues],
   );
   const valueNote = useCallback((field: string) => suggestionNote(suggestions, field), [suggestions]);
+
   // A failed /pods leaves the namespace, service, and pod values empty; the value list says why and offers Retry,
   // even while no such filter is applied and the page shows no /pods alert. Values from /stats do not need /pods,
   // unless an old link's selection waits for it.
