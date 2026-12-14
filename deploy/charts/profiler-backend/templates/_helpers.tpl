@@ -51,6 +51,42 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 
 {{/*
+Which S3 gateway of the SeaweedFS subchart the endpoint points at: all-in-one,
+s3 (standalone), filer, or empty when none can serve. See
+profiler-backend.seaweedfsS3Address for the conditions and their order.
+*/}}
+{{- define "profiler-backend.seaweedfsGateway" -}}
+{{- $sw := .Values.seaweedfs -}}
+{{- if and (dig "allInOne" "enabled" false $sw) (dig "allInOne" "s3" "enabled" false $sw) -}}
+all-in-one
+{{- else if and (dig "filer" "enabled" false $sw) (dig "s3" "enabled" false $sw) -}}
+s3
+{{- else if and (dig "filer" "enabled" false $sw) (dig "filer" "s3" "enabled" false $sw) -}}
+filer
+{{- end -}}
+{{- end -}}
+
+{{/*
+Name of the existing Secret that gives the selected gateway its S3 identities,
+empty when it uses the generated ones. Only the all-in-one pod falls back to
+the keys of the other two modes, in the order of all-in-one-deployment.yaml.
+*/}}
+{{- define "profiler-backend.seaweedfsConfigSecret" -}}
+{{- $sw := .Values.seaweedfs -}}
+{{- $gateway := include "profiler-backend.seaweedfsGateway" . -}}
+{{- $allInOne := dig "allInOne" "s3" "existingConfigSecret" "" $sw -}}
+{{- $standalone := dig "s3" "existingConfigSecret" "" $sw -}}
+{{- $filer := dig "filer" "s3" "existingConfigSecret" "" $sw -}}
+{{- if eq $gateway "all-in-one" -}}
+{{- or $allInOne $standalone $filer "" -}}
+{{- else if eq $gateway "s3" -}}
+{{- $standalone | default "" -}}
+{{- else if eq $gateway "filer" -}}
+{{- $filer | default "" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Host and port of the Service in front of the SeaweedFS subchart's S3 gateway.
 The subchart runs the gateway in one of three places, and each has its own
 Service and port key:
@@ -91,13 +127,13 @@ version changes.
 {{- $standalonePort := dig "s3" "port" 8333 $sw -}}
 {{- $suffix := "s3" -}}
 {{- $port := $standalonePort -}}
-{{- if and (dig "allInOne" "enabled" false $sw) (dig "allInOne" "s3" "enabled" false $sw) -}}
+{{- $gateway := include "profiler-backend.seaweedfsGateway" . -}}
+{{- if eq $gateway "all-in-one" -}}
 {{- $suffix = "all-in-one" -}}
 {{- $port = dig "allInOne" "s3" "port" "" $sw | default $standalonePort -}}
-{{- else if and (dig "filer" "enabled" false $sw) (dig "s3" "enabled" false $sw) -}}
-{{- else if and (dig "filer" "enabled" false $sw) (dig "filer" "s3" "enabled" false $sw) -}}
+{{- else if eq $gateway "filer" -}}
 {{- $port = dig "filer" "s3" "port" 8333 $sw -}}
-{{- else -}}
+{{- else if not $gateway -}}
 {{- fail "seaweedfs.enabled is set, but the subchart runs no S3 gateway: enable seaweedfs.allInOne.s3, or seaweedfs.filer with seaweedfs.s3 or seaweedfs.filer.s3, or set s3.endpoint" -}}
 {{- end -}}
 {{- printf "%s-%s:%v" ($fullname | trunc (int (sub 62 (len $suffix))) | trimSuffix "-") $suffix $port -}}

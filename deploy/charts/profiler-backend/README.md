@@ -83,7 +83,7 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | `seaweedfs.enabled` | `false` | Installs the SeaweedFS subchart as a dev/smoke S3 store: one all-in-one pod on an emptyDir. Other `seaweedfs.*` keys pass through to the subchart. |
 | `seaweedfs.s3.credentials.admin.accessKey` / `secretKey` | `""` | Must equal `s3.auth.accessKey` / `secretKey` when `seaweedfs.enabled`. The render fails on a mismatch, but only if `s3.endpoint` is empty and both sides use inline keys. Include a letter in each key: the subchart does not quote them, so Kubernetes rejects an all-digit key. |
 | `seaweedfs.s3.credentials.read.accessKey` / `secretKey` | `""` | Read-only identity that the profiler does not use. Set both when Argo CD or `helm template` renders the chart: otherwise each render generates a new pair, which replaces the pod and loses its objects. |
-| `seaweedfs.s3.existingConfigSecret`, `seaweedfs.allInOne.s3.existingConfigSecret`, `seaweedfs.filer.s3.existingConfigSecret` | `null` | Secret with the full SeaweedFS S3 configuration, used instead of the generated one. It must include the `s3.auth` key pair; the chart does not check it. |
+| `seaweedfs.s3.existingConfigSecret`, `seaweedfs.allInOne.s3.existingConfigSecret`, `seaweedfs.filer.s3.existingConfigSecret` | `null` | Secret with the full SeaweedFS S3 configuration, used instead of the generated one. The all-in-one pod takes the first of `allInOne.s3`, `s3`, and `filer.s3` that is set; the other gateways read only their own key. The Secret must include the `s3.auth` key pair; the chart does not check it. |
 | `global.seaweedfs.serviceAccountName` | `seaweedfs` | Set a different name for each release when one namespace holds several releases with `seaweedfs.enabled`. |
 | `seaweedfs.s3.credentials.admin.existingSecret` | `""` | Secret SeaweedFS reads its admin key pair from, instead of the inline pair. With `s3.auth.existingSecret`, set it to the same Secret together with `seaweedfs.s3.credentials.admin.accessKeyKey: access-key` and `secretKeyKey: secret-key`. The chart does not compare the two Secrets: if they hold different pairs, SeaweedFS rejects every profiler request. |
 | `metrics.serviceMonitor.enabled` | `false` | Requires the prometheus-operator CRDs. Also creates the query and maintain PodMonitors; see the note under [Metrics contract](#metrics-contract). |
@@ -101,6 +101,21 @@ Helm needs the subchart archive even with `seaweedfs.enabled=false`. Argo CD dow
 Git, so its repo-server needs access to `https://seaweedfs.github.io`. Without that access, run
 `helm dependency update` and `helm package` on a machine that has it, push the package to an internal chart repository,
 and use that repository as the Application source.
+
+### Remove the generated Secrets
+
+The subchart keeps the Secrets it generates, `<release>-seaweedfs-s3-secret` and `<release>-seaweedfs-sftp-secret`,
+after `helm uninstall` and after a switch to an external S3 store. The first one holds the inline S3 key pairs. Once the
+release no longer uses SeaweedFS, list the Secrets by label, check the names, and delete them:
+
+```bash
+selector=app.kubernetes.io/name=seaweedfs,app.kubernetes.io/instance=<release>
+kubectl --context <kubeconfig-context> -n <namespace> get secret -l "$selector"
+kubectl --context <kubeconfig-context> -n <namespace> delete secret -l "$selector"
+```
+
+Secrets that you created yourself, such as the ones in `existingSecret` and `existingConfigSecret`, do not match unless
+you gave them the same labels.
 
 ### Upgrade from the built-in MinIO
 

@@ -3,6 +3,7 @@ package helmchart
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -224,15 +225,51 @@ func TestStorageValueChecksFailRender(t *testing.T) {
 	}
 }
 
-// TestSeaweedfsConfigSecretSkipsCredentialCheck checks that the inline key
-// pairs are not compared when the gateway reads its identities from an
-// existing Secret.
-func TestSeaweedfsConfigSecretSkipsCredentialCheck(t *testing.T) {
-	out := renderChart(t,
-		"--set", "s3.endpoint=",
-		"--set", "seaweedfs.enabled=true",
-		"--set", "seaweedfs.allInOne.s3.existingConfigSecret=s3-config")
-	assert.Contains(t, out, "secretName: s3-config")
+// TestSeaweedfsConfigSecretSource checks that a config Secret turns off the
+// comparison of the inline key pairs only when the selected gateway reads it.
+// A key left over from another mode must not hide a mismatch. Only the
+// all-in-one pod falls back to the keys of the other modes.
+func TestSeaweedfsConfigSecretSource(t *testing.T) {
+	const (
+		allInOneKey   = "seaweedfs.allInOne.s3.existingConfigSecret"
+		standaloneKey = "seaweedfs.s3.existingConfigSecret"
+		filerKey      = "seaweedfs.filer.s3.existingConfigSecret"
+	)
+	gateways := []struct {
+		name string
+		args []string
+		// read lists the keys the gateway takes its config Secret from.
+		read []string
+	}{
+		{name: "all-in-one", read: []string{allInOneKey, standaloneKey, filerKey}},
+		{
+			name: "standalone",
+			args: append([]string{"--set", "seaweedfs.s3.enabled=true"}, perComponent...),
+			read: []string{standaloneKey},
+		},
+		{
+			name: "filer-hosted",
+			args: append([]string{"--set", "seaweedfs.filer.s3.enabled=true"}, perComponent...),
+			read: []string{filerKey},
+		},
+	}
+	for _, gw := range gateways {
+		for _, key := range []string{allInOneKey, standaloneKey, filerKey} {
+			t.Run(gw.name+" with "+key, func(t *testing.T) {
+				args := append(append([]string{}, seaweedfsArgs...), gw.args...)
+				out, err := renderChartE(t, append(args,
+					"--set", "seaweedfs.s3.credentials.admin.secretKey=other",
+					"--set", key+"=s3-config")...)
+				if slices.Contains(gw.read, key) {
+					require.NoError(t, err, "helm template failed: %s", out)
+					assert.Contains(t, out, "secretName: s3-config")
+					return
+				}
+				require.Error(t, err, "helm template must fail: %s", out)
+				assert.Contains(t, out, "seaweedfs.s3.credentials.admin must carry the same")
+			})
+		}
+	}
 }
 
 // TestSeaweedfsGatewayRequiresCredentials checks that the standalone and the
