@@ -89,29 +89,77 @@ install. Kubernetes does not allow changes to `volumeClaimTemplates` on an exist
 the value on an existing release fails `helm upgrade` with `Forbidden`. A template change also never updates PVCs that
 already exist.
 
-For an existing release, annotate the PVCs, delete the StatefulSet with `--cascade=orphan`, and upgrade. The collector
-pods and their PVCs stay in place, and the recreated StatefulSet adopts them. The example sets the Argo CD prune guard:
+For an existing release, annotate the PVCs, delete the StatefulSet with `--cascade=orphan`, and deploy the chart again.
+The collector pods and their PVCs stay in place, and the recreated StatefulSet adopts them. The steps below set the
+Argo CD prune guard. Finish each step before you start the next one.
 
-```bash
-sel='app.kubernetes.io/instance=<release>,app.kubernetes.io/component=collector'
+1. Put the annotations in a values file, such as `pvc-annotations.yaml`. With Argo CD, set the same value in the
+   Application instead.
 
-# Dry run first. If it fails, stop here: the StatefulSet still exists.
-helm upgrade <release> deploy/charts/profiler-backend -n <namespace> --reset-then-reuse-values --dry-run=client \
-  --set-string 'pvc.metadata.annotations.argocd\.argoproj\.io/sync-options=Prune=false'
+   ```yaml
+   pvc:
+     metadata:
+       annotations:
+         argocd.argoproj.io/sync-options: Prune=false
+   ```
 
-kubectl annotate pvc -n <namespace> -l "$sel" --overwrite argocd.argoproj.io/sync-options=Prune=false
-kubectl delete sts -n <namespace> -l "$sel" --cascade=orphan
-helm upgrade <release> deploy/charts/profiler-backend -n <namespace> --reset-then-reuse-values \
-  --set-string 'pvc.metadata.annotations.argocd\.argoproj\.io/sync-options=Prune=false'
-```
+2. Render the new manifests, and continue only if the command succeeds and the StatefulSet has the annotation in
+   `volumeClaimTemplates`.
 
-- `--reset-then-reuse-values` needs Helm 3.14 or later. On an older Helm, pass the full values of the release with `-f`.
-  Do not use `--reuse-values`: it ignores the defaults of the new chart version, so a template that reads a value added
-  since the last upgrade, such as `mcp.enabled`, fails to render.
-- `--set` and `--set-string` split keys on dots, so escape the dots in the annotation key as `\.`, or put the
-  annotations in a values file.
-- With Argo CD, set the value in the Application, check that the app diff renders, and run a sync in place of the final
-  `helm upgrade`.
+   With Helm 3.14 or later:
+
+   ```bash
+   helm upgrade <release> deploy/charts/profiler-backend -n <namespace> \
+     --reset-then-reuse-values -f pvc-annotations.yaml --dry-run=client
+   ```
+
+   Do not use `--reuse-values`: it ignores the defaults of the new chart version, so a template that reads a value
+   added since the last upgrade, such as `mcp.enabled`, fails to render. On an older Helm, pass all values of the
+   release from a file:
+
+   ```bash
+   helm upgrade <release> deploy/charts/profiler-backend -n <namespace> \
+     -f <release-values.yaml> -f pvc-annotations.yaml --dry-run
+   ```
+
+   With Argo CD, do not use `helm upgrade` or the app diff: there is no Helm release, and a server-side diff fails on
+   the immutable field. Render the manifests from Git:
+
+   ```bash
+   argocd app manifests <application> --source git
+   ```
+
+3. Find the collector StatefulSet, named `<fullname>-collector`, and list its PVCs with their sync options. Select them
+   by name, not by label: Argo CD can overwrite `app.kubernetes.io/instance` on the StatefulSet, and a restored PVC can
+   lack the labels.
+
+   ```bash
+   kubectl get sts -n <namespace>
+   sts=<statefulset>
+   kubectl get pvc -n <namespace> --no-headers -o custom-columns='NAME:.metadata.name,OPTIONS:.metadata.annotations.argocd\.argoproj\.io/sync-options' \
+     | grep -E "^data-${sts}-[0-9]+ "
+   ```
+
+4. Annotate each listed PVC. `--overwrite` replaces the whole annotation, so repeat the options that the PVC already
+   has. For a PVC that shows `Delete=false`, set `Delete=false,Prune=false`.
+
+   ```bash
+   kubectl annotate pvc -n <namespace> <pvc> --overwrite argocd.argoproj.io/sync-options=Prune=false
+   ```
+
+   Run the list command from step 3 again. Continue only if every PVC shows `Prune=false` and its earlier options.
+
+5. Delete the StatefulSet without its pods:
+
+   ```bash
+   kubectl delete sts -n <namespace> "$sts" --cascade=orphan
+   ```
+
+6. Run the `helm upgrade` command from step 2 without the `--dry-run` flag. With Argo CD, sync the Application:
+
+   ```bash
+   argocd app sync <application>
+   ```
 
 ## MCP server
 
