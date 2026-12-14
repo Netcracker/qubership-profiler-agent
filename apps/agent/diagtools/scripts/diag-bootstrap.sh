@@ -113,6 +113,10 @@ if [[ -z ${NC_DIAGNOSTIC_MODE} ]] ; then
   elif [ -n "${PROFILER_ENABLED}" ] ; then
     export NC_DIAGNOSTIC_MODE="off"
     write_esc_log "NC_DIAGNOSTIC_MODE variable is empty but legacy PROFILER_ENABLED is specified to be ${PROFILER_ENABLED}. Populating NC_DIAGNOSTIC_MODE with '${NC_DIAGNOSTIC_MODE}'"
+  elif [[ -n ${NC_DIAGNOSTIC_MODE+set} ]] ; then
+    # A Helm chart that renders the variable with no value overrides the image default of "off".
+    export NC_DIAGNOSTIC_MODE="off"
+    write_esc_log "NC_DIAGNOSTIC_MODE is set to an empty value and PROFILER_ENABLED is empty. Defaulting NC_DIAGNOSTIC_MODE to '${NC_DIAGNOSTIC_MODE}'"
   else
     export NC_DIAGNOSTIC_MODE="prod"
     write_esc_log "NC_DIAGNOSTIC_MODE and PROFILER_ENABLED variables are empty. Defaulting NC_DIAGNOSTIC_MODE to '${NC_DIAGNOSTIC_MODE}'"
