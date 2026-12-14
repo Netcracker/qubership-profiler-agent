@@ -98,7 +98,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app_token
         with:
           client-id: ${{ vars.GH_BUMP_VERSION_APP_CLIENT_ID }}
@@ -278,7 +278,7 @@ jobs:
         run: ./gradlew --quiet -Prelease -PuseInMemoryPgpKeys=false :installer:prepareDumpsCollectorDocker
 
       - name: Docker build and publish
-        uses: netcracker/qubership-workflow-hub/actions/docker-action@cf536587a99a23b3614aa4db4bdbf13cf36059b6 # v2.8.3
+        uses: netcracker/qubership-workflow-hub/actions/docker-action@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
         with:
           checkout: "false"
           download-artifact: false

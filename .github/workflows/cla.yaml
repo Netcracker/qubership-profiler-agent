@@ -20,7 +20,7 @@ jobs:
     steps:
       - name: "CLA Assistant"
         if: (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') || github.event_name == 'pull_request_target'
-        uses: Netcracker/qubership-workflow-hub/actions/cla-assistant@cf536587a99a23b3614aa4db4bdbf13cf36059b6 # v2.8.3
+        uses: Netcracker/qubership-workflow-hub/actions/cla-assistant@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PERSONAL_ACCESS_TOKEN: ${{ secrets.CLA_ACCESS_TOKEN }} # zizmor: ignore[secrets-outside-env]

@@ -8,8 +8,8 @@ pluginManagement {
         id("com.github.node-gradle.node") version "7.1.0"
         id("com.google.osdetector") version "1.7.3"
         kotlin("jvm") version "2.4.21"
-        kotlin("kapt") version "2.4.21"
-        kotlin("plugin.spring") version "2.4.21"
+        kotlin("kapt") version "2.5.0"
+        kotlin("plugin.spring") version "2.5.0"
         id("me.champeau.jmh") version "0.7.4"
     }
 }
@@ -98,6 +98,8 @@ include("plugins:log4j_enhancer")
 include("plugins:mysql")
 include("plugins:ocelot")
 include("plugins:opensearch")
+include("plugins:opentelemetry")
+include("plugins:opentelemetry_javaagent")
 include("plugins:postgresql")
 include("plugins:quartz")
 include("plugins:rabbitmq")

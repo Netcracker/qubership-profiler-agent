@@ -69,7 +69,7 @@ jobs:
 
       - name: List GHCR packages for this repo
         id: ghcr
-        uses: Netcracker/qubership-workflow-hub/actions/ghcr-discover-repo-packages@cf536587a99a23b3614aa4db4bdbf13cf36059b6 # v2.8.3
+        uses: Netcracker/qubership-workflow-hub/actions/ghcr-discover-repo-packages@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
         env:
           GH_TOKEN: ${{ secrets.GH_ACCESS_TOKEN }} # zizmor: ignore[secrets-outside-env]
 
@@ -122,7 +122,7 @@ jobs:
         tag: ${{ (github.event_name == 'workflow_dispatch' && fromJson(format('["{0}"]', inputs.tag))) || fromJson('["latest","main"]') }}
 
     name: "${{ format('{0}:{1}', matrix.package.path, matrix.tag) }}"
-    uses: netcracker/qubership-workflow-hub/.github/workflows/re-security-scan.yml@cf536587a99a23b3614aa4db4bdbf13cf36059b6 # v2.8.3
+    uses: netcracker/qubership-workflow-hub/.github/workflows/re-security-scan.yml@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
     with:
       target: ${{ inputs.target || 'docker' }}
       image: ${{ format('{0}:{1}', matrix.package.path, matrix.tag) }}
@@ -140,7 +140,7 @@ jobs:
       packages: read
       contents: read
     name: "Run Security Scan (single image)"
-    uses: netcracker/qubership-workflow-hub/.github/workflows/re-security-scan.yml@cf536587a99a23b3614aa4db4bdbf13cf36059b6 # v2.8.3
+    uses: netcracker/qubership-workflow-hub/.github/workflows/re-security-scan.yml@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
     with:
       target: ${{ inputs.target || 'docker' }}
       image: ${{ inputs.image }}
@@ -213,7 +213,7 @@ jobs:
           jq -n --arg tool "$TOOL" '{version: "2.1.0", runs: [{tool: {driver: {name: $tool}}, results: []}]}' > empty.sarif
 
       - name: Upload the empty SARIF under the retired category
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: empty.sarif
           category: ${{ matrix.configuration.category }}
