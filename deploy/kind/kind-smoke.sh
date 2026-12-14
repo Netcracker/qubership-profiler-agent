@@ -88,12 +88,12 @@ echo "==> Starting resilient port-forwards..."
 # includes the --context flag, so forwards into other contexts survive.
 CONTEXT_RE="$(sed 's/[][\.*^$+?(){}|]/\\&/g' <<<"${CONTEXT}")"
 pkill -f "kubectl --context ${CONTEXT_RE} port-forward (svc|deploy)/${RELEASE}-" 2>/dev/null || true
-pkill -f "kubectl --context ${CONTEXT_RE} port-forward svc/${GATEWAY_RELEASE} 1715:1715$" 2>/dev/null || true
+pkill -f "kubectl --context ${CONTEXT_RE} port-forward svc/${GATEWAY_RELEASE} 171[56]:1715$" 2>/dev/null || true
 sleep 1
 # A port that is still taken, for example by a forward into another context,
 # would make the forward below fail to bind while the smoke talks to that
 # other listener, so stop here instead.
-for port in 1715 8081 8080 8082 9000; do
+for port in 1715 1716 8081 8080 8082 9000; do
   if (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
     echo "FAIL: local port ${port} is already in use; stop the process that listens on it" >&2
     exit 1
@@ -102,11 +102,16 @@ done
 PF_PIDS=()
 forward() { # resource local:remote — restarts when the target pod goes away
   while true; do
-    "${KUBECTL[@]}" port-forward "$1" "$2" >/dev/null 2>&1 || true
+    # stderr stays in the log: it says why a tunnel went down.
+    "${KUBECTL[@]}" port-forward "$1" "$2" >/dev/null || true
     sleep 1
   done
 }
+# One tunnel per agent session. The gateway resets the agent leg when the
+# collector ends a session, and kubectl answers a reset from the pod by closing
+# the whole tunnel, with every other connection in it.
 forward "svc/${GATEWAY_RELEASE}" 1715:1715 & PF_PIDS+=($!)
+forward "svc/${GATEWAY_RELEASE}" 1716:1715 & PF_PIDS+=($!)
 forward "svc/${RELEASE}-collector-headless" 8081:8081 & PF_PIDS+=($!)
 forward "svc/${RELEASE}-query" 8080:8080 & PF_PIDS+=($!)
 # No Service exposes the query metrics port (04 §12), so forward the Deployment.
@@ -127,6 +132,7 @@ echo "==> Running the Stage 1 smoke against the cluster..."
 SMOKE_COLLECTOR_STOP_CMD="kubectl --context ${CONTEXT} scale statefulset/${RELEASE}-collector --replicas=0 \
   && kubectl --context ${CONTEXT} wait --for=delete pod/${RELEASE}-collector-0 --timeout=180s" \
 SMOKE_COLLECTOR_START_CMD="kubectl --context ${CONTEXT} scale statefulset/${RELEASE}-collector --replicas=1" \
+SMOKE_COLD_AGENT_ADDR=localhost:1716 \
 SMOKE_S3_ACCESS_KEY=profiler \
 SMOKE_S3_SECRET_KEY=profiler-secret \
 go test -tags smoke -count=1 -timeout 25m -v ./libs/tests/smoke/...
