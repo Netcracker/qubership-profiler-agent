@@ -23,7 +23,7 @@ import type { PresetToken } from '../calls/filter-bar/filter-bar';
 import { selectionTokens } from '../calls/filter-bar/selection-token';
 import { ALL_FIELDS } from '../calls/filter-bar/suggestions';
 import type { ValueSuggestion } from '../calls/filter-bar/suggestions';
-import { suggestionNote, useParamNames, useValueSuggestions } from '../calls/filter-bar/use-value-suggestions';
+import { canListValues, suggestionNote, useParamNames, useValueSuggestions } from '../calls/filter-bar/use-value-suggestions';
 import { HIDE_SYSTEM_TOKEN, isIdleMethod } from '../calls/idle-tags';
 import { QueryControls, SortBy } from '../calls/query-controls';
 import { planQuery } from '../calls/query-plan';
@@ -152,14 +152,14 @@ export function CallsPage() {
     pods: draftPods,
     caps,
   });
+  // An old link's selection that waits for /pods holds the /stats request back, so the values come from /pods too.
+  const fromStats = useCallback((field: string) => canListValues(field, caps) && draftPods !== null, [caps, draftPods]);
   const values = useCallback(
-    (field: string): readonly ValueSuggestion[] =>
-      suggestions !== null && suggestions.field === field
-        ? suggestions.kind === 'ready'
-          ? suggestions.values
-          : []
-        : podValues(field),
-    [suggestions, podValues],
+    (field: string): readonly ValueSuggestion[] => {
+      if (!fromStats(field)) return podValues(field);
+      return suggestions?.kind === 'ready' && suggestions.field === field ? suggestions.values : [];
+    },
+    [fromStats, suggestions, podValues],
   );
   const valueNote = useCallback((field: string) => suggestionNote(suggestions, field), [suggestions]);
 
@@ -168,18 +168,17 @@ export function CallsPage() {
   // unless an old link's selection waits for it.
   const podsError = podsState.kind === 'error' ? podsState.message : null;
   const valuesError = useCallback(
-    (field: string) => {
-      const fromStats = !!caps?.canGroupBy(field) && draftPods !== null;
-      return podsError !== null && !fromStats && ['namespace', 'service', 'pod'].includes(field)
+    (field: string) =>
+      podsError !== null && !fromStats(field) && ['namespace', 'service', 'pod'].includes(field)
         ? `Cannot load the ${field} values from /pods: ${podsError}`
-        : null;
-    },
-    [podsError, caps, draftPods],
+        : null,
+    [podsError, fromStats],
   );
 
   // The call param names of the window join the field list, so a tag such as `user.tenant` need not be typed; the bar
   // still takes a param name the list leaves out, typed by hand.
-  const paramNames = useParamNames(search.fromMs, search.toMs, caps);
+  const [fieldsListed, setFieldsListed] = useState(false);
+  const paramNames = useParamNames(search.fromMs, search.toMs, caps, fieldsListed);
   const fields = useMemo(
     () => [...ALL_FIELDS, ...paramNames.filter((name) => fieldDef(name)?.kind === 'param')],
     [paramNames],
@@ -346,6 +345,7 @@ export function CallsPage() {
                   values={values}
                   valueNote={valueNote}
                   onValueField={setValueField}
+                  onFieldList={setFieldsListed}
                   fields={fields}
                   params
                   valuesError={valuesError}

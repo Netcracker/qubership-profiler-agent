@@ -964,15 +964,36 @@ describe('CallsPage with the filter model', () => {
   });
 
   it('suggests values with call counts from /stats', async () => {
+    const aggregate = { errors: 0, duration_ms_sum: 0, p50_ms: 0, p95_ms: 0, p99_ms: 0 };
+    server.use(
+      http.get('/api/v1/stats', ({ request }) =>
+        new URL(request.url).searchParams.get('group_by') !== 'service'
+          ? undefined
+          : HttpResponse.json({
+              group_by: 'service',
+              rows: [
+                { key: 'checkout', count: 1234, ...aggregate },
+                { key: 'billing', count: 56, ...aggregate },
+              ],
+              other: null,
+              distinct: 2,
+              totals: { count: 1290, errors: 0 },
+              approximate: false,
+              partial: false,
+              partial_reasons: [],
+            }),
+      ),
+    );
     renderCallsPage(window15m());
     await rowsLoaded();
     await userEvent.click(filterBar());
     await userEvent.type(filterBar(), 'service');
     await userEvent.keyboard('{Enter}{Enter}');
     const list = await screen.findByRole('listbox', { name: 'Values for service' });
-    await waitFor(() => expect(within(list).getAllByRole('option').some((o) => /\d$/.test(o.textContent ?? ''))).toBe(true), {
-      timeout: 5000,
-    });
+    await waitFor(
+      () => expect(within(list).getAllByRole('option').map((o) => o.textContent)).toEqual(['checkout1,234', 'billing56']),
+      { timeout: 5000 },
+    );
   });
 
   it('shows no /pods error for values that come from /stats', async () => {
@@ -987,13 +1008,24 @@ describe('CallsPage with the filter model', () => {
     expect(screen.queryByText(/Cannot load the service values from \/pods/)).not.toBeInTheDocument();
   });
 
-  it('offers the param names of the window as fields', async () => {
-    renderCallsPage(window15m());
-    await rowsLoaded();
-    await userEvent.click(filterBar());
-    await userEvent.type(filterBar(), 'web.');
-    const list = screen.getByRole('listbox', { name: 'Filter by' });
-    await waitFor(() => expect(within(list).getByText('web.url')).toBeInTheDocument(), { timeout: 5000 });
+  it('offers the param names of the window as fields, and asks for them only once the field list opens', async () => {
+    const stats = recordStats();
+    const nameUrls = (): URL[] => stats.urls.filter((u) => u.searchParams.get('group_by') === 'param_name');
+    try {
+      renderCallsPage(window15m());
+      await rowsLoaded();
+      await waitFor(() => expect(histogramUrls(stats).length).toBeGreaterThan(0), { timeout: 5000 });
+      expect(nameUrls()).toEqual([]);
+      await userEvent.click(filterBar());
+      await userEvent.type(filterBar(), 'web.');
+      await waitFor(
+        () => expect(within(screen.getByRole('listbox', { name: 'Filter by' })).getByText('web.url')).toBeInTheDocument(),
+        { timeout: 5000 },
+      );
+      expect(nameUrls()).toHaveLength(1);
+    } finally {
+      stats.stop();
+    }
   });
 
   it('takes a typed call parameter that the param names of the window leave out', async () => {

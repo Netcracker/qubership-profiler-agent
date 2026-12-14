@@ -36,6 +36,13 @@ describe('useValueSuggestions', () => {
     expect(renderHook(() => useValueSuggestions({ ...BASE, field: null })).result.current).toBeNull();
   });
 
+  it('returns null for a call param named as a grouping that is not a field', () => {
+    for (const field of ['time', 'param_name']) {
+      expect(CAPS.canGroupBy(field)).toBe(true);
+      expect(renderHook(() => useValueSuggestions({ ...BASE, field })).result.current).toBeNull();
+    }
+  });
+
   it('loads the most frequent values with counts, under the other conditions', async () => {
     const urls = recordStats();
     const conditions: Condition[] = [
@@ -179,20 +186,57 @@ describe('suggestionNote', () => {
 });
 
 describe('useParamNames', () => {
+  afterEach(() => server.events.removeAllListeners());
+
+  interface Props {
+    from: number;
+    listed: boolean;
+  }
+  const renderNames = (initialProps: Props) =>
+    renderHook(({ from, listed }: Props) => useParamNames(from, BASE.toMs, CAPS, listed), { initialProps });
+
+  it('asks once per window, when the field list first opens in it', async () => {
+    const urls = recordStats();
+    const from = BASE.fromMs!;
+    const { result, rerender } = renderNames({ from, listed: false });
+    await delay(50);
+    expect(urls).toEqual([]);
+    // Closing the list does not drop the answer.
+    rerender({ from, listed: true });
+    rerender({ from, listed: false });
+    await waitFor(() => expect(result.current).toContain('web.url'));
+    rerender({ from, listed: true });
+    await delay(50);
+    expect(urls).toHaveLength(1);
+    rerender({ from, listed: false });
+    rerender({ from: from + 1000, listed: false });
+    await delay(50);
+    expect(urls).toHaveLength(1);
+  });
+
+  it('lists no names of the previous window while those of the new one load', async () => {
+    const from = BASE.fromMs!;
+    const { result, rerender } = renderNames({ from, listed: true });
+    await waitFor(() => expect(result.current).toContain('web.url'));
+    rerender({ from: from + 1000, listed: true });
+    expect(result.current).toEqual([]);
+    await waitFor(() => expect(result.current).toContain('web.url'));
+  });
+
   it('lists the param names of the window', async () => {
-    const { result } = renderHook(() => useParamNames(BASE.fromMs, BASE.toMs, CAPS));
+    const { result } = renderHook(() => useParamNames(BASE.fromMs, BASE.toMs, CAPS, true));
     await waitFor(() => expect(result.current.length).toBeGreaterThan(0));
     expect(result.current).toContain('web.url');
   });
 
   it('lists none when the backend cannot group by param name', () => {
     const caps = capabilitiesOf({ ...MOCK_FILTER_CAPABILITIES, group_by: ['time'] });
-    expect(renderHook(() => useParamNames(BASE.fromMs, BASE.toMs, caps)).result.current).toEqual([]);
+    expect(renderHook(() => useParamNames(BASE.fromMs, BASE.toMs, caps, true)).result.current).toEqual([]);
   });
 
   it('lists none after a failure', async () => {
     server.use(http.get('/api/v1/stats', () => HttpResponse.json({ status: 500 }, { status: 500 })));
-    const { result } = renderHook(() => useParamNames(BASE.fromMs, BASE.toMs, CAPS));
+    const { result } = renderHook(() => useParamNames(BASE.fromMs, BASE.toMs, CAPS, true));
     await delay(100);
     expect(result.current).toEqual([]);
   });
