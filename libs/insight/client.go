@@ -1,7 +1,8 @@
 // Package insight holds the task-level operations that agents run against
-// the profiler's read API: list services, find calls, and explain a call.
-// The `profiler` CLI is a thin front end over it, and a later MCP server is
-// meant to be one too, so both return the same results.
+// the profiler's read API: list services, find calls, explain a call, rank
+// hotspots, count calls over time, and compare two windows. The `profiler`
+// CLI is a thin front end over it, and a later MCP server is meant to be one
+// too, so both return the same results.
 //
 // Every operation talks HTTP to the query service's /api/v1 (02-read-contract
 // §2). The package knows nothing about flags, MCP, or output formats.
@@ -114,12 +115,23 @@ func (c *Client) BaseURL() string { return c.shownURL }
 // so a reused client sees the service once it is upgraded. Concurrent
 // callers may each read /config: each waits under its own context only.
 func (c *Client) filterCapabilities(ctx context.Context) (*model.FilterCapabilities, error) {
-	c.capsMu.Lock()
-	caps := c.caps
-	c.capsMu.Unlock()
-	if caps != nil {
+	if caps := c.keptCapabilities(); caps != nil {
 		return caps, nil
 	}
+	return c.fetchFilterCapabilities(ctx)
+}
+
+// keptCapabilities returns the kept /config answer, or nil before one.
+func (c *Client) keptCapabilities() *model.FilterCapabilities {
+	c.capsMu.Lock()
+	defer c.capsMu.Unlock()
+	return c.caps
+}
+
+// fetchFilterCapabilities reads /config and keeps its answer. An answer
+// without filter capabilities, or a 404, shows a query service without the
+// filter model and drops the kept answer; a failed read leaves it in place.
+func (c *Client) fetchFilterCapabilities(ctx context.Context) (*model.FilterCapabilities, error) {
 	var resp struct {
 		FilterCapabilities *model.FilterCapabilities `json:"filter_capabilities"`
 	}
@@ -128,7 +140,7 @@ func (c *Client) filterCapabilities(ctx context.Context) (*model.FilterCapabilit
 	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
 		err, resp.FilterCapabilities = nil, nil
 	}
-	if err != nil || resp.FilterCapabilities == nil {
+	if err != nil {
 		return nil, err
 	}
 	c.capsMu.Lock()
