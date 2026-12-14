@@ -68,7 +68,7 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | `collector.agentService.type` | `ClusterIP` | `NodePort` / `LoadBalancer` (OrbStack) for host-reachable agents. |
 | `collector.terminationGracePeriodSeconds` | `100` | ≥ the 03 §5.4 shutdown budget. |
 | `collector.env`, `query.env`, `maintain.env` | `{}` | Extra env (name → value) for the remaining `PROFILER_*` knobs. |
-| `pvc.metadata.annotations` | `{}` | Annotations for the collector PVCs (`volumeClaimTemplates`). Values must be strings. See the note below the table before changing it on an existing release. |
+| `pvc.metadata.annotations` | `{}` | Annotations for the collector PVCs (`volumeClaimTemplates`). Values must be strings. See [PVC annotations](#pvc-annotations) before changing it on an existing release. |
 | `query.replicas` / `query.port` | `2` / `8080` | Stateless; scale horizontally. |
 | `query.links` | `[]` | Trace and logs link buttons of the call tree page: a list of `{label, kind, url_template}` entries, passed as `PROFILER_LINKS` (02 §2.8). A malformed entry stops the query pod at startup. |
 | `mcp.enabled` | `false` | Renders the MCP Deployment and its ClusterIP Service. See [MCP server](#mcp-server). |
@@ -82,21 +82,36 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | `metrics.serviceMonitor.enabled` | `false` | Requires the prometheus-operator CRDs. Also creates the query and maintain PodMonitors; see the note under [Metrics contract](#metrics-contract). |
 | `metrics.prometheusRule.enabled` | `false` | Ships `files/prometheus-rules.yaml` as a PrometheusRule. |
 
-PVC annotations: `pvc.metadata.annotations` goes into the collector StatefulSet `volumeClaimTemplates`, which
-Kubernetes does not allow to change on an existing StatefulSet. It works for new installs, but setting or changing it on
-an existing release fails `helm upgrade` with `Forbidden`. Changing the template also never updates PVCs that already
-exist. For an existing release, annotate the PVCs, orphan-delete the StatefulSet, and upgrade. The collector pods and
-their PVCs keep running, and the recreated StatefulSet adopts them. With Argo CD, replace the `helm upgrade` step with a
-sync. The example sets the Argo CD prune guard. `--set` splits keys on dots, so escape the dots in the annotation key as
-`\.`, or put the annotations in a values file instead.
+## PVC annotations
+
+`pvc.metadata.annotations` goes into the `volumeClaimTemplates` of the collector StatefulSet. It applies as is on a new
+install. Kubernetes does not allow changes to `volumeClaimTemplates` on an existing StatefulSet, so setting or changing
+the value on an existing release fails `helm upgrade` with `Forbidden`. A template change also never updates PVCs that
+already exist.
+
+For an existing release, annotate the PVCs, delete the StatefulSet with `--cascade=orphan`, and upgrade. The collector
+pods and their PVCs stay in place, and the recreated StatefulSet adopts them. The example sets the Argo CD prune guard:
 
 ```bash
 sel='app.kubernetes.io/instance=<release>,app.kubernetes.io/component=collector'
+
+# Dry run first. If it fails, stop here: the StatefulSet still exists.
+helm upgrade <release> deploy/charts/profiler-backend -n <namespace> --reset-then-reuse-values --dry-run=client \
+  --set-string 'pvc.metadata.annotations.argocd\.argoproj\.io/sync-options=Prune=false'
+
 kubectl annotate pvc -n <namespace> -l "$sel" --overwrite argocd.argoproj.io/sync-options=Prune=false
 kubectl delete sts -n <namespace> -l "$sel" --cascade=orphan
-helm upgrade <release> deploy/charts/profiler-backend -n <namespace> --reuse-values \
+helm upgrade <release> deploy/charts/profiler-backend -n <namespace> --reset-then-reuse-values \
   --set-string 'pvc.metadata.annotations.argocd\.argoproj\.io/sync-options=Prune=false'
 ```
+
+- `--reset-then-reuse-values` needs Helm 3.14 or later. On an older Helm, pass the full values of the release with `-f`.
+  Do not use `--reuse-values`: it ignores the defaults of the new chart version, so a template that reads a value added
+  since the last upgrade, such as `mcp.enabled`, fails to render.
+- `--set` and `--set-string` split keys on dots, so escape the dots in the annotation key as `\.`, or put the
+  annotations in a values file.
+- With Argo CD, set the value in the Application, check that the app diff renders, and run a sync in place of the final
+  `helm upgrade`.
 
 ## MCP server
 
