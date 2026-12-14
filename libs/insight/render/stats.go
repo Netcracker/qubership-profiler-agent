@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/insight"
+	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
 )
 
 // Hotspots prints a hotspots result: the exact table, then the sampled
@@ -20,16 +21,13 @@ func Hotspots(w io.Writer, res insight.HotspotsResult) error {
 	writePartial(out, res.Partial)
 	writeApproximate(out, res.Approximate)
 	if len(res.Groups) == 0 {
-		out.println("No calls match.")
+		writeNoGroups(out, res.Totals.Count, res.GroupBy, "No calls match.")
 		writeNotes(out, res.Notes)
 		return out.err
 	}
-	var allMs int64
-	for _, g := range res.Groups {
-		allMs += g.DurationMsSum
-	}
-	if res.Other != nil {
-		allMs += res.Other.DurationMsSum
+	allMs, noShare := shareBase(res)
+	if noShare != "" {
+		out.printf("No SHARE: %s.\n", noShare)
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', tabwriter.AlignRight)
 	rows := &errWriter{w: tw}
@@ -47,8 +45,8 @@ func Hotspots(w io.Writer, res insight.HotspotsResult) error {
 		if len(s.Groups) > 0 {
 			scope = fmt.Sprintf("in the top %d groups", len(s.Groups))
 		}
-		out.printf("\nSampled, not exact: methods and SQL from the trees of the %d slowest of %d calls %s; %d trees merged.\n",
-			s.Listed, s.Of, scope, s.Trees)
+		out.printf("\nSampled, not exact: methods and SQL from the trees of the %d slowest of %s calls %s; %d trees merged.\n",
+			s.Listed, callsOf(s.Of), scope, s.Trees)
 		writeSampleInfo(out, s.SampleInfo)
 		writeSampledMethods(out, "Inner methods by self time, summed over the sample", s.Methods)
 		writeSampledSQL(out, "SQL, summed over the sample", s.SQL)
@@ -56,6 +54,31 @@ func Hotspots(w io.Writer, res insight.HotspotsResult) error {
 	}
 	writeNotes(out, res.Notes)
 	return out.err
+}
+
+// shareBase returns the duration SHARE divides by, the sum of the rows, or
+// the reason that sum is not the time of all the matching calls. A call with
+// several values of a multi-valued grouping counts in each value's row, and a
+// call without a value (no endpoint, say) counts in none. The totals carry no
+// duration, so a call count short of the totals is what shows missing time.
+func shareBase(res insight.HotspotsResult) (allMs int64, noShare string) {
+	if !model.IsSingleValued(res.GroupBy) {
+		return 0, fmt.Sprintf("a call with several %s values counts in each value's group", res.GroupBy)
+	}
+	var calls int64
+	for _, g := range res.Groups {
+		allMs += g.DurationMsSum
+		calls += g.Count
+	}
+	if res.Other != nil {
+		allMs += res.Other.DurationMsSum
+		calls += res.Other.Count
+	}
+	if calls != res.Totals.Count {
+		return 0, fmt.Sprintf("the groups count %d of the %d matching calls, so their sum is not all the time in the window",
+			calls, res.Totals.Count)
+	}
+	return allMs, ""
 }
 
 // Timeline prints a timeline result, one line per bucket.
@@ -98,6 +121,14 @@ func groupKey(field, key string) string {
 	return safe(key)
 }
 
+// callsOf renders the number of calls a sample is drawn from.
+func callsOf(of *int64) string {
+	if of == nil {
+		return "an unknown number of"
+	}
+	return fmt.Sprint(*of)
+}
+
 func writeSampleInfo(out *errWriter, s insight.SampleInfo) {
 	for _, r := range s.Skipped {
 		out.printf("Skipped: %s\n", safe(r))
@@ -133,6 +164,17 @@ func writeSampledCalls(out *errWriter, calls []insight.Call) {
 	for _, c := range calls {
 		out.printf("%8d ms  %s  %s\n", c.DurationMs, c.Ref, safe(insight.ShortMethod(c.Method)))
 	}
+}
+
+// writeNoGroups explains an empty table. Calls can match and still fall into
+// no group, when none carries a value of the grouping (an endpoint, a
+// param), and the totals line above then counts them.
+func writeNoGroups(out *errWriter, matched int64, groupBy, none string) {
+	if matched == 0 {
+		out.println(none)
+		return
+	}
+	out.printf("No groups: none of the %d matching calls carries a value of %s.\n", matched, groupBy)
 }
 
 func writeApproximate(out *errWriter, approximate bool) {

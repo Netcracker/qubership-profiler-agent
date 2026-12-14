@@ -4,8 +4,8 @@ import (
 	"maps"
 	"math"
 	"net/url"
-	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
 )
@@ -55,7 +55,7 @@ type Request struct {
 // public /calls, it rejects a `filter` condition this build does not
 // implement (02 §2.3.4).
 func ParseRequest(params url.Values) (Request, string) {
-	return parseRequest(params, model.ParsePublicCallsQuery)
+	return parseRequest(params, model.ParseCallsQuery)
 }
 
 func parseRequest(params url.Values, parseQuery func(url.Values) (model.CallsQuery, string)) (Request, string) {
@@ -74,8 +74,8 @@ func parseRequest(params url.Values, parseQuery func(url.Values) (model.CallsQue
 	switch {
 	case r.GroupBy == "":
 		return Request{}, "group_by is required: " + groupingList()
-	case !slices.Contains(model.StatsGroupings, r.GroupBy):
-		return Request{}, "group_by=" + r.GroupBy + " is not implemented; this build groups by " + groupingList()
+	case !model.IsStatsGrouping(r.GroupBy):
+		return Request{}, "group_by=" + r.GroupBy + " is not a grouping: " + groupingList()
 	}
 	if r.GroupBy == GroupByTime {
 		for _, name := range []string{"limit", "order"} {
@@ -120,14 +120,7 @@ func parseRequest(params url.Values, parseQuery func(url.Values) (model.CallsQue
 }
 
 func groupingList() string {
-	out := ""
-	for i, g := range model.StatsGroupings {
-		if i > 0 {
-			out += ", "
-		}
-		out += g
-	}
-	return out
+	return "group by " + strings.Join(model.StatsGroupings, ", ") + ", or the name of a call param"
 }
 
 // bucketMs is max(1, ceil((to − from) / buckets)) (02 §2.9). The span is
