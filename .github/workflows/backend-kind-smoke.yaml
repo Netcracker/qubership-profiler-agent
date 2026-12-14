@@ -19,6 +19,7 @@ on:
       - 'go.sum'
       - 'Makefile'
       - 'docker-compose.yaml'
+      - '.dockerignore'
       - '.github/workflows/backend-kind-smoke.yaml'
   pull_request:
     branches:
@@ -37,6 +38,7 @@ on:
       - 'go.sum'
       - 'Makefile'
       - 'docker-compose.yaml'
+      - '.dockerignore'
       - '.github/workflows/backend-kind-smoke.yaml'
 
 permissions:

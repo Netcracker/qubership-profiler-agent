@@ -58,8 +58,6 @@ setup:
 	mkdir -p $(OUTPUT_DIR)
 	mkdir -p $(SAAS_MANIFEST_DIR)
 	cp -R ../../deploy/charts $(SAAS_MANIFEST_DIR)/
-# profiler-backend needs its SeaweedFS subchart archive, which is not committed.
-	helm dependency update $(SAAS_MANIFEST_DIR)/charts/profiler-backend
 
 # Build Docker image
 docker-build: setup
@@ -84,6 +82,8 @@ docker-tag:
 # Create deployment archive
 archive: docker-build
 	@echo "==> Archiving artifacts..."
+# profiler-backend needs its SeaweedFS subchart archive, which is not committed.
+	helm dependency update $(SAAS_MANIFEST_DIR)/charts/profiler-backend
 	zip -x build.sh \
 		-x description.yaml \
 		-x "\*.git\*" \
