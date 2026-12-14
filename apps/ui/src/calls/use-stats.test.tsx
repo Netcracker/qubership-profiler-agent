@@ -31,14 +31,14 @@ describe('useStats', () => {
     expect(state.data.rows).toHaveLength(10);
   });
 
-  it('hides the chart on a backend without /stats and on a too-wide query', async () => {
+  it('hides the chart on a backend without /stats and reports a too-wide query', async () => {
     server.use(http.get('/api/v1/stats', () => problem(404, 'not_found')));
     const { result } = renderHook(() => useStats(QUERY));
     await waitFor(() => expect(result.current.state.kind).toBe('hidden'));
 
     server.use(http.get('/api/v1/stats', () => problem(400, 'query_too_wide')));
     act(() => result.current.refetch());
-    await waitFor(() => expect(result.current.state.kind).toBe('hidden'));
+    await waitFor(() => expect(result.current.state).toEqual({ kind: 'too-wide', message: 'query_too_wide' }));
   });
 
   it('reports another failure, and a refetch recovers', async () => {

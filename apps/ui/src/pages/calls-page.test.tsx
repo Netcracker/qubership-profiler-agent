@@ -913,7 +913,9 @@ describe('CallsPage with the filter model', () => {
     fireEvent.mouseDown(plot, { clientX: 5, button: 0 });
     fireEvent.mouseMove(plot, { clientX: 15 });
     fireEvent.mouseUp(plot, { clientX: 15 });
-    await userEvent.click(screen.getByRole('button', { name: /Zoom in/ }));
+    // The header has a "Zoom in time range" button too.
+    const chart = screen.getByRole('region', { name: 'Calls over time' });
+    await userEvent.click(within(chart).getByRole('button', { name: /Zoom in/ }));
     const params = new URLSearchParams(screen.getByTestId('location').textContent!);
     const from = Number(params.get('from'));
     const to = Number(params.get('to'));
@@ -932,6 +934,23 @@ describe('CallsPage with the filter model', () => {
     } finally {
       stats.stop();
     }
+  });
+
+  const tooWide = () =>
+    HttpResponse.json({ type: 'about:blank', title: 'query too wide', status: 400, code: 'query_too_wide' }, { status: 400 });
+
+  it('explains a chart that is missing because only /stats is too wide', async () => {
+    server.use(http.get('/api/v1/stats', tooWide));
+    renderCallsPage(`${window15m()}&order=duration_desc`);
+    await rowsLoaded();
+    expect(await screen.findByText(/The query is too wide to count/, undefined, { timeout: 5000 })).toBeInTheDocument();
+  });
+
+  it('leaves a query too wide for /calls as well to the banner of the table', async () => {
+    server.use(http.get('/api/v1/stats', tooWide), http.get('/api/v1/calls', tooWide));
+    renderCallsPage(window15m());
+    expect(await screen.findByText('Query too wide', undefined, { timeout: 5000 })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Calls over time' })).toBeNull());
   });
 
   it('keeps the table when /stats fails', async () => {

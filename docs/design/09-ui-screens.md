@@ -191,9 +191,12 @@ timestamp.
   not narrow the table.
 - **Collapse.** The title collapses the chart; the choice is stored in `localStorage`.
 - **When it is absent.** The chart needs `time` in `filter_capabilities.group_by`, so a backend without the filter
-  model shows none. A `404` from `/stats` hides it, and so does a too-wide query, which the table's banner explains.
-  Any other failure shows an error with "Retry" in the chart and leaves the table alone.
-- **Notes.** A `partial` answer says the counts may be low. "Hide system/proxy" filters the loaded rows only, so with
+  model shows none, and a `404` from `/stats` hides it. A query too wide for `/calls` hides it too, because the
+  table's banner explains that. Any other failure shows an error with "Retry" in the chart and leaves the table alone.
+- **Too wide to count.** `order=duration_desc` exempts `/calls` from the span limit of the wide-query guard, and no
+  order exempts `/stats` (02 §2.9). When only `/stats` rejects the query, the chart's place says so and suggests a
+  shorter time range or a filter.
+- **Notes.** A `partial` answer says the result is incomplete, so the counts may be low. "Hide system/proxy" filters the loaded rows only, so with
   it on the chart says that it still counts those calls.
 
 ## 3. Call Tree
