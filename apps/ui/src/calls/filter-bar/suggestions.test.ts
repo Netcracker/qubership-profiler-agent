@@ -93,6 +93,31 @@ describe('stageView', () => {
     expect(labels({ field: 'pod', op: '=', values: [] })).toEqual([]);
   });
 
+  it('offers a listed value under a regex operator as the pattern that matches it alone', () => {
+    const name = 'void a.B.c(long)';
+    const pick = (op: '=' | '=~' | '!~') =>
+      stageView({ ...base, draft: { field: 'method', op, values: [] }, values: () => [{ value: name, count: 1 }] }).items;
+    for (const op of ['=~', '!~'] as const) {
+      const [item] = pick(op);
+      expect(item).toMatchObject({ label: name, count: 1, action: { kind: 'value', value: '^void a\\.B\\.c\\(long\\)$' } });
+    }
+    expect(pick('=')[0]).toMatchObject({ action: { kind: 'value', value: name } });
+    // A typed pattern stays a pattern.
+    const typed = stageView({ ...base, draft: { field: 'method', op: '=~', values: [] }, text: 'a.*' }).items[0];
+    expect(typed).toMatchObject({ action: { kind: 'value', value: 'a.*' } });
+  });
+
+  it('lists a value spelled None or Any only under an operator that reads it as text', () => {
+    const source = [{ value: 'Any', count: 1 }, { value: 'None', count: 2 }, { value: 'gold', count: 3 }];
+    const counted = (op: '=' | '!=' | 'in') =>
+      stageView({ ...base, draft: { field: 'tier', op, values: [] }, values: () => source })
+        .items.filter((i) => i.count !== undefined)
+        .map((i) => i.label);
+    expect(counted('=')).toEqual(['gold']);
+    expect(counted('!=')).toEqual(['gold']);
+    expect(counted('in')).toEqual(['Any', 'None', 'gold']);
+  });
+
   it('disables None, Any, and whole conditions the backend cannot apply', () => {
     const caps = capabilitiesOf({
       fields: { trace_id: ['=', '!='], service: ['='] },

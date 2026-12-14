@@ -1,5 +1,5 @@
 import { FIELDS, fieldDef } from '../../filter/catalog';
-import { ANY, NONE, escapeRegex, isListOperator } from '../../filter/condition';
+import { ANY, NONE, escapeRegex, isListOperator, isPresenceMarker } from '../../filter/condition';
 import type { Condition, Operator } from '../../filter/condition';
 import { formatCondition, parseCondition, readCondition } from '../../filter/grammar';
 
@@ -219,9 +219,19 @@ export function stageView({
     const source = values(draft.field);
     const counts = new Map(source.map((s) => [s.value, s.count]));
     const known: readonly ValueSuggestion[] = def?.values?.map((value) => ({ value, count: counts.get(value) })) ?? source;
-    const matching = known.filter((s) => s.value.toLowerCase().includes(needle) && !draft.values.includes(s.value));
+    const op = draft.op;
+    // `=` and `!=` read the words None and Any as presence, so a listed value spelled so can only be picked with `in`.
+    const matching = known.filter(
+      (s) =>
+        s.value.toLowerCase().includes(needle) &&
+        !draft.values.includes(s.value) &&
+        !isPresenceMarker(s.value, op, def?.optional ?? false),
+    );
+    // A listed value stands for itself, so under a regex operator it becomes the pattern that matches it alone.
+    const regex = op === '=~' || op === '!~';
     for (const s of matching.slice(0, MAX_VALUES)) {
-      items.push({ label: s.value, hint: '', count: s.count, action: { kind: 'value', value: s.value } });
+      const value = regex ? `^${escapeRegex(s.value)}$` : s.value;
+      items.push({ label: s.value, hint: '', count: s.count, action: { kind: 'value', value } });
     }
     const shown = matching.length > MAX_VALUES ? `Showing ${MAX_VALUES} of ${matching.length.toLocaleString('en-US')} values. ` : '';
     note = valueNote?.(draft.field) ?? undefined;
