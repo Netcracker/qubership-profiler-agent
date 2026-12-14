@@ -54,6 +54,8 @@ export interface FilterBarProps {
   valueNote?: ValueNote;
   /** Called with the field whose values the bar lists, or null when it lists none, so the page can load them. */
   onValueField?: (field: string | null) => void;
+  /** Called with whether the bar lists its fields, so the page can load more of them on first use. */
+  onFieldList?: (listed: boolean) => void;
   /** The fields the bar lists; every field of the catalog when absent. */
   fields?: readonly string[];
   /**
@@ -79,6 +81,11 @@ const ALL_SUPPORTED: SupportedPredicate = () => null;
 const NO_PRESETS: readonly PresetToken[] = [];
 const NO_VALUES: ValueSource = () => [];
 
+/** Names an option across changes of the list, where its position does not. */
+function itemKey(item: Item): string {
+  return JSON.stringify([item.label, item.action]);
+}
+
 function tokenText(c: Condition): string {
   return `${c.field} ${c.op} ${c.values.join(', ')}`;
 }
@@ -98,6 +105,7 @@ export function FilterBar({
   placeholder,
   valueNote,
   onValueField,
+  onFieldList,
   label = 'Filter calls',
   valuesError,
   onRetryValues,
@@ -105,7 +113,8 @@ export function FilterBar({
   const listed = fields ?? ALL_FIELDS;
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [text, setText] = useState('');
-  const [highlight, setHighlight] = useState(0);
+  // The key of the highlighted option, or null to take the first one of the next list.
+  const [highlight, setHighlight] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const listId = useId();
@@ -117,13 +126,22 @@ export function FilterBar({
 
   const valueField = draft.op !== null ? draft.field : null;
   useEffect(() => onValueField?.(valueField), [valueField, onValueField]);
+  const fieldsListed = open && draft.field === null;
+  useEffect(() => onFieldList?.(fieldsListed), [fieldsListed, onFieldList]);
   const items = view.items;
-  const active = Math.max(0, Math.min(highlight, items.length - 1));
+  // Options that load later can come before the highlighted one, so the highlight follows the option and not its
+  // position. When the option goes away, nothing is highlighted (-1) until the user moves, so Enter picks nothing else.
+  if (highlight === null && items.length > 0) setHighlight(itemKey(items[0]!));
+  const active = highlight === null ? 0 : items.findIndex((item) => itemKey(item) === highlight);
+  const highlightAt = (i: number): void => {
+    const item = items[i];
+    if (item !== undefined) setHighlight(itemKey(item));
+  };
 
   const reset = (next: Draft = EMPTY_DRAFT, nextText = ''): void => {
     setDraft(next);
     setText(nextText);
-    setHighlight(0);
+    setHighlight(null);
     setError(null);
     setOpen(true);
   };
@@ -169,10 +187,10 @@ export function FilterBar({
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setOpen(true);
-      setHighlight(Math.min(items.length - 1, active + 1));
+      highlightAt(Math.min(items.length - 1, active + 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setHighlight(Math.max(0, active - 1));
+      highlightAt(Math.max(0, active - 1));
     } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       onRun?.();
@@ -274,7 +292,7 @@ export function FilterBar({
         aria-expanded={showList}
         aria-controls={listId}
         aria-autocomplete="list"
-        aria-activedescendant={showList && items.length > 0 ? optionId(active) : undefined}
+        aria-activedescendant={showList && items[active] !== undefined ? optionId(active) : undefined}
         aria-invalid={error !== null}
         autoComplete="off"
         spellCheck={false}
@@ -282,7 +300,7 @@ export function FilterBar({
         value={text}
         onChange={(e) => {
           setText(e.target.value);
-          setHighlight(0);
+          setHighlight(null);
           setError(null);
           setOpen(true);
         }}
@@ -349,7 +367,7 @@ export function FilterBar({
                   e.preventDefault();
                   pick(item);
                 }}
-                onMouseEnter={() => setHighlight(i)}
+                onMouseEnter={() => highlightAt(i)}
               >
                 <span className={styles.label}>{item.label}</span>
                 <span className={styles.hint}>{item.disabledReason === undefined ? item.hint : 'Not supported yet'}</span>

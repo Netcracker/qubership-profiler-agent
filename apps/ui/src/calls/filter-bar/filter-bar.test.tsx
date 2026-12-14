@@ -90,6 +90,56 @@ describe('FilterBar', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
+  it('reports whether it lists the fields', async () => {
+    const onFieldList = vi.fn<(listed: boolean) => void>();
+    const { input } = setup({ onFieldList });
+    expect(onFieldList).toHaveBeenLastCalledWith(false);
+    await userEvent.click(input);
+    expect(onFieldList).toHaveBeenLastCalledWith(true);
+    await userEvent.type(input, 'pod{Enter}');
+    expect(onFieldList).toHaveBeenLastCalledWith(false);
+  });
+
+  describe('when the options change under the highlight', () => {
+    const selected = () => options().filter((o) => o.getAttribute('aria-selected') === 'true').map((o) => o.textContent);
+
+    it('keeps the highlighted field when more fields load before it', async () => {
+      const { rerender } = render(<Harness fields={['method']} params />);
+      const input = screen.getByRole('combobox', { name: 'Filter calls' });
+      await userEvent.type(input, 'url{ArrowDown}');
+      expect(selected()).toEqual(['urlCall parameter']);
+      rerender(<Harness fields={['method', 'web.url']} params />);
+      expect(options()[0]).toHaveTextContent('web.url');
+      expect(selected()).toEqual(['urlCall parameter']);
+      await userEvent.keyboard('{Enter}');
+      expect(screen.getByRole('listbox', { name: 'Operator for url' })).toBeInTheDocument();
+    });
+
+    it('keeps the first option that Enter would pick', async () => {
+      const onConditions = vi.fn<(c: Condition[]) => void>();
+      const { rerender } = render(<Harness fields={['method']} params onConditions={onConditions} />);
+      await userEvent.type(screen.getByRole('combobox', { name: 'Filter calls' }), 'url');
+      rerender(<Harness fields={['method', 'web.url']} params onConditions={onConditions} />);
+      await userEvent.keyboard('{Enter}');
+      expect(onConditions).toHaveBeenLastCalledWith([{ field: 'method', op: '=~', values: ['url'] }]);
+    });
+
+    it('picks nothing once the highlighted option is gone, until the highlight moves', async () => {
+      const onConditions = vi.fn<(c: Condition[]) => void>();
+      const { rerender } = render(<Harness values={() => [{ value: 'a' }]} onConditions={onConditions} />);
+      const input = screen.getByRole('combobox', { name: 'Filter calls' });
+      await userEvent.type(input, 'pod{Enter}{Enter}');
+      expect(selected()).toEqual(['a']);
+      rerender(<Harness values={() => [{ value: 'b' }]} onConditions={onConditions} />);
+      expect(selected()).toEqual([]);
+      expect(input).not.toHaveAttribute('aria-activedescendant');
+      await userEvent.keyboard('{Enter}');
+      expect(onConditions).not.toHaveBeenCalled();
+      await userEvent.keyboard('{ArrowDown}{Enter}');
+      expect(onConditions).toHaveBeenLastCalledWith([{ field: 'pod', op: '=', values: ['b'] }]);
+    });
+  });
+
   it('adds a typed call parameter condition that no field list names', async () => {
     const { input, last } = setup();
     await userEvent.click(input);
