@@ -16,9 +16,11 @@ import styles from './hotspots-view.module.css';
 interface HotspotsViewProps {
   model: TreeModel;
   profiles: CategoryProfile[];
+  /** The whole call's duration, the denominator of the shares; see TreeView. */
+  callDurationMs?: number;
 }
 
-export function HotspotsView({ model, profiles }: HotspotsViewProps) {
+export function HotspotsView({ model, profiles, callDurationMs }: HotspotsViewProps) {
   const hotspot = useMemo(() => buildHotspotTree(model, profiles), [model, profiles]);
   const zeroSelf = profiles.reduce((sum, p) => sum + p.zeroSelfCount, 0);
 
@@ -30,6 +32,8 @@ export function HotspotsView({ model, profiles }: HotspotsViewProps) {
           direction="bottom-up"
           initialExpanded={hotspot.initialExpanded}
           computeChildren={(node: TreeNode) => graftIncoming(model, node)}
+          callDurationMs={callDurationMs ?? model.root.durationMs}
+          selfOf={(node: TreeNode) => (node.methodIdx >= model.methods.length ? 'group' : hotspotOf(node))}
         />
       </div>
       {zeroSelf > 0 ? (
@@ -40,6 +44,18 @@ export function HotspotsView({ model, profiles }: HotspotsViewProps) {
       ) : null}
     </div>
   );
+}
+
+/**
+ * The hotspot a row's time belongs to. Group rows (a category and `all`) name
+ * a word past the source model's methods and are handled by the caller. A hotspot's callers are grafted under
+ * it with ids from 0 up (graftIncoming), and the hotspot and group rows have
+ * negative ones, so the hotspot is the nearest ancestor with a negative id.
+ */
+function hotspotOf(node: TreeNode): number {
+  let n = node;
+  while (n.id >= 0 && n.parent !== null) n = n.parent;
+  return n.methodIdx;
 }
 
 /** Names a node for op titles: the short signature. */

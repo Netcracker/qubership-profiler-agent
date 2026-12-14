@@ -6,9 +6,11 @@ Deploys the Go profiler backend (`docs/design/04-storage-layout.md`):
 - **query** — stateless Deployment + ClusterIP Service (`/api/v1`, port 8080).
 - **maintain** — CronJob (default) or a singleton Deployment loop.
 - **seaweedfs** (optional) — in-cluster dev S3 store for smoke runs, installed from the upstream [SeaweedFS chart](https://github.com/seaweedfs/seaweedfs/tree/master/k8s/charts/seaweedfs) as a subchart; storage is an emptyDir.
+- **mcp** (optional, off by default) — the MCP server for AI agents: a stateless Deployment and a ClusterIP Service
+  (`/mcp`, port 8090) that read from the query Service. See [MCP server](#mcp-server).
 - **monitoring** (optional) — ServiceMonitor/PodMonitor objects and a PrometheusRule with the baseline alerts.
 
-All three workloads read the S3 credentials from a Secret **mounted as a volume** (`S3_ACCESS_KEY_FILE` / `S3_SECRET_KEY_FILE`); the values never appear in pod specs or env blocks (`01-write-contract.md` §9, `04` §6).
+The collector, query, and maintain workloads read the S3 credentials from a Secret **mounted as a volume** (`S3_ACCESS_KEY_FILE` / `S3_SECRET_KEY_FILE`); the values never appear in pod specs or env blocks (`01-write-contract.md` §9, `04` §6).
 
 ## Quick start (kind)
 
@@ -68,7 +70,13 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | `collector.agentService.type` | `ClusterIP` | `NodePort` / `LoadBalancer` (OrbStack) for host-reachable agents. |
 | `collector.terminationGracePeriodSeconds` | `100` | ≥ the 03 §5.4 shutdown budget. |
 | `collector.env`, `query.env`, `maintain.env` | `{}` | Extra env (name → value) for the remaining `PROFILER_*` knobs. |
+| `pvc.metadata.annotations` | `{}` | Annotations for the collector PVCs (`volumeClaimTemplates`). Values must be strings. See [PVC annotations](#pvc-annotations) before changing it on an existing release. |
 | `query.replicas` / `query.port` | `2` / `8080` | Stateless; scale horizontally. |
+| `query.links` | `[]` | Trace and logs link buttons of the call tree page: a list of `{label, kind, url_template}` entries, passed as `PROFILER_LINKS` (02 §2.8). A malformed entry stops the query pod at startup. |
+| `mcp.enabled` | `false` | Renders the MCP Deployment and its ClusterIP Service. See [MCP server](#mcp-server). |
+| `mcp.port` / `mcp.replicas` | `8090` / `1` | Stateless; any replica answers any request. |
+| `mcp.queryUrl` | `""` | Base URL of the query service; empty means this release's query Service. |
+| `mcp.env` | `{}` | Extra env (name → value), such as `PROFILER_LOG_LEVEL`. |
 | `maintain.mode` | `cronjob` | `deployment` runs the singleton loop — the only mode with `/metrics`. |
 | `maintain.schedule` | `0 * * * *` | CronJob mode. |
 | `retention.*TTL` | contract defaults | Per-class TTLs (01 §6.4) passed to maintain. |
@@ -77,6 +85,129 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | `seaweedfs.s3.credentials.admin.existingSecret` | `""` | Secret SeaweedFS reads its admin key pair from, instead of the inline pair. With `s3.auth.existingSecret`, set it to the same Secret together with `seaweedfs.s3.credentials.admin.accessKeyKey: access-key` and `secretKeyKey: secret-key`. The chart does not compare the two Secrets: if they hold different pairs, SeaweedFS rejects every profiler request. |
 | `metrics.serviceMonitor.enabled` | `false` | Requires the prometheus-operator CRDs. Also creates the query and maintain PodMonitors; see the note under [Metrics contract](#metrics-contract). |
 | `metrics.prometheusRule.enabled` | `false` | Ships `files/prometheus-rules.yaml` as a PrometheusRule. |
+
+## PVC annotations
+
+`pvc.metadata.annotations` goes into the `volumeClaimTemplates` of the collector StatefulSet. It applies as is on a new
+install. Kubernetes does not allow changes to `volumeClaimTemplates` on an existing StatefulSet, so setting or changing
+the value on an existing release fails `helm upgrade` with `Forbidden`. A template change also never updates PVCs that
+already exist.
+
+For an existing release, annotate the PVCs, delete the StatefulSet with `--cascade=orphan`, and deploy the chart again.
+The collector pods and their PVCs stay in place, and the recreated StatefulSet adopts them.
+
+The steps below set the Argo CD prune guard. Check first that you need it:
+
+- The guard matters when Argo CD tracks resources by label (`application.resourceTrackingMethod: label`, the default
+  before Argo CD 3.0). Kubernetes copies the `app.kubernetes.io/instance` label of the StatefulSet selector to the
+  generated PVCs, so Argo CD can treat them as resources of the Application and prune them.
+- With annotation-based tracking (`annotation` or `annotation+label`), the generated PVCs have no tracking annotation,
+  so Argo CD does not prune them. Skip the steps unless you need other annotations on the PVCs.
+- `Prune=false` only stops pruning during a sync. To keep the PVCs when the Application itself is deleted, they also
+  need `Delete=false`.
+
+Finish each step before you start the next one.
+
+1. Set the target cluster and namespace. The commands below pass them explicitly, so they do not depend on the current
+   kubeconfig context.
+
+   ```bash
+   ctx=<kubeconfig-context>
+   ns=<namespace>
+   kubectl --context "$ctx" cluster-info
+   ```
+
+   With Argo CD, continue only if the cluster and `$ns` match the destination of the Application. For the server
+   `https://kubernetes.default.svc`, that is the cluster where Argo CD runs.
+
+   ```bash
+   argocd app get <application>
+   ```
+
+2. Put the annotations in a values file, such as `pvc-annotations.yaml`. With Argo CD, set the same value in the
+   Application instead.
+
+   ```yaml
+   pvc:
+     metadata:
+       annotations:
+         argocd.argoproj.io/sync-options: Prune=false
+   ```
+
+3. Render the new manifests, and continue only if the command succeeds and the StatefulSet has the annotation in
+   `volumeClaimTemplates`.
+
+   With Helm 3.14 or later:
+
+   ```bash
+   helm upgrade <release> deploy/charts/profiler-backend --kube-context "$ctx" -n "$ns" \
+     --reset-then-reuse-values -f pvc-annotations.yaml --dry-run=client
+   ```
+
+   Do not use `--reuse-values`: it ignores the defaults of the new chart version, so a template that reads a value
+   added since the last upgrade, such as `mcp.enabled`, fails to render. On an older Helm, pass all values of the
+   release from a file:
+
+   ```bash
+   helm upgrade <release> deploy/charts/profiler-backend --kube-context "$ctx" -n "$ns" \
+     -f <release-values.yaml> -f pvc-annotations.yaml --dry-run
+   ```
+
+   With Argo CD, do not use `helm upgrade` or the app diff: there is no Helm release, and a server-side diff fails on
+   the immutable field. Render the manifests from Git:
+
+   ```bash
+   argocd app manifests <application> --source git
+   ```
+
+4. Find the collector StatefulSet, named `<fullname>-collector`, and list its PVCs with their sync options. Select them
+   by name, not by label: Argo CD can overwrite `app.kubernetes.io/instance` on the StatefulSet, and a restored PVC can
+   lack the labels.
+
+   ```bash
+   kubectl --context "$ctx" -n "$ns" get sts
+   sts=<statefulset>
+   kubectl --context "$ctx" -n "$ns" get pvc --no-headers -o custom-columns='NAME:.metadata.name,OPTIONS:.metadata.annotations.argocd\.argoproj\.io/sync-options' \
+     | grep -E "^data-${sts}-[0-9]+ "
+   ```
+
+5. Annotate each listed PVC. `--overwrite` replaces the whole annotation, so repeat the options that the PVC already
+   has. For a PVC that shows `Delete=false`, set `Delete=false,Prune=false`.
+
+   ```bash
+   kubectl --context "$ctx" -n "$ns" annotate pvc <pvc> --overwrite argocd.argoproj.io/sync-options=Prune=false
+   ```
+
+   Run the list command from step 4 again. Continue only if every PVC shows `Prune=false` and its earlier options.
+
+6. Delete the StatefulSet without its pods:
+
+   ```bash
+   kubectl --context "$ctx" -n "$ns" delete sts "$sts" --cascade=orphan
+   ```
+
+7. Run the `helm upgrade` command from step 3 without the `--dry-run` flag. With Argo CD, sync the Application:
+
+   ```bash
+   argocd app sync <application>
+   ```
+
+## MCP server
+
+`mcp.enabled=true` deploys `profiler-backend mcp`, which serves the profiler's agent tools over Streamable HTTP at
+`/mcp`. It reads every result from the query Service, so it needs no S3 access and no storage.
+
+The MCP server is in-cluster only. v1 has no authentication on MCP or on `/api/v1`: anyone who reaches the endpoint
+can read the profiling data of every namespace, request parameters included. So the chart gives it a ClusterIP
+Service and no Ingress or HTTPRoute. Reach it from a pod in the cluster at
+`http://<fullname>-mcp.<namespace>.svc:8090/mcp`, or from a workstation through a port-forward:
+
+```bash
+kubectl port-forward svc/profiler-profiler-backend-mcp 8090:8090   # then http://localhost:8090/mcp
+```
+
+Do not publish it through an ingress of your own until authentication lands. `docs/agent-access.md` covers the
+client setup.
 
 ## Metrics contract
 

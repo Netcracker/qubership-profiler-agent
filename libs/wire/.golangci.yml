@@ -1,0 +1,29 @@
+version: "2"
+linters:
+  enable:
+    - depguard
+    - forbidigo
+  settings:
+    depguard:
+      rules:
+        root-module:
+          deny:
+            - pkg: github.com/Netcracker/qubership-profiler-backend
+              desc: libs/wire imports nothing from the root module (see libs/wire/README.md)
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^time\.Sleep$
+          msg: wait on a channel or a fixture signal instead of sleeping
+  exclusions:
+    rules:
+      # time.Sleep is forbidden only in the server tests, which assert on
+      # timeouts and must not race the clock.
+      - path-except: ^server/.*_test\.go$
+        linters:
+          - forbidigo
+      # The log tests pass a nil context on purpose: the log package accepts it.
+      - path: ^log/log_test\.go$
+        linters:
+          - staticcheck
+        text: SA1012

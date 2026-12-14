@@ -64,14 +64,14 @@ jobs:
         shell: bash
         # language=bash
         run: |
-          # The grep is need here because GitHub Actions will not accept comments.
-          # We need to skip blank lines as GitHub Actions might fail to process them as well
-          cat .github/linters/super-linter.env .github/super-linter.env | grep -v '^#' | grep -vE '^\s*$' >> "$GITHUB_ENV" || true
+          # Skip comments, blank lines, and removed linters from the shared configuration.
+          cat .github/linters/super-linter.env .github/super-linter.env |
+            grep -vE '^(#|[[:space:]]*$|VALIDATE_(TERRAFORM_TERRASCAN|JUPYTER_NBQA_(BLACK|FLAKE8|ISORT|MYPY|PYLINT|RUFF))=)' >> "$GITHUB_ENV"
 
       - name: Install node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: yarn
           cache-dependency-path: apps/agent/it-e2e/yarn.lock
 
@@ -81,9 +81,40 @@ jobs:
         # language=bash
         run: yarn --cwd apps/agent/it-e2e install --fronzen-lockfile
 
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/agent/diagtools/go.mod
+          cache-dependency-path: apps/agent/diagtools/go.sum
+
+      - name: Lint Go modules
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          working-directory: apps/agent/diagtools
+          args: --allow-parallel-runners -c ../../../.github/linters/.golangci.yml ./...
+
+      # VALIDATE_GO_MODULES is off, so each nested Go module that passes the
+      # linter gets its own step. libs/wire carries its own config with
+      # depguard and forbidigo rules.
+      - name: Lint the libs/wire Go module
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          working-directory: libs/wire
+          args: --allow-parallel-runners ./...
+
+      - name: Lint the apps/gateway Go module
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          working-directory: apps/gateway
+          args: --allow-parallel-runners ./...
+
       - name: Lint Code Base
-        uses: super-linter/super-linter@4ce20838b8ab83717e78138c5b3a1407148e0918 # v8.7.0
+        uses: super-linter/super-linter@2da136927bd4a73596db63044b504547c62cb854 # v9.0.0
         env:
+          VALIDATE_GO_MODULES: false
           VALIDATE_ALL_CODEBASE: ${{ inputs.full_scan || false }}
           # To report GitHub Actions status checks
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

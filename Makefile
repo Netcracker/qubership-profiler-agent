@@ -8,7 +8,8 @@
 	tools-build tools-clean tools-test tools-docker tools-archive \
 	charts-build charts-clean \
 	examples-build examples-clean \
-	delivery-build delivery-clean
+	delivery-build delivery-clean \
+	ui-dev ui-dev-mock ui-test ui-typecheck ui-build
 
 # Variables
 APPS_DIR := apps
@@ -22,7 +23,7 @@ GRADLEW ?= ./gradlew
 APPS := dumps-collector profiler-backend
 
 # Tool names (development/support tools)
-TOOLS := load-generator migration
+TOOLS := load-generator migration profiler-cli
 
 # Default target
 help:
@@ -66,6 +67,13 @@ help:
 		echo "  $$tool-docker       - Build $$tool Docker image"; \
 		echo "  $$tool-archive      - Create $$tool deployment archive"; \
 	done
+	@echo ""
+	@echo "UI targets (apps/ui; see make -C apps/ui help):"
+	@echo "  ui-dev-mock      - Run the UI locally against the MSW mock, no backend needed"
+	@echo "  ui-dev           - Run the UI locally against a query at VITE_QUERY_URL (default :8080)"
+	@echo "  ui-test          - Run the UI tests"
+	@echo "  ui-typecheck     - Type-check the UI"
+	@echo "  ui-build         - Build the UI bundle the query binary embeds"
 	@echo ""
 	@echo "Utility targets:"
 	@echo "  help-apps         - Show help for apps build system"
@@ -184,6 +192,10 @@ migration-build:
 	@echo "==> Building migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration build
 
+profiler-cli-build:
+	@echo "==> Building profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli build
+
 profiler-backend-build:
 	@echo "==> Building profiler-backend..."
 	$(MAKE) -C $(APPS_DIR)/profiler-backend build
@@ -199,6 +211,10 @@ load-generator-clean:
 migration-clean:
 	@echo "==> Cleaning migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration clean
+
+profiler-cli-clean:
+	@echo "==> Cleaning profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli clean
 
 profiler-backend-clean:
 	@echo "==> Cleaning profiler-backend..."
@@ -216,6 +232,10 @@ migration-test:
 	@echo "==> Testing migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration test
 
+profiler-cli-test:
+	@echo "==> Testing profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli test
+
 profiler-backend-test:
 	@echo "==> Testing profiler-backend..."
 	$(MAKE) -C $(APPS_DIR)/profiler-backend test
@@ -231,6 +251,10 @@ load-generator-docker:
 migration-docker:
 	@echo "==> Building Docker image for migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration docker-build
+
+profiler-cli-docker:
+	@echo "==> Building Docker image for profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli docker-build
 
 profiler-backend-docker:
 	@echo "==> Building Docker image for profiler-backend..."
@@ -248,10 +272,35 @@ migration-archive:
 	@echo "==> Creating archive for migration..."
 	$(MAKE) -C $(TOOLS_DIR)/migration archive
 
+profiler-cli-archive:
+	@echo "==> Creating archive for profiler-cli..."
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli archive
+
 profiler-backend-archive:
 	@echo "==> Creating archive for profiler-backend..."
 	$(MAKE) -C $(APPS_DIR)/profiler-backend archive
 
+
+# =============================================================================
+# UI TARGETS
+# =============================================================================
+
+UI_DIR := $(APPS_DIR)/ui
+
+ui-dev-mock:
+	$(MAKE) -C $(UI_DIR) dev-mock
+
+ui-dev:
+	$(MAKE) -C $(UI_DIR) dev
+
+ui-test:
+	$(MAKE) -C $(UI_DIR) test
+
+ui-typecheck:
+	$(MAKE) -C $(UI_DIR) typecheck
+
+ui-build:
+	$(MAKE) -C $(UI_DIR) build
 
 # =============================================================================
 # SMOKE TEST (docker-compose stack: collector + query + SeaweedFS)
@@ -321,15 +370,48 @@ adversarial:
 	@echo "==> Running the pure-Go adversarial decoder gate..."
 	go test -tags adversarial -count=1 -v ./libs/tests/adversarial/...
 
+# Collector smoke for the gateway (libs/tests/gateway): the test Collector
+# image with both extensions, the dumps-collector image, and the diagtools
+# binary, then the smoke test against them. Needs Docker, Helm, and cgo for
+# diagtools. The image build needs the agent installer, which the smoke never
+# downloads, so an empty file stands in when Gradle has not built it. The
+# target removes that file when the build ends or is interrupted, unless
+# Gradle has written the real installer over it in the meantime.
+GATEWAY_SMOKE_DUMPS_IMAGE ?= gateway-smoke/dumps-collector:dev
+GATEWAY_SMOKE_DIAGTOOLS ?= /tmp/gateway-smoke/diagtools
+INSTALLER_ZIP := apps/agent/installer/build/docker/installer.zip
+
+.PHONY: smoke-gateway smoke-gateway-build load-gateway
+smoke-gateway-build:
+	$(MAKE) -C apps/gateway otelcol-gateway-image
+	cd apps/agent/diagtools && go build -o $(GATEWAY_SMOKE_DIAGTOOLS) .
+	stub=; if [ ! -e $(INSTALLER_ZIP) ]; then \
+		mkdir -p $(dir $(INSTALLER_ZIP)) && : > $(INSTALLER_ZIP) && stub=1; \
+	fi; \
+	trap 'if [ -n "$$stub" ] && [ ! -s $(INSTALLER_ZIP) ]; then rm -f $(INSTALLER_ZIP); fi' EXIT; \
+	trap 'exit 130' INT TERM; \
+	docker build -f apps/dumps-collector/Dockerfile -t $(GATEWAY_SMOKE_DUMPS_IMAGE) .
+
+smoke-gateway: smoke-gateway-build
+	GATEWAY_SMOKE_DUMPS_IMAGE=$(GATEWAY_SMOKE_DUMPS_IMAGE) GATEWAY_SMOKE_DIAGTOOLS=$(GATEWAY_SMOKE_DIAGTOOLS) \
+		go test -tags smoke_gateway -count=1 -timeout 20m -v ./libs/tests/gateway/...
+
+# The 10 GB upload test of the gateway, a release check (plan §14.5), after
+# the in-process per-upload memory test, run without -race.
+load-gateway:
+	cd apps/gateway && go test -count=1 -run TestConcurrentUploadsCostLessThan128KiBEach ./internal/dumps/
+	$(MAKE) -C apps/gateway otelcol-gateway-image
+	go test -tags load -count=1 -timeout 60m -v ./libs/tests/gateway/...
+
 # In-cluster smoke on kind (CI target). For OrbStack localdev:
 #   make kind-smoke KIND_CONTEXT=orbstack KIND_SKIP_LOAD=1
 .PHONY: kind-smoke
 kind-smoke:
 	deploy/kind/kind-smoke.sh
 
-# helm template (monitoring objects ON, so the CRD manifests render too)
-# validated by kubeconform: a local binary when present, docker otherwise;
-# CRD schemas come from the datree catalog.
+# Render the backend chart with monitoring and MCP enabled and the gateway
+# chart with both default and optional features. Validate the manifests with
+# kubeconform using a local binary or Docker and CRD schemas from Datree.
 .PHONY: helm-lint
 helm-lint:
 	@echo "==> helm lint deploy/charts/profiler-backend..."
@@ -341,7 +423,17 @@ helm-lint:
 		-f deploy/kind/values-kind.yaml \
 		--set metrics.serviceMonitor.enabled=true \
 		--set metrics.prometheusRule.enabled=true \
+		--set mcp.enabled=true \
 		--output-dir .helm-render
+	@echo "==> helm lint deploy/charts/gateway..."
+	helm lint deploy/charts/gateway --set image.tag=lint
+	helm template gateway deploy/charts/gateway --set image.tag=lint \
+		--output-dir .helm-render/gateway-default
+	helm template gateway deploy/charts/gateway --set image.tag=lint \
+		--set metrics.serviceMonitor.enabled=true \
+		--set dumps.enabled=true \
+		--set tcp.enabled=true \
+		--output-dir .helm-render/gateway-all
 	@if command -v kubeconform >/dev/null 2>&1; then \
 		kubeconform -strict -summary \
 			-schema-location default \
@@ -465,7 +557,38 @@ help-migration:
 	@echo "Help for migration tool:"
 	$(MAKE) -C $(TOOLS_DIR)/migration help
 
+help-profiler-cli:
+	@echo "Help for profiler-cli tool:"
+	$(MAKE) -C $(TOOLS_DIR)/profiler-cli help
+
 help-profiler-backend:
 	@echo "Help for profiler-backend application:"
 	$(MAKE) -C $(APPS_DIR)/profiler-backend help
 
+
+# =============================================================================
+# GO MODULES
+# =============================================================================
+
+# Every Go module in the repository except apps/agent/diagtools, which Gradle
+# builds. CI and go-modules-check read this list; a new go.mod is added here.
+GO_MODULES := . libs/wire apps/gateway
+# Build tags of the root module's tests under libs/tests. Vetting with them
+# keeps those tests compiling.
+GO_VET_TAGS := smoke,smoke_realagent,smoke_realagent_v313,adversarial,integration,smoke_gateway,load
+
+.PHONY: test-go test-go-race vet-go go-modules-check
+test-go:
+	@set -e; for m in $(GO_MODULES); do echo "==> go test $$m"; (cd $$m && go test ./...); done
+
+# The local equivalent of the CI race runs. -race needs cgo, which a local
+# build may lack.
+test-go-race:
+	@set -e; for m in $(GO_MODULES); do echo "==> go test -race $$m"; (cd $$m && go test -race ./...); done
+
+vet-go:
+	go vet -tags $(GO_VET_TAGS) ./...
+	@set -e; for m in $(filter-out .,$(GO_MODULES)); do echo "==> go vet $$m"; (cd $$m && go vet ./...); done
+
+go-modules-check:
+	scripts/go-modules-check.sh $(GO_MODULES)

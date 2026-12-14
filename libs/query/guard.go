@@ -36,24 +36,33 @@ type guardRejection struct {
 // derivation discovery uses, so a filter that prunes nothing — a
 // duration_min_ms below the first tier bound, or a retention_class list
 // naming every class — no longer buys a guard exemption (№28). method and
-// params filter rows inside already-listed files, so they do not exempt.
+// params filter rows inside already-listed files, so they do not exempt. No
+// negation exempts either, not even a retention_class one that discovery
+// prunes by, so the class check runs without the negative conditions.
+// order=duration_desc exempts too: its first page lists only the longest band
+// and the error classes, and the cost layer checks every band before it
+// opens (02 §2.3.5). duration_asc does not: its first band, short_clean, is
+// the largest class.
 func (s *Service) hasNarrowingFilter(q model.CallsQuery) bool {
-	return len(q.Pods) > 0 || len(s.cold.ClassesFor(q)) < len(model.RetentionClasses)
+	return q.IdentityFilter() || q.Order == model.OrderDurationDesc || len(s.cold.ClassesFor(q.WithoutNegations())) < len(model.RetentionClasses)
 }
 
 // suggestedFilters lists the narrowing filters the query does not use yet.
-func suggestedFilters(q model.CallsQuery) []string {
+// Identity filters admit a query past the span layer only: cold object keys
+// carry the hour and the class but no pod (01 §7), so they leave the cost
+// layer's estimate unchanged.
+func suggestedFilters(q model.CallsQuery, identity bool) []string {
 	var out []string
-	if len(q.Pods) == 0 {
-		out = append(out, "pod")
+	if identity && !q.IdentityFilter() {
+		out = append(out, "pod", "namespace", "service")
 	}
-	if len(q.RetentionClasses) == 0 {
+	if _, ok := q.RetentionClassSet(); !ok {
 		out = append(out, "retention_class")
 	}
-	if q.DurationMinMs <= 0 {
+	if minMs, _ := q.DurationBounds(); minMs <= 0 {
 		out = append(out, "duration_min_ms")
 	}
-	if !q.ErrorOnly {
+	if !q.ErrorRequired() {
 		out = append(out, "error_only")
 	}
 	return out
@@ -97,7 +106,7 @@ func (s *Service) guardSpan(q model.CallsQuery, wideLimit, podLimit time.Duratio
 		return nil
 	}
 	if s.hasNarrowingFilter(q) {
-		if len(q.Pods) > 0 {
+		if q.IdentityFilter() {
 			return guardPodsSpan(q.FromMs, q.ToMs, podLimit)
 		}
 		return nil
@@ -106,7 +115,7 @@ func (s *Service) guardSpan(q model.CallsQuery, wideLimit, podLimit time.Duratio
 		Layer: guardLayerSpan,
 		Detail: fmt.Sprintf("time span %s exceeds PROFILER_WIDE_RANGE_LIMIT %s and no file-pruning filter is present",
 			spanText(span, overflow), wideLimit),
-		SuggestedFilters: suggestedFilters(q),
+		SuggestedFilters: suggestedFilters(q, true),
 	}
 }
 
@@ -150,7 +159,7 @@ func guardCost(q model.CallsQuery, files []cold.FileRef, maxFiles int, maxBytes 
 		Layer: guardLayerCost,
 		Detail: fmt.Sprintf("estimated scan of %d files / %d bytes exceeds PROFILER_MAX_SCAN_FILES %d / PROFILER_MAX_SCAN_BYTES %d",
 			len(files), totalBytes, maxFiles, maxBytes),
-		SuggestedFilters: suggestedFilters(q),
+		SuggestedFilters: suggestedFilters(q, false),
 		EstimatedFiles:   len(files),
 		EstimatedBytes:   totalBytes,
 		ByClass:          byClass,

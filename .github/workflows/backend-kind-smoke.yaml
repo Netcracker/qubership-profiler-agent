@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - 'apps/dumps-collector/**'
+      - 'apps/gateway/**'
       - 'apps/profiler-backend/**'
       - 'apps/ui/**'
       - 'apps/Makefile'
@@ -24,6 +25,7 @@ on:
       - '**'
     paths:
       - 'apps/dumps-collector/**'
+      - 'apps/gateway/**'
       - 'apps/profiler-backend/**'
       - 'apps/ui/**'
       - 'apps/Makefile'
@@ -86,7 +88,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -111,3 +113,4 @@ jobs:
           kubectl --context kind-profiler-smoke get pods -A -o wide || true
           kubectl --context kind-profiler-smoke describe pods -l app.kubernetes.io/instance=profiler-backend || true
           kubectl --context kind-profiler-smoke logs -l app.kubernetes.io/instance=profiler-backend --all-containers --tail=200 --prefix || true
+          kubectl --context kind-profiler-smoke logs -l app.kubernetes.io/instance=profiler-smoke-gateway --tail=200 --prefix || true

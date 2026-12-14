@@ -1,0 +1,50 @@
+profiler_dumps: {}
+profiler_dumps/custom:
+  endpoint: 127.0.0.1:9080
+  upstream: https://dumps-collector.profiler.svc.cluster.local.:8080/store
+  mode: discard
+  path_prefix: /uploads
+  allowed_methods: [PUT]
+  static_path_prefixes: []
+  connect_timeout: 2s
+  read_header_timeout: 3s
+  idle_timeout: 2m
+  response_header_timeout: 20m
+  slot_wait_timeout: 0s
+  drain_timeout: 45s
+  max_body_size: 4GiB
+  max_body_size_per_type:
+    hprof: 20GiB
+    td: 64MiB
+  max_concurrent_uploads: 4
+  rules:
+    - match: { namespace: "load-test-*", dump_type: [hprof] }
+      mode: discard
+    - match: { pod: "billing-*" }
+      mode: passthrough
+  rules_file: /etc/gateway/rules/rules.yaml
+profiler_dumps/unknown_key:
+  max_body_size: 1GiB
+  max_upload_size: 1GiB
+profiler_dumps/si_size:
+  max_body_size: 10GB
+profiler_dumps/null_namespace:
+  rules:
+    - match: { namespace: null }
+      mode: discard
+profiler_dumps/null_match:
+  rules:
+    - match: null
+      mode: discard
+profiler_dumps/null_mode:
+  rules:
+    - match: { pod: "a-*" }
+      mode: null
+profiler_dumps/empty_match:
+  rules:
+    - match: {}
+      mode: discard
+profiler_dumps/empty_namespace:
+  rules:
+    - match: { namespace: "" }
+      mode: discard
