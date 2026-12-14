@@ -76,7 +76,7 @@ text form of the read contract's filter model (02 §2.3.3): `duration>100ms`, `n
 | A whole condition | Typing `duration>1s` offers it as one item, and so does a call parameter condition such as `user.tenant=acme`, whether or not value suggestions list that parameter. A bar narrowed to some fields, such as the one of Pods Info (§4), takes no call parameter. |
 | Keyboard | Up and Down move the highlight, Enter picks, Escape closes the list, Ctrl+Enter runs the query. Backspace in an empty input steps back: a value, then the operator, then the field, then into the last token, which comes back with its value in the input for editing. |
 | Disabled options | A field or an operator the backend does not implement is listed but disabled, with the reason as a tooltip. |
-| Disabled tokens | A condition from a link that the backend does not implement, including `None` or `Any` on a build without them, shows as a crossed-out token with the reason. It is kept in the URL and not sent. |
+| Disabled tokens | A condition from a link that the backend does not implement, including `None` or `Any` on a build without them or on a field every call has, shows as a crossed-out token with the reason. It is kept in the URL and not sent. |
 | Browser-side tokens | A token that filters the loaded rows in the browser rather than the query, such as "Hide system/proxy" (§2.3), has a dashed outline and says so in its tooltip. |
 | Preset tokens | A token the page owns, such as "Hide system/proxy", comes before the conditions. Its × removes it, and so does Backspace once no condition is left before the input. "Clear all filters" removes it too. |
 

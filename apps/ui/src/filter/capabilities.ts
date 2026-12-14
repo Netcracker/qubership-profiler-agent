@@ -45,10 +45,10 @@ export function capabilitiesOf(fc: FilterCapabilities): Capabilities {
     if (reason !== null) return reason;
     const special = c.values.find((v) => v === NONE || v === ANY);
     // None and Any are special with = and != only; with any other operator they are plain text (02 §2.3.3).
-    if (special !== undefined && (c.op === '=' || c.op === '!=') && !specials.has(special)) {
-      return `This backend cannot match ${special} yet.`;
-    }
-    return null;
+    if (special === undefined || (c.op !== '=' && c.op !== '!=')) return null;
+    // On a field every call has, the backend rejects them, and the whole query with them.
+    if (!fieldDef(c.field)!.optional) return `Every call has a ${c.field}, so it cannot be compared with ${special}.`;
+    return specials.has(special) ? null : `This backend cannot match ${special} yet.`;
   };
 
   const canGroupBy = (field: string): boolean => {
