@@ -5,6 +5,7 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
+	github.com/Netcracker/qubership-profiler-agent/libs/wire v0.0.0
 	github.com/glebarez/sqlite v1.11.0
 	github.com/google/jsonschema-go v0.4.3
 	github.com/google/uuid v1.6.0
@@ -212,3 +213,5 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
+
+replace github.com/Netcracker/qubership-profiler-agent/libs/wire => ./libs/wire

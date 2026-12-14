@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	appenv "github.com/Netcracker/qubership-profiler-backend/apps/profiler-backend/pkg/envconfig"
 	"github.com/Netcracker/qubership-profiler-backend/apps/profiler-backend/pkg/health"
 	"github.com/Netcracker/qubership-profiler-backend/apps/profiler-backend/pkg/mcpserver"
 	"github.com/Netcracker/qubership-profiler-backend/libs/insight"
-	"github.com/Netcracker/qubership-profiler-backend/libs/log"
 	"github.com/oklog/run"
 	pkgerrors "github.com/pkg/errors"
 	"github.com/spf13/cobra"
