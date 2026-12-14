@@ -469,7 +469,7 @@ The `all` subcommand runs all three workloads in one process; dev `docker-compos
 
 ### 11.2 Dev: kind / minikube (k8s-flavored dev)
 
-Run `helm dependency update` on the `profiler-backend` chart, then install it with `deploy/kind/values-kind.yaml`: one collector and one query replica, a 5Gi PVC, and the SeaweedFS subchart with a matching S3 key pair. `seaweedfs.enabled: true` alone does not render, because the chart requires that pair. `PROFILER_ALLOW_K8S_ALL_MODE` stays `false`; even dev k8s uses the three-workload split to exercise the real lifecycle.
+Run `helm dependency update` on the `profiler-backend` chart, then install it with `deploy/kind/values-kind.yaml`: one collector and one query replica, a 2Gi PVC, and the SeaweedFS subchart with a matching S3 key pair. `seaweedfs.enabled: true` alone does not render, because the chart requires that pair. `PROFILER_ALLOW_K8S_ALL_MODE` stays `false`; even dev k8s uses the three-workload split to exercise the real lifecycle.
 
 ### 11.3 Production
 
