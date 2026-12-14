@@ -175,6 +175,14 @@ describe('CallsHistogram', () => {
     expect(onRetry).toHaveBeenCalled();
   });
 
+  it('explains a query that is too wide to count, without a retry', () => {
+    renderHistogram({ state: { kind: 'too-wide', message: 'time span 26h0m0s exceeds the limit' } });
+    expect(screen.getByText(/The query is too wide to count/)).toBeInTheDocument();
+    expect(screen.getByText('time span 26h0m0s exceeds the limit')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText('Counting calls…')).toBeNull();
+  });
+
   it('says so while it counts', () => {
     renderHistogram({ state: { kind: 'loading' } });
     expect(screen.getByText('Counting calls…')).toBeInTheDocument();
@@ -183,7 +191,7 @@ describe('CallsHistogram', () => {
 
   it('notes a partial answer and the system/proxy calls it still counts', () => {
     renderHistogram({ state: { kind: 'ready', data: { ...stats([]), partial: true } }, hideSystem: true });
-    expect(screen.getByText(/the counts may be low/)).toBeInTheDocument();
+    expect(screen.getByText('The result is incomplete, so the counts may be low.')).toBeInTheDocument();
     expect(screen.getByText(/filters the loaded rows only/)).toBeInTheDocument();
   });
 });

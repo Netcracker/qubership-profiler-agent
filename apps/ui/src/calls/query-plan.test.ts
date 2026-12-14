@@ -46,6 +46,13 @@ describe('planQuery', () => {
     expect(plan.skipped).toEqual([{ condition: notService, reason: 'This backend does not support != on service.' }]);
   });
 
+  it('skips None on a field every call has and sends the rest', () => {
+    const none: Condition = { field: 'service', op: '=', values: ['None'] };
+    const plan = planQuery([none, trace], 'start_desc', FULL, null);
+    expect(plan.params).toEqual({ filters: ['trace_id=abc'] });
+    expect(plan.skipped.map((s) => s.condition)).toEqual([none]);
+  });
+
   it('translates to pod tuples without the filter model', () => {
     const plan = planQuery([service, trace], 'start_desc', null, NAMESPACES);
     expect(plan.params).toEqual({ pods: ['payments/billing/billing-1'] });
@@ -59,6 +66,15 @@ describe('planQuery', () => {
     const plan = planQuery([service], 'start_desc', null, null);
     expect(plan.params).toBeNull();
     expect(plan.waitingForPods).toBe(true);
+  });
+
+  it('does not need /pods for conditions that spell out the pod without the filter model', () => {
+    const namespace: Condition = { field: 'namespace', op: '=', values: ['payments'] };
+    const pod: Condition = { field: 'pod', op: '=', values: ['billing-1'] };
+    const plan = planQuery([namespace, service, pod], 'start_desc', null, null);
+    expect(plan.params).toEqual({ pods: ['payments/billing/billing-1'] });
+    expect(plan.needsPods).toBe(false);
+    expect(plan.waitingForPods).toBe(false);
   });
 
   it('names why no call can match without the filter model', () => {

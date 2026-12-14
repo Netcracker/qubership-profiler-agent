@@ -100,6 +100,13 @@ describe('conditionsFromLegacyParams', () => {
     ]);
   });
 
+  it('keeps a minimum above the maximum as two bounds that match no call', () => {
+    expect(convert('duration_min_ms=3000&duration_max_ms=100')).toEqual([
+      { field: 'duration', op: '>=', values: ['3s'] },
+      { field: 'duration', op: '<=', values: ['100ms'] },
+    ]);
+  });
+
   it('turns error_only into error=true', () => {
     expect(convert(`error_only=true&${NO_MIN}`)).toEqual([{ field: 'error', op: '=', values: ['true'] }]);
     expect(convert(`error_only=false&${NO_MIN}`)).toEqual([]);
@@ -109,10 +116,14 @@ describe('conditionsFromLegacyParams', () => {
     expect(convert(`retention_class=long_clean&retention_class=any_error&retention_class=hot&${NO_MIN}`)).toEqual([
       { field: 'retention_class', op: 'in', values: ['long_clean', 'any_error'] },
     ]);
+    expect(convert(`retention_class=long_clean&retention_class=huge_clean&${NO_MIN}`)).toEqual([
+      { field: 'retention_class', op: 'in', values: ['long_clean', 'huge_clean'] },
+    ]);
   });
 
   it('turns q into a quoted method match', () => {
     expect(convert(`q=Order.place&${NO_MIN}`)).toEqual([{ field: 'method', op: '=~', values: ['Order\\.place'] }]);
+    expect(convert(`q=Any&${NO_MIN}`)).toEqual([{ field: 'method', op: '=~', values: ['Any'] }]);
   });
 
   it('reads and writes a selection, ignoring malformed and repeated entries', () => {

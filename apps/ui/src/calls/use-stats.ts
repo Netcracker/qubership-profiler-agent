@@ -12,8 +12,13 @@ export type StatsState =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'ready'; data: StatsResponse }
-  /** No chart: the backend has no /stats (404), or the query is too wide, which the table's banner explains. */
+  /** No chart: the backend has no /stats (404). */
   | { kind: 'hidden' }
+  /**
+   * The wide-query guard rejected the count. /calls may still answer the same query: `order=duration_desc` exempts it
+   * from the span limit, and no order exempts /stats (02 §2.9).
+   */
+  | { kind: 'too-wide'; message: string }
   | { kind: 'error'; message: string };
 
 export interface UseStatsResult {
@@ -42,7 +47,8 @@ export function useStats(query: StatsQuery | null): UseStatsResult {
       .then((data) => setState({ kind: 'ready', data }))
       .catch((e: unknown) => {
         if (controller.signal.aborted) return;
-        if ((e instanceof ApiError && e.status === 404) || isWideQueryRejection(e)) setState({ kind: 'hidden' });
+        if (e instanceof ApiError && e.status === 404) setState({ kind: 'hidden' });
+        else if (isWideQueryRejection(e)) setState({ kind: 'too-wide', message: e.message });
         else setState({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
       });
     return () => controller.abort();

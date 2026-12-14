@@ -21,6 +21,14 @@ export const NONE = 'None';
 /** The value that matches a call with any value of the field. */
 export const ANY = 'Any';
 
+/**
+ * True when a value is the None or Any marker: it is spelled so, and the condition is `=` or `!=` on a field a call
+ * may lack (`optional` in the catalog). Anywhere else, such as `method=~Any`, the word is a plain value.
+ */
+export function isPresenceMarker(value: string, op: Operator, optionalField: boolean): boolean {
+  return optionalField && (op === '=' || op === '!=') && (value === NONE || value === ANY);
+}
+
 export interface Condition {
   field: string;
   op: Operator;

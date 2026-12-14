@@ -328,6 +328,7 @@ public class LocalState {
     }
 
     private void callFinished() {
+        TraceIds.recordSpanAtCallStart(this);
         THREAD_INFO_PROVIDER.updateThreadCounters(this);
         CallInfo callInfo = this.callInfo;
         callInfo.cpuTime = cpuTime;

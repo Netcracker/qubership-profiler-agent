@@ -1,7 +1,7 @@
 import { FIELDS, fieldDef } from '../../filter/catalog';
 import { ANY, NONE, escapeRegex, isListOperator } from '../../filter/condition';
 import type { Condition, Operator } from '../../filter/condition';
-import { formatCondition, parseCondition } from '../../filter/grammar';
+import { formatCondition, parseCondition, readCondition } from '../../filter/grammar';
 
 // The dropdown of the filter bar for each stage of the condition being typed: field, then operator, then value
 // (CallsAlt mockup). A pure function, so the stages are testable without rendering.
@@ -129,10 +129,13 @@ export function stageView({
         action: { kind: 'field', field: name },
       }));
     if (typed !== '') {
-      // A whole condition typed at once, such as `duration>1s`.
+      // A whole condition typed at once, such as `duration>1s`. One with a bad value, such as `duration>slow`, is
+      // offered too: picking it shows the validation error and keeps the text for correcting.
       const parsed = parseCondition(typed);
-      if (parsed.ok && offered(parsed.condition.field)) {
-        const c = parsed.condition;
+      const read = parsed.ok ? parsed : readCondition(typed);
+      const typedCondition = read.ok && offered(read.condition.field) ? read.condition : null;
+      if (typedCondition !== null) {
+        const c = typedCondition;
         items.unshift({
           label: formatCondition(c),
           hint: 'Add this filter',
@@ -141,7 +144,7 @@ export function stageView({
         });
       }
       // A word searches the method name, as the old search box did.
-      if (fields.includes('method') && !parsed.ok && !typed.includes(' ')) {
+      if (fields.includes('method') && !parsed.ok && typedCondition === null && !typed.includes(' ')) {
         const c: Condition = { field: 'method', op: '=~', values: [escapeRegex(typed)] };
         items.push({
           label: `method =~ ${typed}`,

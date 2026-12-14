@@ -113,7 +113,7 @@ export function CallsHistogram({ state, fromMs, toMs, onZoom, onRetry, hideSyste
 
   // The plot renders only while the chart counts or has counted, so it always has a label.
   const label = data !== null ? `${counted(data.totals.count, 'call')} · ${counted(data.totals.errors, 'error')}` : 'Counting calls…';
-  const readout = state.kind === 'error' ? null : label;
+  const readout = state.kind === 'error' || state.kind === 'too-wide' ? null : label;
 
   const [lo, hi] = selection === null ? [0, -1] : [Math.min(selection.a, selection.b), Math.max(selection.a, selection.b)];
 
@@ -142,7 +142,14 @@ export function CallsHistogram({ state, fromMs, toMs, onZoom, onRetry, hideSyste
         ) : null}
         {hoverText !== null && !collapsed ? <span className={`${styles.hover} pf-mono`}>{hoverText}</span> : null}
       </div>
-      {collapsed ? null : state.kind === 'error' ? (
+      {collapsed ? null : state.kind === 'too-wide' ? (
+        <Alert
+          type="info"
+          showIcon
+          title="The query is too wide to count. Shorten the time range or add a filter to see the chart."
+          description={state.message}
+        />
+      ) : state.kind === 'error' ? (
         <Alert
           type="error"
           showIcon
@@ -203,7 +210,7 @@ export function CallsHistogram({ state, fromMs, toMs, onZoom, onRetry, hideSyste
           </div>
           {data?.partial ? (
             <Typography.Text type="warning" className={styles.note}>
-              Some sources did not answer, so the counts may be low.
+              The result is incomplete, so the counts may be low.
             </Typography.Text>
           ) : null}
           {hideSystem ? (

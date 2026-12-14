@@ -3,7 +3,8 @@ import { isRetentionClass } from '../api/types';
 import type { RetentionClass } from '../api/types';
 import { parseDurationMs, parseDurationRange } from '../calls/duration-filter';
 import type { NamespaceNode } from '../discovery/group-pods';
-import { ANY, NONE, regexLiteral } from './condition';
+import { fieldDef } from './catalog';
+import { isPresenceMarker, regexLiteral } from './condition';
 import type { Condition, Operator } from './condition';
 import type { PodSelection } from './legacy';
 
@@ -55,6 +56,8 @@ export interface SkippedCondition {
 export interface Translation {
   /** Null while a namespace, service, or pod condition waits for the /pods data. */
   params: TranslatedParams | null;
+  /** True when the pods sent depend on the /pods data, so a failed or partial /pods changes them. */
+  needsPods: boolean;
   /** The conditions that were not sent, each with the reason. */
   skipped: SkippedCondition[];
   /** True when the namespace, service, and pod conditions match no pod in the window. */
@@ -94,11 +97,30 @@ function selectionTuples(selection: PodSelection, namespaces: readonly Namespace
   return [...pods, ...fromServices];
 }
 
+/**
+ * The pods that namespace, service, and pod conditions spell out, when there is at least one condition on each of
+ * the three fields: every combination of their values. Null when a field has no condition, so the pods come from
+ * the /pods data. A saved link to one pod thus needs no /pods, and a pod that a partial /pods leaves out is still sent.
+ */
+function spelledTuples(identity: readonly Condition[]): PodTuple[] | null {
+  const columns: string[][] = [];
+  for (const field of IDENTITY_FIELDS) {
+    const own = identity.filter((c) => c.field === field);
+    if (own.length === 0) return null;
+    columns.push([...new Set(own[0]!.values)].filter((v) => own.every((c) => c.values.includes(v))));
+  }
+  const [namespaces, services, pods] = columns as [string[], string[], string[]];
+  return namespaces.flatMap((namespace) =>
+    services.flatMap((service) => pods.map((pod) => ({ tuple: `${namespace}/${service}/${pod}`, namespace, service, pod }))),
+  );
+}
+
 /** Why one condition cannot be sent, or null when it can. */
 function valueReason(c: Condition): string | null {
   if (unsupportedReason(c.field, c.op) !== null) return UNSUPPORTED_REASON;
   if (c.values.length === 0) return `The filter ${c.field} ${c.op} needs a value.`;
-  if (c.values.some((v) => v === NONE || v === ANY)) return `The backend cannot match ${c.field} ${c.op} None or Any yet.`;
+  const optional = fieldDef(c.field)?.optional ?? false;
+  if (c.values.some((v) => isPresenceMarker(v, c.op, optional))) return `The backend cannot match ${c.field} ${c.op} None or Any yet.`;
   if (c.field === 'error' && c.values[0] !== 'true') return 'Only error=true can be sent until the backend takes filters.';
   if (c.field === 'retention_class' && !c.values.every(isRetentionClass)) return UNSUPPORTED_REASON;
   if (c.field === 'method' && regexLiteral(c.values[0]!) === null) {
@@ -185,9 +207,12 @@ export function translateConditions(
   if (classes !== null) params.retentionClasses = classes;
 
   const contradiction = (minMs !== null && maxMs !== null && minMs > maxMs) || (classes !== null && classes.length === 0);
-  if (identity.length === 0 && selection === null) return { params, skipped, noPods: false, contradiction };
-  const candidates = selection !== null ? selectionTuples(selection, namespaces) : namespaces && allPodTuples(namespaces);
-  if (candidates === null) return { params: null, skipped, noPods: false, contradiction };
+  if (identity.length === 0 && selection === null) return { params, skipped, needsPods: false, noPods: false, contradiction };
+  const spelled = selection === null ? spelledTuples(identity) : null;
+  const needsPods = selection !== null ? selection.services.length > 0 : spelled === null;
+  const candidates =
+    selection !== null ? selectionTuples(selection, namespaces) : (spelled ?? (namespaces && allPodTuples(namespaces)));
+  if (candidates === null) return { params: null, skipped, needsPods, noPods: false, contradiction };
   const pods = candidates.filter((p) => identity.every((c) => c.values.includes(p[c.field as IdentityField]))).map((p) => p.tuple);
-  return { params: { ...params, pods }, skipped, noPods: pods.length === 0, contradiction };
+  return { params: { ...params, pods }, skipped, needsPods, noPods: pods.length === 0, contradiction };
 }

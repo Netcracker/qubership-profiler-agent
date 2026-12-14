@@ -44,6 +44,17 @@ describe('capabilitiesOf', () => {
     expect(b.conditionReason({ field: 'trace_id', op: '=', values: ['None'] })).toBeNull();
   });
 
+  it('rejects None and Any with = and != on a field every call has', () => {
+    const b = capabilitiesOf({ ...STAGE_A, fields: { service: ['=', '!=', 'in'] }, special_values: ['None', 'Any'] });
+    expect(b.conditionReason({ field: 'service', op: '=', values: ['None'] })).toBe(
+      'Every call has a service, so it cannot be compared with None.',
+    );
+    expect(b.conditionReason({ field: 'service', op: '!=', values: ['Any'] })).toBe(
+      'Every call has a service, so it cannot be compared with Any.',
+    );
+    expect(b.conditionReason({ field: 'service', op: 'in', values: ['None'] })).toBeNull();
+  });
+
   it('reports the condition reason before the value check', () => {
     expect(caps.conditionReason({ field: 'service', op: '!=', values: ['None'] })).toBe(
       'This backend does not support != on service.',

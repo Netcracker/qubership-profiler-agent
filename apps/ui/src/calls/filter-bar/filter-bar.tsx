@@ -64,6 +64,15 @@ export interface FilterBarProps {
   /** Ctrl+Enter or Cmd+Enter in the input. */
   onRun?: () => void;
   placeholder?: string;
+  /** The accessible name of the input, which names what the bar filters. */
+  label?: string;
+  /**
+   * Why the values of a field could not be loaded, or null when they could. The value list shows it with a Retry
+   * button, instead of looking as if the field had no values.
+   */
+  valuesError?: (field: string) => string | null;
+  /** Loads the values again; the Retry button of `valuesError` calls it. */
+  onRetryValues?: () => void;
 }
 
 const ALL_SUPPORTED: SupportedPredicate = () => null;
@@ -89,6 +98,9 @@ export function FilterBar({
   placeholder,
   valueNote,
   onValueField,
+  label = 'Filter calls',
+  valuesError,
+  onRetryValues,
 }: FilterBarProps) {
   const listed = fields ?? ALL_FIELDS;
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
@@ -185,8 +197,9 @@ export function FilterBar({
       : view.stage === 'op'
         ? 'Operator'
         : 'Value';
+  const valuesProblem = view.stage === 'value' && draft.field !== null ? (valuesError?.(draft.field) ?? null) : null;
   // A value note, such as "Loading values…", keeps the list open while there is nothing to pick yet.
-  const showList = open && (items.length > 0 || error !== null || view.note !== undefined);
+  const showList = open && (items.length > 0 || error !== null || view.note !== undefined || valuesProblem !== null);
   const optionId = (i: number): string => `${listId}-option-${i}`;
 
   return (
@@ -257,7 +270,7 @@ export function FilterBar({
       <input
         className={`${styles.input}${error === null ? '' : ` ${styles.inputError}`}`}
         role="combobox"
-        aria-label="Filter calls"
+        aria-label={label}
         aria-expanded={showList}
         aria-controls={listId}
         aria-autocomplete="list"
@@ -301,6 +314,22 @@ export function FilterBar({
           {error !== null ? (
             <div className={styles.error} role="alert">
               {error}
+            </div>
+          ) : null}
+          {valuesProblem !== null ? (
+            <div className={styles.valuesError} role="alert">
+              <span>{valuesProblem}</span>
+              {onRetryValues !== undefined ? (
+                <button
+                  type="button"
+                  className={styles.retry}
+                  // Keep the focus in the input, as the options do.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={onRetryValues}
+                >
+                  Retry
+                </button>
+              ) : null}
             </div>
           ) : null}
           <div id={listId} role="listbox" aria-label={view.title} className={styles.list}>

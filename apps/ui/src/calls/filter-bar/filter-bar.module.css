@@ -168,6 +168,28 @@
   color: var(--pf-color-crit);
 }
 
+.valuesError {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 12px;
+  color: var(--pf-color-crit);
+}
+
+.retry {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pf-color-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.retry:hover {
+  text-decoration: underline;
+}
+
 .list {
   max-height: 300px;
   overflow-y: auto;

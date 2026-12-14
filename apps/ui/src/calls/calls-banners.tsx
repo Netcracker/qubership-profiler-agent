@@ -2,6 +2,7 @@ import { Alert, Button, Space, Tag, Typography } from 'antd';
 
 import type { ProblemDetails } from '../api/types';
 import type { Condition } from '../filter/condition';
+import { formatMs, parseDurationRange } from './duration-filter';
 import { formatBytes } from './format';
 
 // The 09 §5 states, each naming what happened and the one action that
@@ -15,10 +16,19 @@ interface TooWideBannerProps {
   onApply: (next: Condition[]) => void;
 }
 
-const withDuration = (conditions: readonly Condition[], value: string): Condition[] => [
-  ...conditions.filter((c) => c.field !== 'duration'),
-  { field: 'duration', op: '>', values: [value] },
-];
+/**
+ * Replaces the lower duration bounds with `duration > value` and keeps the upper ones, so the retry stays inside the
+ * range the query asked for. A `between` range keeps its upper end as `duration <=`.
+ */
+function withDuration(conditions: readonly Condition[], value: string): Condition[] {
+  const rest = conditions.flatMap((c): Condition[] => {
+    if (c.field !== 'duration' || c.op === '<' || c.op === '<=') return [c];
+    if (c.op !== 'between') return [];
+    const range = parseDurationRange(c.values[0] ?? '');
+    return range === null ? [] : [{ field: 'duration', op: '<=', values: [formatMs(range.maxMs)] }];
+  });
+  return [...rest, { field: 'duration', op: '>', values: [value] }];
+}
 
 const withoutField = (conditions: readonly Condition[], field: string): Condition[] =>
   conditions.filter((c) => c.field !== field);
@@ -56,14 +66,14 @@ export function TooWideBanner({ problem, conditions, onApply }: TooWideBannerPro
       // Narrows the scan to the long-duration and error retention classes
       // (02 §2.3.2: error_only already prunes to any_error/corrupted, so this
       // stays a retention_class filter rather than also setting error_only —
-      // that would drop the long_clean matches this chip is meant to keep).
+      // that would drop the long_clean and huge_clean matches this chip is meant to keep).
       <Button
         key="long"
         size="small"
         onClick={() =>
           onApply([
             ...withoutField(conditions, 'retention_class'),
-            { field: 'retention_class', op: 'in', values: ['long_clean', 'any_error'] },
+            { field: 'retention_class', op: 'in', values: ['long_clean', 'huge_clean', 'any_error'] },
           ])
         }
       >

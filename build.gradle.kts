@@ -22,7 +22,7 @@ val buildVersion = "profiler".v + (if (buildParameters.release) "" else "-SNAPSH
 println("Building Profiler $buildVersion")
 
 jacoco {
-    toolVersion = "0.8.15"
+    toolVersion = "0.8.16"
     providers.gradleProperty("jacoco.version")
         .takeIf { it.isPresent }
         ?.let { toolVersion = it.get() }
@@ -93,6 +93,8 @@ dependencies {
     nmcpAggregation(projects.plugins.mysql)
     nmcpAggregation(projects.plugins.ocelot)
     nmcpAggregation(projects.plugins.opensearch)
+    nmcpAggregation(projects.plugins.opentelemetry)
+    nmcpAggregation(projects.plugins.opentelemetryJavaagent)
     nmcpAggregation(projects.plugins.postgresql)
     nmcpAggregation(projects.plugins.quartz)
     nmcpAggregation(projects.plugins.rabbitmq)

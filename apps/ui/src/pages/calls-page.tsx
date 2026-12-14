@@ -162,6 +162,19 @@ export function CallsPage() {
     [suggestions, podValues],
   );
   const valueNote = useCallback((field: string) => suggestionNote(suggestions, field), [suggestions]);
+  // A failed /pods leaves the namespace, service, and pod values empty; the value list says why and offers Retry,
+  // even while no such filter is applied and the page shows no /pods alert. Values from /stats do not need /pods,
+  // unless an old link's selection waits for it.
+  const podsError = podsState.kind === 'error' ? podsState.message : null;
+  const valuesError = useCallback(
+    (field: string) => {
+      const fromStats = !!caps?.canGroupBy(field) && draftPods !== null;
+      return podsError !== null && !fromStats && ['namespace', 'service', 'pod'].includes(field)
+        ? `Cannot load the ${field} values from /pods: ${podsError}`
+        : null;
+    },
+    [podsError, caps, draftPods],
+  );
 
   // The call param names of the window join the field list, so a tag such as `user.tenant` need not be typed; the bar
   // still takes a param name the list leaves out, typed by hand.
@@ -222,6 +235,9 @@ export function CallsPage() {
     return { fromMs, toMs, filters, pods, groupBy: 'time', buckets: HISTOGRAM_BUCKETS };
   }, [filter, caps]);
   const { state: statsState, refetch: refetchStats } = useStats(statsQuery);
+  // When /calls is too wide as well, its banner explains that, so the chart speaks only beside a loaded table.
+  const showHistogram =
+    statsState.kind !== 'idle' && statsState.kind !== 'hidden' && (statsState.kind !== 'too-wide' || state.kind === 'ready');
 
   const commitSearch = (next: CallsSearchState): void => setSearchParams(callsSearchToParams(next));
 
@@ -331,6 +347,8 @@ export function CallsPage() {
                   onValueField={setValueField}
                   fields={fields}
                   params
+                  valuesError={valuesError}
+                  onRetryValues={refetchPods}
                   onRun={run}
                 />
               </div>
@@ -348,7 +366,7 @@ export function CallsPage() {
             />
           </div>
         </ConfigProvider>
-        {search.fromMs !== null && search.toMs !== null && statsState.kind !== 'idle' && statsState.kind !== 'hidden' ? (
+        {search.fromMs !== null && search.toMs !== null && showHistogram ? (
           <CallsHistogram
             state={statsState}
             fromMs={search.fromMs}
@@ -439,6 +457,7 @@ export function CallsPage() {
               virtual={VIRTUAL}
               footer={footer}
               sortNote={sortNote}
+              sortBy={search.order}
             />
           )
         ) : null}
