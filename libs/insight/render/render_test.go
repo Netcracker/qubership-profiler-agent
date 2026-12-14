@@ -276,6 +276,28 @@ func TestHotspotsLeavesOutTheShareOfOverlappingGroups(t *testing.T) {
 	assert.Contains(t, b.String(), "No SHARE: a call with several user.tenant values counts in each value's group.")
 }
 
+// TestHotspotsLeavesOutTheShareWhenCallsFallIntoNoGroup pins that SHARE needs
+// every matching call in a row: with a 100 ms endpoint call and a 900 ms call
+// without an endpoint, the one row would read 100% for a tenth of the time.
+func TestHotspotsLeavesOutTheShareWhenCallsFallIntoNoGroup(t *testing.T) {
+	res := insight.HotspotsResult{
+		Window: window, GroupBy: "endpoint", Order: insight.OrderDurationSumDesc, Distinct: 2,
+		Totals: insight.StatsTotals{Count: 3},
+		Groups: []insight.StatsRow{{Key: "GET /a", StatsValues: insight.StatsValues{Count: 1, DurationMsSum: 75}}},
+		Other:  &insight.StatsValues{Count: 1, DurationMsSum: 25},
+	}
+	var b bytes.Buffer
+	require.NoError(t, render.Hotspots(&b, res))
+	assert.NotContains(t, b.String(), "%")
+	assert.Contains(t, b.String(), "No SHARE: the groups count 2 of the 3 matching calls")
+
+	res.Totals.Count = 2
+	b.Reset()
+	require.NoError(t, render.Hotspots(&b, res))
+	assert.Contains(t, b.String(), "75%", "with every call in a row, other included, SHARE is back")
+	assert.NotContains(t, b.String(), "No SHARE")
+}
+
 // TestEmptyGroupingIsNotAnEmptyWindow pins that calls without a value of the
 // grouping read as such, not as "No calls match", which the totals contradict.
 func TestEmptyGroupingIsNotAnEmptyWindow(t *testing.T) {

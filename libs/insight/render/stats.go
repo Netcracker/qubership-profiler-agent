@@ -25,19 +25,9 @@ func Hotspots(w io.Writer, res insight.HotspotsResult) error {
 		writeNotes(out, res.Notes)
 		return out.err
 	}
-	// SHARE divides by the sum of the rows. A call with several values of a
-	// multi-valued grouping counts in each value's row, so that sum is not
-	// the window's time, and SHARE stays empty.
-	var allMs int64
-	if model.IsSingleValued(res.GroupBy) {
-		for _, g := range res.Groups {
-			allMs += g.DurationMsSum
-		}
-		if res.Other != nil {
-			allMs += res.Other.DurationMsSum
-		}
-	} else {
-		out.printf("No SHARE: a call with several %s values counts in each value's group.\n", res.GroupBy)
+	allMs, noShare := shareBase(res)
+	if noShare != "" {
+		out.printf("No SHARE: %s.\n", noShare)
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', tabwriter.AlignRight)
 	rows := &errWriter{w: tw}
@@ -64,6 +54,31 @@ func Hotspots(w io.Writer, res insight.HotspotsResult) error {
 	}
 	writeNotes(out, res.Notes)
 	return out.err
+}
+
+// shareBase returns the duration SHARE divides by, the sum of the rows, or
+// the reason that sum is not the time of all the matching calls. A call with
+// several values of a multi-valued grouping counts in each value's row, and a
+// call without a value (no endpoint, say) counts in none. The totals carry no
+// duration, so a call count short of the totals is what shows missing time.
+func shareBase(res insight.HotspotsResult) (allMs int64, noShare string) {
+	if !model.IsSingleValued(res.GroupBy) {
+		return 0, fmt.Sprintf("a call with several %s values counts in each value's group", res.GroupBy)
+	}
+	var calls int64
+	for _, g := range res.Groups {
+		allMs += g.DurationMsSum
+		calls += g.Count
+	}
+	if res.Other != nil {
+		allMs += res.Other.DurationMsSum
+		calls += res.Other.Count
+	}
+	if calls != res.Totals.Count {
+		return 0, fmt.Sprintf("the groups count %d of the %d matching calls, so their sum is not all the time in the window",
+			calls, res.Totals.Count)
+	}
+	return allMs, ""
 }
 
 // Timeline prints a timeline result, one line per bucket.
