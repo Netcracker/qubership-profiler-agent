@@ -5,6 +5,4 @@ metadata:
   labels:
     {{- include "profiler-backend.labels" (dict "root" . "component" "config") | nindent 4 }}
 data:
-  s3-endpoint: {{ include "profiler-backend.s3Endpoint" . | quote }}
-  s3-bucket: {{ .Values.s3.bucket | quote }}
-  s3-path-prefix: {{ .Values.s3.pathPrefix | quote }}
+  {{- include "profiler-backend.configData" . | nindent 2 }}

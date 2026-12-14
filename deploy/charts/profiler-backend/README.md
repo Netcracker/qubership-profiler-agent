@@ -106,16 +106,21 @@ and use that repository as the Application source.
 
 The subchart keeps the Secrets it generates, `<release>-seaweedfs-s3-secret` and `<release>-seaweedfs-sftp-secret`,
 after `helm uninstall` and after a switch to an external S3 store. The first one holds the inline S3 key pairs. Once the
-release no longer uses SeaweedFS, list the Secrets by label, check the names, and delete them:
+release no longer uses SeaweedFS:
 
-```bash
-selector=app.kubernetes.io/name=seaweedfs,app.kubernetes.io/instance=<release>
-kubectl --context <kubeconfig-context> -n <namespace> get secret -l "$selector"
-kubectl --context <kubeconfig-context> -n <namespace> delete secret -l "$selector"
-```
+1. List the candidates. The names differ from the ones above if you set `seaweedfs.fullnameOverride` or
+   `seaweedfs.nameOverride`, or if the release name contains `seaweedfs`.
 
-Secrets that you created yourself, such as the ones in `existingSecret` and `existingConfigSecret`, do not match unless
-you gave them the same labels.
+   ```bash
+   kubectl --context <kubeconfig-context> -n <namespace> get secret | grep -E -- '-(s3|sftp)-secret'
+   ```
+
+2. Delete the generated Secrets by name. Keep any Secret that your values reference, for example in
+   `s3.auth.existingSecret`. Do not delete by label: your own Secrets can carry the same labels.
+
+   ```bash
+   kubectl --context <kubeconfig-context> -n <namespace> delete secret <s3-secret-name> <sftp-secret-name>
+   ```
 
 ### Upgrade from the built-in MinIO
 
@@ -127,6 +132,8 @@ Deployment together with its emptyDir, so copy any objects you need to another S
    and repeat the `s3.auth` key pair under `seaweedfs.s3.credentials.admin`.
 3. Run `helm upgrade` with your values file. If you reuse the values of the release, pass `--reset-then-reuse-values`
    and `--set minio.enabled=false`. `--reuse-values` omits the new defaults, so the render fails.
+
+The upgrade restarts the collector, the query service, and the `maintain` Deployment, because the S3 endpoint changes.
 
 ## PVC annotations
 

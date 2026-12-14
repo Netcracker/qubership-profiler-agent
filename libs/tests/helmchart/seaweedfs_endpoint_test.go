@@ -285,6 +285,39 @@ func TestSeaweedfsGatewayRequiresCredentials(t *testing.T) {
 	}
 }
 
+// TestS3ConfigChangeRollsWorkloads checks that a changed S3 setting changes the
+// pod template of every long-running workload that reads it from the
+// ConfigMap. Without that the pods keep the old endpoint until something else
+// restarts them.
+func TestS3ConfigChangeRollsWorkloads(t *testing.T) {
+	checksum := regexp.MustCompile(`(?m)^        checksum/config: ([0-9a-f]{64})\r?$`)
+	checksums := func(t *testing.T, args ...string) map[string]string {
+		out := renderChart(t, append([]string{"--set", "maintain.mode=deployment"}, args...)...)
+		got := map[string]string{}
+		for _, doc := range strings.Split(out, "\n---\n") {
+			for _, name := range []string{"collector-statefulset", "query-deployment", "maintain-deployment"} {
+				if !strings.Contains(doc, "/templates/"+name+".yaml\n") {
+					continue
+				}
+				m := checksum.FindStringSubmatch(doc)
+				require.NotNil(t, m, "%s must carry the config checksum", name)
+				got[name] = m[1]
+			}
+		}
+		require.Len(t, got, 3)
+		return got
+	}
+	base := checksums(t)
+	assert.Equal(t, base, checksums(t, "--set", "image.tag=other"), "other values must not change the checksum")
+	for _, arg := range []string{"s3.endpoint=http://other.test:9000", "s3.bucket=other", "s3.pathPrefix=other"} {
+		t.Run(arg, func(t *testing.T) {
+			for name, sum := range checksums(t, "--set", arg) {
+				assert.NotEqual(t, base[name], sum, "%s must roll", name)
+			}
+		})
+	}
+}
+
 // TestDevValuesKeepSeaweedfsPod checks that two renders of the dev values give
 // the same SeaweedFS Deployment. Its pod template carries a checksum of the S3
 // identities, so a generated key pair would replace the pod, and its emptyDir,

@@ -216,6 +216,21 @@ explicitly. Same fail-fast as the Ingress host above (PR 708 review #11). */}}
 {{- end -}}
 {{- end -}}
 
+{{/* Data of the shared ConfigMap: the S3 connection settings */}}
+{{- define "profiler-backend.configData" -}}
+s3-endpoint: {{ include "profiler-backend.s3Endpoint" . | quote }}
+s3-bucket: {{ .Values.s3.bucket | quote }}
+s3-path-prefix: {{ .Values.s3.pathPrefix | quote }}
+{{- end -}}
+
+{{/*
+Pod annotation that rolls a long-running workload when the ConfigMap data
+changes: the pods read it as env, which a running container never reloads.
+*/}}
+{{- define "profiler-backend.configChecksum" -}}
+checksum/config: {{ include "profiler-backend.configData" . | sha256sum }}
+{{- end -}}
+
 {{/*
 S3 connection env shared by all three workloads: endpoint, bucket, and the
 per-deployment key prefix, all from the ConfigMap (04 §6).
