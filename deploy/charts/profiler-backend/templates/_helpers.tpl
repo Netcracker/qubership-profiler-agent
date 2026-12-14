@@ -224,11 +224,20 @@ s3-path-prefix: {{ .Values.s3.pathPrefix | quote }}
 {{- end -}}
 
 {{/*
-Pod annotation that rolls a long-running workload when the ConfigMap data
-changes: the pods read it as env, which a running container never reloads.
+Pod annotation that rolls a long-running workload when its S3 settings change.
+The process reads the ConfigMap env, the mounted key pair, and the CA bundle
+only at startup. The content of an existing Secret is unknown at render time,
+so a change there needs a manual restart.
 */}}
 {{- define "profiler-backend.configChecksum" -}}
-checksum/config: {{ include "profiler-backend.configData" . | sha256sum }}
+{{- $inputs := list (include "profiler-backend.configData" .) -}}
+{{- if not .Values.s3.auth.existingSecret -}}
+{{- $inputs = concat $inputs (list .Values.s3.auth.accessKey .Values.s3.auth.secretKey) -}}
+{{- end -}}
+{{- if not .Values.s3.tls.existingSecret -}}
+{{- $inputs = append $inputs .Values.s3.tls.caCert -}}
+{{- end -}}
+checksum/config: {{ toJson $inputs | sha256sum }}
 {{- end -}}
 
 {{/*

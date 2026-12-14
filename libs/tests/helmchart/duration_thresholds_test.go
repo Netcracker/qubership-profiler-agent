@@ -89,6 +89,16 @@ func renderChart(t *testing.T, extraArgs ...string) string {
 // returns helm's combined output and its error instead of failing the test.
 func renderChartE(t *testing.T, extraArgs ...string) (string, error) {
 	t.Helper()
+	return helmTemplate(t, append([]string{
+		"--set", "s3.endpoint=http://s3.test:9000",
+		"--set", "s3.auth.accessKey=test",
+		"--set", "s3.auth.secretKey=test",
+	}, extraArgs...)...)
+}
+
+// helmTemplate renders the chart with the given arguments and nothing else.
+func helmTemplate(t *testing.T, args ...string) (string, error) {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("helm is not installed; the chart render checks run where it is")
@@ -96,13 +106,7 @@ func renderChartE(t *testing.T, extraArgs ...string) (string, error) {
 	chart, err := chartDir()
 	require.NoError(t, err)
 	require.NoError(t, prepareDependencies())
-	args := append([]string{
-		"template", "render-test", chart,
-		"--set", "s3.endpoint=http://s3.test:9000",
-		"--set", "s3.auth.accessKey=test",
-		"--set", "s3.auth.secretKey=test",
-	}, extraArgs...)
-	out, err := exec.Command(helm, args...).CombinedOutput()
+	out, err := exec.Command(helm, append([]string{"template", "render-test", chart}, args...)...).CombinedOutput()
 	return string(out), err
 }
 

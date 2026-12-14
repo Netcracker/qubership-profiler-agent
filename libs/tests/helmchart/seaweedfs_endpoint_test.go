@@ -286,9 +286,8 @@ func TestSeaweedfsGatewayRequiresCredentials(t *testing.T) {
 }
 
 // TestS3ConfigChangeRollsWorkloads checks that a changed S3 setting changes the
-// pod template of every long-running workload that reads it from the
-// ConfigMap. Without that the pods keep the old endpoint until something else
-// restarts them.
+// pod template of every long-running workload that uses it. The process reads
+// these settings only at startup, so without a restart it keeps the old ones.
 func TestS3ConfigChangeRollsWorkloads(t *testing.T) {
 	checksum := regexp.MustCompile(`(?m)^        checksum/config: ([0-9a-f]{64})\r?$`)
 	checksums := func(t *testing.T, args ...string) map[string]string {
@@ -309,7 +308,8 @@ func TestS3ConfigChangeRollsWorkloads(t *testing.T) {
 	}
 	base := checksums(t)
 	assert.Equal(t, base, checksums(t, "--set", "image.tag=other"), "other values must not change the checksum")
-	for _, arg := range []string{"s3.endpoint=http://other.test:9000", "s3.bucket=other", "s3.pathPrefix=other"} {
+	for _, arg := range []string{"s3.endpoint=http://other.test:9000", "s3.bucket=other", "s3.pathPrefix=other",
+		"s3.auth.accessKey=other", "s3.auth.secretKey=other", "s3.tls.caCert=other"} {
 		t.Run(arg, func(t *testing.T) {
 			for name, sum := range checksums(t, "--set", arg) {
 				assert.NotEqual(t, base[name], sum, "%s must roll", name)
@@ -318,17 +318,17 @@ func TestS3ConfigChangeRollsWorkloads(t *testing.T) {
 	}
 }
 
-// TestDevValuesKeepSeaweedfsPod checks that two renders of the dev values give
-// the same SeaweedFS Deployment. Its pod template carries a checksum of the S3
+// TestDevValuesKeepSeaweedfsPod checks that the dev values render as they are,
+// without overrides, and that two renders give the same SeaweedFS Deployment. Its pod template carries a checksum of the S3
 // identities, so a generated key pair would replace the pod, and its emptyDir,
 // on every Argo CD sync. The whole output cannot be compared: the subchart
 // also renders an SFTP Secret with random passwords that no pod here mounts.
 func TestDevValuesKeepSeaweedfsPod(t *testing.T) {
 	const header = "\nkind: Deployment\nmetadata:\n  name: render-test-seaweedfs-all-in-one\n"
 	deployment := func(t *testing.T, file string) string {
-		// renderChart sets its own endpoint and s3.auth, so match them here.
-		args := append([]string{"-f", "../../../deploy/kind/" + file}, seaweedfsArgs...)
-		for _, doc := range strings.Split(renderChart(t, args...), "\n---\n") {
+		out, err := helmTemplate(t, "-f", "../../../deploy/kind/"+file)
+		require.NoError(t, err, "helm template failed: %s", out)
+		for _, doc := range strings.Split(out, "\n---\n") {
 			if strings.Contains(doc, header) {
 				return doc
 			}

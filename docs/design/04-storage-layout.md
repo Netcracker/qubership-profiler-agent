@@ -332,7 +332,7 @@ kind: ConfigMap
 metadata:
   name: profiler-backend-config
 data:
-  s3.endpoint: "https://minio.profiler.svc.cluster.local:9000"
+  s3.endpoint: "https://s3.example.com"
   s3.bucket:   "profiler-data"
   # Per-deployment key prefix (S3_PATH_PREFIX, 01 §7, §9): applied to every
   # object the backend writes and reads, so several deployments can share one
@@ -469,7 +469,7 @@ The `all` subcommand runs all three workloads in one process; dev `docker-compos
 
 ### 11.2 Dev: kind / minikube (k8s-flavored dev)
 
-Run the `profiler-backend` chart with `collector.replicas: 1`, `query.replicas: 1`, `seaweedfs.enabled: true`, default PVC size 5Gi. `PROFILER_ALLOW_K8S_ALL_MODE` stays `false`; even dev k8s uses the three-workload split to exercise the real lifecycle.
+Run `helm dependency update` on the `profiler-backend` chart, then install it with `deploy/kind/values-kind.yaml`: one collector and one query replica, a 5Gi PVC, and the SeaweedFS subchart with a matching S3 key pair. `seaweedfs.enabled: true` alone does not render, because the chart requires that pair. `PROFILER_ALLOW_K8S_ALL_MODE` stays `false`; even dev k8s uses the three-workload split to exercise the real lifecycle.
 
 ### 11.3 Production
 

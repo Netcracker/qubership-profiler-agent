@@ -56,7 +56,7 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | `image.registry` / `image.repository` / `image.tag` | `"" / profiler-backend / dev` | One image, one binary; the subcommand is the container arg. |
 | `s3.endpoint` | `""` | Required unless `seaweedfs.enabled`; `https://` enables TLS. |
 | `s3.bucket` | `profiler-data` | Created by the services on first connect. |
-| `s3.auth.existingSecret` | `""` | Secret with keys `access-key` / `secret-key`; wins over the inline pair. Production should use this. With `seaweedfs.enabled`, point `seaweedfs.s3.credentials.admin.existingSecret` at the same Secret. |
+| `s3.auth.existingSecret` | `""` | Secret with keys `access-key` / `secret-key`; wins over the inline pair. Production should use this. With `seaweedfs.enabled`, point `seaweedfs.s3.credentials.admin.existingSecret` at the same Secret. The pods read the keys only at startup, so restart the collector, the query service, and the `maintain` Deployment after you change the Secret. |
 | `s3.auth.accessKey` / `secretKey` | `""` | Renders a chart-managed Secret — dev/smoke only. |
 | `s3.auth.mountPath` | `/etc/profiler/s3` | Where every workload mounts the Secret. |
 | `s3.tls.caCert` | `""` | PEM CA bundle for a private/internal CA on the S3 endpoint. Renders a chart-managed Secret — dev/smoke only. |
@@ -124,11 +124,14 @@ release no longer uses SeaweedFS:
 
 ### Upgrade from the built-in MinIO
 
-The chart no longer has `minio.*` values, and a render with `minio.enabled=true` fails. An upgrade deletes the MinIO
-Deployment together with its emptyDir, so copy any objects you need to another S3 store first.
+The chart no longer has `minio.*` values, and a render with `minio.enabled=true` fails.
+
+**The stored objects are lost.** The built-in MinIO was a dev store on an emptyDir, and the upgrade deletes it. There is
+no supported way to move its objects: the collector records each upload as done and does not send it to the new store.
 
 1. Run `helm dependency update deploy/charts/profiler-backend`.
-2. Remove the `minio` block from your values. Set `s3.endpoint` to an external store, or set `seaweedfs.enabled: true`
+2. Remove the `minio` block from your values. For an external store, set `s3.endpoint` to its URL. For the bundled
+   SeaweedFS, clear `s3.endpoint` (set it to an empty string if you reuse release values), set `seaweedfs.enabled: true`,
    and repeat the `s3.auth` key pair under `seaweedfs.s3.credentials.admin`.
 3. Run `helm upgrade` with your values file. If you reuse the values of the release, pass `--reset-then-reuse-values`
    and `--set minio.enabled=false`. `--reuse-values` omits the new defaults, so the render fails.
