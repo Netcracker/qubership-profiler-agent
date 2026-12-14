@@ -61,6 +61,15 @@ describe('planQuery', () => {
     expect(plan.waitingForPods).toBe(true);
   });
 
+  it('does not need /pods for conditions that spell out the pod without the filter model', () => {
+    const namespace: Condition = { field: 'namespace', op: '=', values: ['payments'] };
+    const pod: Condition = { field: 'pod', op: '=', values: ['billing-1'] };
+    const plan = planQuery([namespace, service, pod], 'start_desc', null, null);
+    expect(plan.params).toEqual({ pods: ['payments/billing/billing-1'] });
+    expect(plan.needsPods).toBe(false);
+    expect(plan.waitingForPods).toBe(false);
+  });
+
   it('names why no call can match without the filter model', () => {
     const other: Condition = { field: 'service', op: '=', values: ['orders'] };
     expect(planQuery([other], 'start_desc', null, NAMESPACES).noMatch).toBe(
