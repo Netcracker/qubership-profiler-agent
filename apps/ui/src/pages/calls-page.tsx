@@ -21,6 +21,9 @@ import { CONTROL_HEIGHT_STYLE, CONTROL_THEME } from '../calls/control-height';
 import { FilterBar } from '../calls/filter-bar/filter-bar';
 import type { PresetToken } from '../calls/filter-bar/filter-bar';
 import { selectionTokens } from '../calls/filter-bar/selection-token';
+import { ALL_FIELDS } from '../calls/filter-bar/suggestions';
+import type { ValueSuggestion } from '../calls/filter-bar/suggestions';
+import { canListValues, suggestionNote, useParamNames, useValueSuggestions } from '../calls/filter-bar/use-value-suggestions';
 import { HIDE_SYSTEM_TOKEN, isIdleMethod } from '../calls/idle-tags';
 import { QueryControls, SortBy } from '../calls/query-controls';
 import { planQuery } from '../calls/query-plan';
@@ -33,11 +36,12 @@ import { podValueSource } from '../discovery/pod-values';
 import { usePods } from '../discovery/use-pods';
 import { browserNote, browserSupports, filterInBrowser, isBrowserCondition } from '../filter/browser';
 import { capabilitiesOf } from '../filter/capabilities';
+import { fieldDef } from '../filter/catalog';
 import type { Capabilities } from '../filter/capabilities';
 import type { Condition, Operator } from '../filter/condition';
 import { formatCondition } from '../filter/grammar';
 import type { PodSelection } from '../filter/legacy';
-import { unsupportedReason } from '../filter/translate';
+import { selectionPods, unsupportedReason } from '../filter/translate';
 import { HeaderSlot } from '../shell/header-slot';
 import { CALLS_URL_LENGTH_LIMIT, callsQueryUrlLength } from '../api/endpoints';
 import { useConfig } from '../api/use-config';
@@ -130,16 +134,54 @@ export function CallsPage() {
   // namespace, service, and pod conditions to pod tuples.
   const { state: podsState, refetch: refetchPods } = usePods(search.fromMs, search.toMs);
   const namespaces = podsState.kind === 'ready' ? podsState.namespaces : null;
-  const values = useMemo(() => podValueSource(namespaces), [namespaces]);
+  const podValues = useMemo(() => podValueSource(namespaces), [namespaces]);
+
+  // Value suggestions come from /stats when the backend groups by the field, with the other draft conditions, and
+  // from /pods otherwise (redesign plan §4.3). The bar says which field it lists values for.
+  const [valueField, setValueField] = useState<string | null>(null);
+  // An old link's selection narrows the values as it narrows the query.
+  const draftPods = useMemo(
+    () => (draft.selection === null ? undefined : selectionPods(draft.selection, namespaces)),
+    [draft.selection, namespaces],
+  );
+  const suggestions = useValueSuggestions({
+    field: valueField,
+    fromMs: search.fromMs,
+    toMs: search.toMs,
+    conditions: draft.conditions,
+    pods: draftPods,
+    caps,
+  });
+  // An old link's selection that waits for /pods holds the /stats request back, so the values come from /pods too.
+  const fromStats = useCallback((field: string) => canListValues(field, caps) && draftPods !== null, [caps, draftPods]);
+  const values = useCallback(
+    (field: string): readonly ValueSuggestion[] => {
+      if (!fromStats(field)) return podValues(field);
+      return suggestions?.kind === 'ready' && suggestions.field === field ? suggestions.values : [];
+    },
+    [fromStats, suggestions, podValues],
+  );
+  const valueNote = useCallback((field: string) => suggestionNote(suggestions, field), [suggestions]);
+
   // A failed /pods leaves the namespace, service, and pod values empty; the value list says why and offers Retry,
-  // even while no such filter is applied and the page shows no /pods alert.
+  // even while no such filter is applied and the page shows no /pods alert. Values from /stats do not need /pods,
+  // unless an old link's selection waits for it.
   const podsError = podsState.kind === 'error' ? podsState.message : null;
   const valuesError = useCallback(
     (field: string) =>
-      podsError !== null && ['namespace', 'service', 'pod'].includes(field)
+      podsError !== null && !fromStats(field) && ['namespace', 'service', 'pod'].includes(field)
         ? `Cannot load the ${field} values from /pods: ${podsError}`
         : null,
-    [podsError],
+    [podsError, fromStats],
+  );
+
+  // The call param names of the window join the field list, so a tag such as `user.tenant` need not be typed; the bar
+  // still takes a param name the list leaves out, typed by hand.
+  const [fieldsListed, setFieldsListed] = useState(false);
+  const paramNames = useParamNames(search.fromMs, search.toMs, caps, fieldsListed);
+  const fields = useMemo(
+    () => [...ALL_FIELDS, ...paramNames.filter((name) => fieldDef(name)?.kind === 'param')],
+    [paramNames],
   );
 
   const plan = useMemo(
@@ -301,6 +343,11 @@ export function CallsPage() {
                   tokenNote={tokenNote}
                   tokenReason={tokenReason}
                   values={values}
+                  valueNote={valueNote}
+                  onValueField={setValueField}
+                  onFieldList={setFieldsListed}
+                  fields={fields}
+                  params
                   valuesError={valuesError}
                   onRetryValues={refetchPods}
                   onRun={run}

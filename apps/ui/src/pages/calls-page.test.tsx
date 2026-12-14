@@ -848,14 +848,16 @@ describe('CallsPage with the filter model', () => {
       renderCallsPage(`${window15m()}&${filterParam(['duration>=1s'])}`);
       await rowsLoaded();
       expect(await screen.findByText(/^[\d,]+ calls? · [\d,]+ errors?$/, undefined, { timeout: 5000 })).toBeInTheDocument();
-      const sp = stats.urls[0]!.searchParams;
-      expect(sp.get('group_by')).toBe('time');
+      const sp = stats.urls.find((u) => u.searchParams.get('group_by') === 'time')!.searchParams;
       expect(sp.get('buckets')).toBe('60');
       expect(sp.getAll('filter')).toEqual(['duration>=1s']);
     } finally {
       stats.stop();
     }
   });
+
+  /** The histogram's /stats requests, without those of the bar's suggestions. */
+  const histogramUrls = (stats: { urls: URL[] }): URL[] => stats.urls.filter((u) => u.searchParams.get('group_by') === 'time');
 
   it('counts the selection of an old link with the same pod tuples as /calls', async () => {
     const to = Date.now();
@@ -867,8 +869,8 @@ describe('CallsPage with the filter model', () => {
     try {
       renderCallsPage(`from=${from}&to=${to}&service=payments/billing&pod=${pinned}`);
       await rowsLoaded();
-      await waitFor(() => expect(stats.urls.length).toBeGreaterThan(0), { timeout: 5000 });
-      const pods = stats.urls[0]!.searchParams.getAll('pod');
+      await waitFor(() => expect(histogramUrls(stats).length).toBeGreaterThan(0), { timeout: 5000 });
+      const pods = histogramUrls(stats)[0]!.searchParams.getAll('pod');
       expect(pods).toContain(pinned);
       expect(pods).toEqual(calls.urls[0]!.searchParams.getAll('pod'));
     } finally {
@@ -886,15 +888,15 @@ describe('CallsPage with the filter model', () => {
     try {
       renderCallsPage('from=now-1h&to=now&order=start_desc');
       await rowsLoaded();
-      await waitFor(() => expect(stats.urls.length).toBeGreaterThan(0), { timeout: 5000 });
-      const firstTo = Number(stats.urls[0]!.searchParams.get('to'));
-      const [callsBefore, statsBefore] = [calls.urls.length, stats.urls.length];
+      await waitFor(() => expect(histogramUrls(stats).length).toBeGreaterThan(0), { timeout: 5000 });
+      const firstTo = Number(histogramUrls(stats)[0]!.searchParams.get('to'));
+      const [callsBefore, statsBefore] = [calls.urls.length, histogramUrls(stats).length];
 
       offsetMs = 60_000;
       await userEvent.click(screen.getByRole('button', { name: /Run query$/ }));
-      await waitFor(() => expect(stats.urls.length).toBeGreaterThan(statsBefore));
+      await waitFor(() => expect(histogramUrls(stats).length).toBeGreaterThan(statsBefore));
       await waitFor(() => expect(calls.urls.length).toBeGreaterThan(callsBefore));
-      const statsTo = Number(stats.urls[stats.urls.length - 1]!.searchParams.get('to'));
+      const statsTo = Number(histogramUrls(stats)[histogramUrls(stats).length - 1]!.searchParams.get('to'));
       expect(statsTo - firstTo).toBeGreaterThanOrEqual(60_000);
       expect(Number(calls.urls[calls.urls.length - 1]!.searchParams.get('to'))).toBe(statsTo);
     } finally {
@@ -959,6 +961,104 @@ describe('CallsPage with the filter model', () => {
     await rowsLoaded();
     expect(await screen.findByText('Counting the calls failed', undefined, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getAllByTitle('Open the call tree in a new tab').length).toBeGreaterThan(0);
+  });
+
+  it('suggests values with call counts from /stats', async () => {
+    const aggregate = { errors: 0, duration_ms_sum: 0, p50_ms: 0, p95_ms: 0, p99_ms: 0 };
+    server.use(
+      http.get('/api/v1/stats', ({ request }) =>
+        new URL(request.url).searchParams.get('group_by') !== 'service'
+          ? undefined
+          : HttpResponse.json({
+              group_by: 'service',
+              rows: [
+                { key: 'checkout', count: 1234, ...aggregate },
+                { key: 'billing', count: 56, ...aggregate },
+              ],
+              other: null,
+              distinct: 2,
+              totals: { count: 1290, errors: 0 },
+              approximate: false,
+              partial: false,
+              partial_reasons: [],
+            }),
+      ),
+    );
+    renderCallsPage(window15m());
+    await rowsLoaded();
+    await userEvent.click(filterBar());
+    await userEvent.type(filterBar(), 'service');
+    await userEvent.keyboard('{Enter}{Enter}');
+    const list = await screen.findByRole('listbox', { name: 'Values for service' });
+    await waitFor(
+      () => expect(within(list).getAllByRole('option').map((o) => o.textContent)).toEqual(['checkout1,234', 'billing56']),
+      { timeout: 5000 },
+    );
+  });
+
+  it('shows no /pods error for values that come from /stats', async () => {
+    server.use(http.get('/api/v1/pods', () => new HttpResponse(null, { status: 503 })));
+    renderCallsPage(window15m());
+    await rowsLoaded();
+    await userEvent.click(filterBar());
+    await userEvent.type(filterBar(), 'service');
+    await userEvent.keyboard('{Enter}{Enter}');
+    const list = await screen.findByRole('listbox', { name: 'Values for service' });
+    await waitFor(() => expect(within(list).getAllByRole('option').length).toBeGreaterThan(0), { timeout: 5000 });
+    expect(screen.queryByText(/Cannot load the service values from \/pods/)).not.toBeInTheDocument();
+  });
+
+  it('offers the param names of the window as fields, and asks for them only once the field list opens', async () => {
+    const stats = recordStats();
+    const nameUrls = (): URL[] => stats.urls.filter((u) => u.searchParams.get('group_by') === 'param_name');
+    try {
+      renderCallsPage(window15m());
+      await rowsLoaded();
+      await waitFor(() => expect(histogramUrls(stats).length).toBeGreaterThan(0), { timeout: 5000 });
+      expect(nameUrls()).toEqual([]);
+      await userEvent.click(filterBar());
+      await userEvent.type(filterBar(), 'web.');
+      await waitFor(
+        () => expect(within(screen.getByRole('listbox', { name: 'Filter by' })).getByText('web.url')).toBeInTheDocument(),
+        { timeout: 5000 },
+      );
+      expect(nameUrls()).toHaveLength(1);
+    } finally {
+      stats.stop();
+    }
+  });
+
+  it('takes a typed call parameter that the param names of the window leave out', async () => {
+    renderCallsPage(window15m());
+    await rowsLoaded();
+    await userEvent.click(filterBar());
+    await userEvent.type(filterBar(), 'zz.custom=acme{Enter}');
+    expect(screen.getByRole('button', { name: 'Remove the filter zz.custom = acme' })).toBeInTheDocument();
+  });
+
+  it('suggests values under the selection of an old link', async () => {
+    const to = Date.now();
+    const from = to - 15 * 60 * 1000;
+    const checkout = podsInRange(from, to, to).find((p) => p.namespace === 'orders' && p.service === 'checkout')!;
+    const pinned = `orders/checkout/${checkout.pod}`;
+    const calls = recordCalls();
+    const stats = recordStats();
+    try {
+      renderCallsPage(`from=${from}&to=${to}&service=payments/billing&pod=${pinned}`);
+      await rowsLoaded();
+      await userEvent.click(filterBar());
+      await userEvent.type(filterBar(), 'service');
+      await userEvent.keyboard('{Enter}{Enter}');
+      await waitFor(() => expect(stats.urls.some((u) => u.searchParams.get('group_by') === 'service')).toBe(true), {
+        timeout: 5000,
+      });
+      const sp = stats.urls.find((u) => u.searchParams.get('group_by') === 'service')!.searchParams;
+      expect(sp.getAll('pod')).toEqual(calls.urls[0]!.searchParams.getAll('pod'));
+      expect(sp.getAll('pod')).toContain(pinned);
+    } finally {
+      calls.stop();
+      stats.stop();
+    }
   });
 
   it('holds the query while /config fails and sends the conditions once it loads', async () => {
