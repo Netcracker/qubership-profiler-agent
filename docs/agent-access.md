@@ -79,8 +79,12 @@ shorthand as the CLI's `--service`. The other inputs are the CLI's flags in snak
 The Helm chart deploys the server when `mcp.enabled` is `true`:
 
 ```bash
+helm dependency update deploy/charts/profiler-backend
 helm upgrade profiler deploy/charts/profiler-backend --reset-then-reuse-values --set mcp.enabled=true
 ```
+
+`helm dependency update` downloads the SeaweedFS subchart. `helm upgrade` fails without it, even with the subchart
+disabled.
 
 Use `--reset-then-reuse-values` (Helm 3.14 or later), not `--reuse-values`: it keeps the release's overrides and also
 loads the chart's new `mcp` defaults, which `--reuse-values` would leave out of a release installed before them.

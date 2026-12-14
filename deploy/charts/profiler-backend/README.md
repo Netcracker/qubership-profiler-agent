@@ -137,6 +137,12 @@ Finish each step before you start the next one.
 3. Render the new manifests, and continue only if the command succeeds and the StatefulSet has the annotation in
    `volumeClaimTemplates`.
 
+   With Helm, first download the SeaweedFS subchart. `helm upgrade` fails without it, even with the subchart disabled:
+
+   ```bash
+   helm dependency update deploy/charts/profiler-backend
+   ```
+
    With Helm 3.14 or later:
 
    ```bash
