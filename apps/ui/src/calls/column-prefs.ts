@@ -96,8 +96,8 @@ function normalizePrefs(
 
 export function saveColumnPrefs(prefs: ColumnPrefs): void {
   try {
+    // The version 1 entry stays, so a rollback to the release before version 2 still finds its own layout.
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch {
     // Storage full or unavailable: prefs simply do not persist.
   }

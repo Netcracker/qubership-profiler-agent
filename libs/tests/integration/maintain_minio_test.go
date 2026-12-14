@@ -21,6 +21,7 @@ import (
 	"github.com/Netcracker/qubership-profiler-backend/libs/log"
 	"github.com/Netcracker/qubership-profiler-backend/libs/maintain"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query"
+	"github.com/Netcracker/qubership-profiler-backend/libs/query/budget"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/cold"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
 	storageparquet "github.com/Netcracker/qubership-profiler-backend/libs/storage/parquet"
@@ -304,20 +305,19 @@ func TestMaintainMinio(t *testing.T) {
 	// `maintain` replica as a candidate for every PK (01 §6.6, §7) or the
 	// point endpoints 404 a call the compaction absorbed.
 	coldStore := query.NewS3ObjectReader(mc.Client, "")
-	coldSource := &cold.Source{Store: coldStore}
+	readBudget := budget.New(64<<20, time.Second, budget.Hooks{})
+	coldSource := &cold.Source{Store: coldStore, Budget: readBudget}
 	target := maintainRow("pod-a", 1000, base+90_000, 300, class) // only in the compacted object now
 	targetPK := maintainRowPK(&target)
-	pointQuery := model.CallsQuery{
-		FromMs:           target.TsMs,
-		ToMs:             target.TsMs + 1,
-		RetentionClasses: []string{class},
-	}
+	pointQuery := model.CallsQuery{FromMs: target.TsMs, ToMs: target.TsMs + 1, Filters: []model.Condition{model.RetentionClassCondition(class)}}
 	disc, err := coldSource.Discover(ctx, pointQuery)
 	require.NoError(t, err)
 	require.Zero(t, disc.FailedPrefixes)
 	require.Len(t, disc.Files, 1, "only the compacted object overlaps the point window")
 	require.Equal(t, cold.MaintainReplica, disc.Files[0].Replica, "the surviving object is a maintain compaction")
-	row, ok, err := cold.FetchCall(ctx, coldStore, disc.Files, targetPK)
+	point := readBudget.NewLease()
+	defer point.Release()
+	row, ok, err := coldSource.FetchCall(ctx, disc.Files, targetPK, point, cold.TraceColumns)
 	require.NoError(t, err)
 	require.True(t, ok, "point fetch must find a PK that now lives only in the compacted object")
 	assert.Equal(t, target.TraceBlob, row.TraceBlob, "the compacted row carries its trace_blob")

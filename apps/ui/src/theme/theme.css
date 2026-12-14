@@ -141,6 +141,15 @@ body {
   letter-spacing: 0;
 }
 
+/* Code in plain markup, such as the full value of a SQL or XML parameter. The
+   browser default is the generic monospace, not the bundled font. */
+pre,
+code,
+kbd,
+samp {
+  font-family: var(--pf-font-mono);
+}
+
 /* Processing tags inherit colorInfo for their text, which reads faintly on the
    pale info fill. Swap in the darker brand blue. antd's own rule carries
    specificity 0,4,0, so `!important` is the clean way to win without matching

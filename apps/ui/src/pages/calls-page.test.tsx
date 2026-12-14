@@ -442,6 +442,18 @@ describe('CallsPage on a backend without the filter model', () => {
     }
   });
 
+  it('replaces an applied trace_id condition with the picked ID instead of adding one', async () => {
+    renderCallsPage(`${window15m()}&filter=${encodeURIComponent('trace_id=Any')}`);
+    await rowsLoaded();
+    const pick = screen.getAllByTitle(/^Filter by trace_id /)[0]!;
+    const id = pick.getAttribute('title')!.replace('Filter by trace_id ', '');
+    await userEvent.click(pick);
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(`filter=trace_id=${id}`));
+    const filters = new URLSearchParams(screen.getByTestId('location').textContent!).getAll('filter');
+    expect(filters.filter((f) => f.startsWith('trace_id'))).toEqual([`trace_id=${id}`]);
+    expect(screen.queryByRole('button', { name: 'Remove the filter trace_id = Any' })).not.toBeInTheDocument();
+  });
+
   it('keeps the loaded pages when a trace ID from a later page is picked', async () => {
     const calls = recordCalls();
     try {
@@ -506,6 +518,66 @@ describe('CallsPage on a backend without the filter model', () => {
     const alert = banner.closest('[role="alert"]');
     expect(alert).not.toBeNull();
     expect(within(alert as HTMLElement).getByText(/collector-2 timed out/)).toBeInTheDocument();
+  });
+
+  it('sends the namespace filter as pods once Retry gets the /pods that failed', async () => {
+    server.use(http.get('/api/v1/pods', () => new HttpResponse(null, { status: 503 }), { once: true }));
+    const calls = recordCalls();
+    try {
+      renderCallsPage(`${window15m()}&filter=${encodeURIComponent('namespace=payments')}`);
+      const title = await screen.findByText(/Cannot resolve the namespace, service, and pod filters/, undefined, {
+        timeout: 5000,
+      });
+      expect(calls.urls).toEqual([]);
+
+      await userEvent.click(within(title.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(calls.urls.length).toBeGreaterThan(0), { timeout: 5000 });
+      const pods = calls.urls[0]!.searchParams.getAll('pod');
+      expect(pods.length).toBeGreaterThan(0);
+      expect(pods.every((p) => p.startsWith('payments/'))).toBe(true);
+    } finally {
+      calls.stop();
+    }
+  });
+
+  it('shows a failed /pods in the namespace value list and loads the values on Retry', async () => {
+    server.use(http.get('/api/v1/pods', () => new HttpResponse(null, { status: 503 }), { once: true }));
+    renderCallsPage(`${window15m()}&order=start_desc`);
+    await rowsLoaded();
+
+    await userEvent.click(filterBar());
+    await userEvent.type(filterBar(), 'namespace{Enter}{Enter}');
+    const alert = await screen.findByText(/Cannot load the namespace values from \/pods/);
+    expect(screen.getAllByTitle('Open the call tree in a new tab').length).toBeGreaterThan(0);
+    await userEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/Cannot load the namespace values/)).not.toBeInTheDocument(), {
+      timeout: 5000,
+    });
+    expect(within(screen.getByRole('listbox')).getAllByRole('option').length).toBeGreaterThan(0);
+  });
+
+  it('sends the pod of an old pod link while /pods fails', async () => {
+    server.use(http.get('/api/v1/pods', () => new HttpResponse(null, { status: 503 })));
+    const calls = recordCalls();
+    try {
+      renderCallsPage(`${window15m()}&pod=prod/orders/orders-a`);
+      await waitFor(() => expect(calls.urls.length).toBeGreaterThan(0), { timeout: 5000 });
+      expect(calls.urls[0]!.searchParams.getAll('pod')).toEqual(['prod/orders/orders-a']);
+      expect(screen.queryByText(/Cannot resolve the namespace, service, and pod filters/)).not.toBeInTheDocument();
+    } finally {
+      calls.stop();
+    }
+  });
+
+  it('sends every retention class of a link, huge_clean included', async () => {
+    const calls = recordCalls();
+    try {
+      renderCallsPage(`${window15m()}&filter=${encodeURIComponent('retention_class in long_clean,huge_clean')}`);
+      await waitFor(() => expect(calls.urls.length).toBeGreaterThan(0), { timeout: 5000 });
+      expect(calls.urls[0]!.searchParams.getAll('retention_class')).toEqual(['long_clean', 'huge_clean']);
+    } finally {
+      calls.stop();
+    }
   });
 
   it('applies a picked period immediately, refetching calls without Run query', async () => {

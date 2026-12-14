@@ -1,4 +1,4 @@
-import { comparePk, pkToPath } from '../api/pk';
+import { comparePk, parsePkPath, pkToPath } from '../api/pk';
 import type { CallJSON, CallPK, PodEntry, RetentionClass } from '../api/types';
 import type { Condition } from '../filter/condition';
 import type { ParamGroupWire, TreeNodeWire, TreeWire } from '../msgpack/tree-wire';
@@ -315,6 +315,7 @@ export function callsPage(
   const bottomBucket = Math.floor(q.fromMs / BUCKET_MS);
   const startBucket = after !== null ? Math.floor(after.tsMs / BUCKET_MS) : topBucket;
 
+  const afterPk = after === null ? null : parsePkPath(after.pkPath);
   const out: CallJSON[] = [];
   for (let bucket = startBucket; bucket >= bottomBucket && out.length <= limit; bucket--) {
     const bucketStart = bucket * BUCKET_MS;
@@ -329,7 +330,7 @@ export function callsPage(
       if (after !== null) {
         // Seek: emit only rows strictly after the cursor position.
         if (call.ts_ms > after.tsMs) continue;
-        if (call.ts_ms === after.tsMs && pkToPath(call.pk) <= after.pkPath) continue;
+        if (call.ts_ms === after.tsMs && comparePk(call.pk, afterPk!) <= 0) continue;
       }
       if (!matches(call, q)) continue;
       out.push(call);
@@ -378,11 +379,11 @@ function orderedCallsPage(
   const key = ORDER_KEYS[field]!;
   const sign = asc ? 1 : -1;
   const all = callsInWindow(q, nowMs);
-  const cmp = (ka: number, pa: string, kb: number, pb: string): number =>
-    sign * (ka - kb) || (pa < pb ? -1 : pa > pb ? 1 : 0);
-  all.sort((a, b) => cmp(key(a), pkToPath(a.pk), key(b), pkToPath(b.pk)));
-  const start =
-    after === null ? 0 : all.findIndex((c) => cmp(key(c), pkToPath(c.pk), after.key ?? 0, after.pkPath) > 0);
+  // Ties break on the PK component by component, as the cursor does: as text, file index 12 would sort before 9.
+  const cmp = (ka: number, pa: CallPK, kb: number, pb: CallPK): number => sign * (ka - kb) || comparePk(pa, pb);
+  all.sort((a, b) => cmp(key(a), a.pk, key(b), b.pk));
+  const afterPk = after === null ? null : parsePkPath(after.pkPath);
+  const start = after === null ? 0 : all.findIndex((c) => cmp(key(c), c.pk, after.key ?? 0, afterPk!) > 0);
   const rest = start < 0 ? [] : all.slice(start);
   const page = rest.slice(0, limit);
   const last = page[page.length - 1];
@@ -436,7 +437,7 @@ const TREE_METHODS = [
   'Object com.acme.web.OrderController.handle(OrderRequest) (OrderController.java:44) [app.jar]',
 ];
 
-const TREE_PARAM_KEYS = ['sql', 'binds', 'request.id', 'node.name', 'java.thread', 'web.method', 'web.url'];
+const TREE_PARAM_KEYS = ['sql', 'binds', 'request.id', 'node.name', 'java.thread', 'web.method', 'web.url', 'trace.id'];
 
 /**
  * Deterministic merged tree for one call. Invariants the backend guarantees
@@ -557,6 +558,9 @@ export function treeForCall(call: CallJSON): TreeWire {
         : []),
       ...(call.params['web.url'] !== undefined
         ? [{ paramIdx: 6, groups: [{ value: call.params['web.url']![0]!, durationMs: call.duration_ms, executions: 1 }] }]
+        : []),
+      ...(call.params['trace.id'] !== undefined
+        ? [{ paramIdx: 7, groups: [{ value: call.params['trace.id']![0]!, durationMs: call.duration_ms, executions: 1 }] }]
         : []),
     ],
     children: [filter],

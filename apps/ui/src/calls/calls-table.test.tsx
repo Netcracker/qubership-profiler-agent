@@ -139,6 +139,30 @@ describe('CallsTable', () => {
     expect(screen.getByText('Column sort applies to the loaded rows only')).toBeInTheDocument();
   });
 
+  it('clears the column sort when a new "Sort by" order applies, and sorts again on a later header click', async () => {
+    const user = userEvent.setup();
+    const props = { loading: false, prefs: defaultColumnPrefs(), onPrefsChange: vi.fn(), virtual: false };
+    const rows = [call(1, {}), call(2, {})];
+    const order = () => screen.getAllByText(/^orders-7f9c-\d$/).map((el) => el.textContent);
+    const sortByPodDescending = async () => {
+      const header = () => screen.getAllByRole('columnheader').find((th) => th.textContent === 'Pod')!;
+      await user.click(header());
+      await user.click(header());
+    };
+    const { rerender } = render(<CallsTable {...props} rows={rows} sortBy="start_desc" />);
+
+    await sortByPodDescending();
+    expect(order()).toEqual(['orders-7f9c-2', 'orders-7f9c-1']);
+
+    // A new "Sort by" order applies: the page passes the rows in that order, and they show in it.
+    rerender(<CallsTable {...props} rows={rows} sortBy="duration_asc" />);
+    expect(order()).toEqual(['orders-7f9c-1', 'orders-7f9c-2']);
+    expect(screen.queryByText('Column sort applies to the loaded rows only')).toBeNull();
+
+    await sortByPodDescending();
+    expect(order()).toEqual(['orders-7f9c-2', 'orders-7f9c-1']);
+  });
+
   it('notes in the footer that a column sort covers the loaded rows only', async () => {
     const user = userEvent.setup();
     renderTable({ footer: <span>2 loaded</span> });

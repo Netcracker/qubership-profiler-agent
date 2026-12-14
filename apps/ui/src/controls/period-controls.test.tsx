@@ -4,7 +4,7 @@ import dayjs from 'dayjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PeriodControls } from './period-controls';
-import { BROWSER_ZONE, ZOOM_OUT_FACTOR, exprFromMs, shiftWindow, zoomWindow } from './time-range';
+import { BROWSER_ZONE, ZOOM_IN_FACTOR, ZOOM_OUT_FACTOR, exprFromMs, shiftWindow, zoomWindow } from './time-range';
 import type { DraftWindow, TimeRange } from './time-range';
 import { getZone, setZone } from '../ui/timezone';
 
@@ -177,12 +177,21 @@ describe('PeriodControls', () => {
     expect(onCommitRange).toHaveBeenCalledWith({ from: '0', to: '4000' });
   });
 
+  it('zooms in to half the width around the centre, committing absolute ms', async () => {
+    const user = userEvent.setup();
+    const { onCommitRange } = renderPicker(msRange(1000, 3000));
+
+    await user.click(screen.getByRole('button', { name: 'Zoom in time range' }));
+    expect(onCommitRange).toHaveBeenCalledWith({ from: '1500', to: '2500' });
+  });
+
   // The buttons own no arithmetic: each commits what time-range.ts computes for
   // the committed window, here an odd-width one that exercises the rounding.
   it.each([
     ['Move time range backwards', (w: DraftWindow) => shiftWindow(w, -1)],
     ['Move time range forwards', (w: DraftWindow) => shiftWindow(w, 1)],
     ['Zoom out time range', (w: DraftWindow) => zoomWindow(w, ZOOM_OUT_FACTOR)],
+    ['Zoom in time range', (w: DraftWindow) => zoomWindow(w, ZOOM_IN_FACTOR)],
   ])('"%s" commits the window that time-range.ts computes', async (name, expected) => {
     const user = userEvent.setup();
     const window: DraftWindow = { fromMs: 1_752_400_000_123, toMs: 1_752_403_600_456 };
@@ -195,10 +204,9 @@ describe('PeriodControls', () => {
     expect(onCommitRange).toHaveBeenCalledWith({ from: String(next.fromMs), to: String(next.toMs) });
   });
 
-  it('offers no zoom in: the header has shift back, shift forward, and zoom out', () => {
+  it('keeps Apply out of the header controls', () => {
     const now = Date.now();
     renderPicker(msRange(now - 3_600_000, now));
-    expect(screen.queryByRole('button', { name: 'Zoom in time range' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
   });
 
@@ -207,6 +215,7 @@ describe('PeriodControls', () => {
     expect(screen.getByRole('button', { name: 'Move time range backwards' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Move time range forwards' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Zoom out time range' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Zoom in time range' })).toBeDisabled();
   });
 
   it('shows the display zone offset beside the range', () => {

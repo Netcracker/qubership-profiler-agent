@@ -186,6 +186,8 @@ dependencies {
     installerZipElements(projects.plugins.mysql)
     installerZipElements(projects.plugins.ocelot)
     installerZipElements(projects.plugins.opensearch)
+    installerZipElements(projects.plugins.opentelemetry)
+    installerZipElements(projects.plugins.opentelemetryJavaagent)
     installerZipElements(projects.plugins.postgresql)
     installerZipElements(projects.plugins.quartz)
     installerZipElements(projects.plugins.rabbitmq)
@@ -221,6 +223,15 @@ val installerZip by tasks.registering(Zip::class) {
             }
         )
     }
+}
+
+val prepareDumpsCollectorDocker by tasks.registering(Sync::class) {
+    group = LifecycleBasePlugin.BUILD_GROUP
+    description = "Prepares the agent installer for the dumps-collector Docker image"
+    from(installerZip) {
+        rename { "installer.zip" }
+    }
+    into(layout.buildDirectory.dir("docker"))
 }
 
 // Publish installer.zip to Maven repository so users could consume

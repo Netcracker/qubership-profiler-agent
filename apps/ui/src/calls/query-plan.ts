@@ -95,7 +95,7 @@ function legacyPlan(
     skipped: t.skipped.filter((s) => !isBrowserCondition(s.condition)),
     browser,
     waitingForPods: t.params === null,
-    needsPods: conditions.some((c) => ['namespace', 'service', 'pod'].includes(c.field)) || selectionNeedsPods(selection),
+    needsPods: t.needsPods,
     noMatch,
     serverOrdered: serverCanOrder(order, LEGACY_ORDERS),
     expandsPods: true,

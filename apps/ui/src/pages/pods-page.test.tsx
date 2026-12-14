@@ -54,7 +54,7 @@ describe('PodsPage', () => {
   it('offers a period picker and a filter bar, and no rail, without any URL window', async () => {
     renderPodsPage('/pods');
     expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'Filter calls' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Filter pods' })).toBeInTheDocument();
     expect(screen.queryByRole('tree')).not.toBeInTheDocument();
     expect(document.querySelector('aside')).toBeNull();
     expect(screen.getByText('Pick a time range to see pods.')).toBeInTheDocument();
@@ -79,7 +79,7 @@ describe('PodsPage', () => {
     await waitFor(() => expect(screen.getAllByRole('row').length).toBeGreaterThan(1), { timeout: 5000 });
     expect(screen.getAllByRole('row').slice(1).some((row) => !row.textContent!.includes('/billing/'))).toBe(true);
 
-    const bar = screen.getByRole('combobox', { name: 'Filter calls' });
+    const bar = screen.getByRole('combobox', { name: 'Filter pods' });
     await userEvent.click(bar);
     await userEvent.type(bar, 'service{Enter}');
     // The table filters by pod tuples, so only = and in can be picked.
@@ -144,6 +144,7 @@ describe('PodsPage', () => {
       expect(screen.getByRole('button', { name: 'Time range' })).toHaveTextContent(/\d{4}-\d{2}-\d{2}/),
     );
     expect(screen.getByRole('button', { name: 'Time range' })).not.toHaveTextContent('Last 3 hours');
+    expect(await screen.findByText('Time range pinned to a permalink')).toBeInTheDocument();
   });
 
   it('applies a freshly picked period on a bare /pods, populating the table at once', async () => {
