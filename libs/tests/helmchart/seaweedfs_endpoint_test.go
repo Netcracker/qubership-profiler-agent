@@ -181,3 +181,94 @@ func TestSeaweedfsWithoutGatewayFailsRender(t *testing.T) {
 		})
 	}
 }
+
+// TestStorageValueChecksFailRender checks that the render stops, with a message
+// naming the key to fix, when the storage values cannot work or carry over from
+// a chart version with the built-in MinIO.
+func TestStorageValueChecksFailRender(t *testing.T) {
+	const mismatch = "seaweedfs.s3.credentials.admin must carry the same accessKey and secretKey as s3.auth"
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "access keys differ",
+			args: append(append([]string{}, seaweedfsArgs...), "--set", "seaweedfs.s3.credentials.admin.accessKey=other"),
+			want: mismatch,
+		},
+		{
+			name: "secret keys differ",
+			args: append(append([]string{}, seaweedfsArgs...), "--set", "seaweedfs.s3.credentials.admin.secretKey=other"),
+			want: mismatch,
+		},
+		{
+			// `helm upgrade --reuse-values` from a chart without the subchart
+			// leaves the key unset, and Helm then enables the subchart.
+			name: "seaweedfs.enabled is unset",
+			args: []string{"--set", "seaweedfs.enabled=null"},
+			want: "seaweedfs.enabled is not true or false",
+		},
+		{
+			name: "built-in MinIO is still enabled",
+			args: []string{"--set", "minio.enabled=true"},
+			want: "minio.* values are no longer supported",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := renderChartE(t, tt.args...)
+			require.Error(t, err, "helm template must fail: %s", out)
+			assert.Contains(t, out, tt.want)
+		})
+	}
+}
+
+// TestSeaweedfsConfigSecretSkipsCredentialCheck checks that the inline key
+// pairs are not compared when the gateway reads its identities from an
+// existing Secret.
+func TestSeaweedfsConfigSecretSkipsCredentialCheck(t *testing.T) {
+	out := renderChart(t,
+		"--set", "s3.endpoint=",
+		"--set", "seaweedfs.enabled=true",
+		"--set", "seaweedfs.allInOne.s3.existingConfigSecret=s3-config")
+	assert.Contains(t, out, "secretName: s3-config")
+}
+
+// TestSeaweedfsGatewayRequiresCredentials checks that the standalone and the
+// filer-hosted gateway mount the S3 identities by default. Without them
+// SeaweedFS accepts anonymous requests.
+func TestSeaweedfsGatewayRequiresCredentials(t *testing.T) {
+	for _, gateway := range []string{"seaweedfs.s3.enabled", "seaweedfs.filer.s3.enabled"} {
+		t.Run(gateway, func(t *testing.T) {
+			args := append(append([]string{}, seaweedfsArgs...), "--set", gateway+"=true")
+			out := renderChart(t, append(args, perComponent...)...)
+			assert.Contains(t, out, "secretName: render-test-seaweedfs-s3-secret")
+		})
+	}
+}
+
+// TestDevValuesKeepSeaweedfsPod checks that two renders of the dev values give
+// the same SeaweedFS Deployment. Its pod template carries a checksum of the S3
+// identities, so a generated key pair would replace the pod, and its emptyDir,
+// on every Argo CD sync. The whole output cannot be compared: the subchart
+// also renders an SFTP Secret with random passwords that no pod here mounts.
+func TestDevValuesKeepSeaweedfsPod(t *testing.T) {
+	const header = "\nkind: Deployment\nmetadata:\n  name: render-test-seaweedfs-all-in-one\n"
+	deployment := func(t *testing.T, file string) string {
+		// renderChart sets its own endpoint and s3.auth, so match them here.
+		args := append([]string{"-f", "../../../deploy/kind/" + file}, seaweedfsArgs...)
+		for _, doc := range strings.Split(renderChart(t, args...), "\n---\n") {
+			if strings.Contains(doc, header) {
+				return doc
+			}
+		}
+		require.Fail(t, "the subchart must render the all-in-one Deployment")
+		return ""
+	}
+	for _, file := range []string{"values-kind.yaml", "values-orbstack.yaml"} {
+		t.Run(file, func(t *testing.T) {
+			assert.Equal(t, deployment(t, file), deployment(t, file))
+		})
+	}
+}

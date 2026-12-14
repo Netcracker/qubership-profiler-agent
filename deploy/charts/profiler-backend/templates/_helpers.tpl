@@ -103,8 +103,24 @@ version changes.
 {{- printf "%s-%s:%v" ($fullname | trunc (int (sub 62 (len $suffix))) | trimSuffix "-") $suffix $port -}}
 {{- end -}}
 
+{{/*
+Stop an upgrade that carries values from a chart version with the built-in
+MinIO. Helm turns a subchart on unless its condition key is a boolean, and
+`helm upgrade --reuse-values` drops this chart's seaweedfs defaults, so without
+the second check such an upgrade installs SeaweedFS that nobody asked for.
+*/}}
+{{- define "profiler-backend.checkStorageValues" -}}
+{{- if dig "enabled" false (.Values.minio | default dict) -}}
+{{- fail "minio.* values are no longer supported: set s3.endpoint, or replace minio.enabled with seaweedfs.enabled (see \"Upgrade from the built-in MinIO\" in the chart README)" -}}
+{{- end -}}
+{{- if not (kindIs "bool" (get (.Values.seaweedfs | default dict) "enabled")) -}}
+{{- fail "seaweedfs.enabled is not true or false, so Helm would install the SeaweedFS subchart: upgrade with --reset-then-reuse-values instead of --reuse-values, or set seaweedfs.enabled explicitly" -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Effective S3 endpoint: explicit value, or the SeaweedFS subchart */}}
 {{- define "profiler-backend.s3Endpoint" -}}
+{{- include "profiler-backend.checkStorageValues" . -}}
 {{- if .Values.s3.endpoint -}}
 {{- .Values.s3.endpoint -}}
 {{- else if .Values.seaweedfs.enabled -}}

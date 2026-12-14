@@ -383,7 +383,7 @@ Operators override per-environment. Numbers are baseline for typical workloads (
 | `maintenance/` | (legacy Go maintenance) | Repurposed for new retention/compaction model (Deployment cron OR CronJob) |
 | `migration/` | Postgres schema migration | **removed**; no Postgres in the new architecture |
 | `dumps-collector/` | (independent app) | **untouched** until Stage C5 |
-| `profiler-stack/` (umbrella) | Wires Postgres + MinIO + collector + query + compactor + maintenance | Wires MinIO (optional) + collector + query + maintenance + dumps-collector |
+| `profiler-stack/` (umbrella) | Wires Postgres + MinIO + collector + query + compactor + maintenance | Wires SeaweedFS (optional, dev only) + collector + query + maintenance + dumps-collector |
 
 ### 9.1 Umbrella values (sketch)
 
@@ -431,9 +431,9 @@ maintain:
   schedule: "0 * * * *"      # for cronjob mode
   resources: { ... }
 
-minio:
-  enabled: true              # set false if external S3
-  # ... minio chart values
+seaweedfs:
+  enabled: false             # dev and smoke only; production sets global.s3.endpoint
+  # ... seaweedfs chart values
 ```
 
 ## 10. Diff against current `charts/profiler-stack/values.yaml`
@@ -469,11 +469,11 @@ The `all` subcommand runs all three workloads in one process; dev `docker-compos
 
 ### 11.2 Dev: kind / minikube (k8s-flavored dev)
 
-Run the full umbrella chart with `collector.replicas: 1`, `query.replicas: 1`, `minio.enabled: true`, default PVC size 5Gi. `PROFILER_ALLOW_K8S_ALL_MODE` stays `false`; even dev k8s uses the three-workload split to exercise the real lifecycle.
+Run the `profiler-backend` chart with `collector.replicas: 1`, `query.replicas: 1`, `seaweedfs.enabled: true`, default PVC size 5Gi. `PROFILER_ALLOW_K8S_ALL_MODE` stays `false`; even dev k8s uses the three-workload split to exercise the real lifecycle.
 
 ### 11.3 Production
 
-`collector.replicas: 2+` (sized to expected agent fan-in), MinIO either internal (`minio.enabled: true`) or external (`minio.enabled: false`, S3 endpoint set explicitly).
+`collector.replicas: 2+` (sized to expected agent fan-in), and an external S3 store: `s3.endpoint` set, `seaweedfs.enabled: false`. The SeaweedFS subchart keeps its objects on an emptyDir, so it is not for production.
 
 ## 12. What this contract does NOT cover
 
@@ -493,4 +493,4 @@ Run the full umbrella chart with `collector.replicas: 1`, `query.replicas: 1`, `
 - [x] Helm sub-chart deprecation plan (`compactor/`, `migration/`) — kept in `profiler-stack` umbrella with `enabled: false` default; removed in Stage 4 cleanup.
 - [x] `maintain.mode: cronjob` as default — accepted.
 - [x] Resource defaults (§8) — accepted as starting baseline; per-environment overrides via Helm values.
-- [x] `MinIO` chart enabled by default — accepted.
+- [x] In-cluster S3 store (SeaweedFS subchart) off by default — accepted; replaces the earlier MinIO default.

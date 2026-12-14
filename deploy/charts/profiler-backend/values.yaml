@@ -261,12 +261,17 @@ seaweedfs:
     enabled: false
   filer:
     enabled: false
+    s3:
+      # Applies when filer.s3.enabled moves the gateway into the filer.
+      enableAuth: true
   allInOne:
     enabled: true
     s3:
       enabled: true
       enableAuth: true
   s3:
+    # Applies when s3.enabled runs the gateway as a standalone Deployment.
+    enableAuth: true
     # The S3 identity the profiler workloads sign in with. Helm cannot pass
     # s3.auth to a subchart, so set the same key pair here. Without it the
     # subchart generates a random pair and every profiler request gets a 403.
@@ -274,9 +279,19 @@ seaweedfs:
       admin:
         accessKey: ""
         secretKey: ""
+      # A read-only identity the subchart always creates; the profiler does
+      # not use it. Set both keys when Argo CD or `helm template` renders the
+      # chart: with empty keys each render generates a new pair, which replaces
+      # the pod and, with it, the stored objects.
+      read:
+        accessKey: ""
+        secretKey: ""
 
 global:
   seaweedfs:
+    # Two releases in one namespace need different names here: the subchart
+    # does not add the release name.
+    serviceAccountName: seaweedfs
     # The subchart's ClusterRole grants cluster-wide write access to pods,
     # which the all-in-one pod does not use. Off, so the chart stays
     # namespace-scoped.

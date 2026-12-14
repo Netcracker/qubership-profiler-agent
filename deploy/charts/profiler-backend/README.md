@@ -81,10 +81,37 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | `maintain.schedule` | `0 * * * *` | CronJob mode. |
 | `retention.*TTL` | contract defaults | Per-class TTLs (01 §6.4) passed to maintain. |
 | `seaweedfs.enabled` | `false` | Installs the SeaweedFS subchart as a dev/smoke S3 store: one all-in-one pod on an emptyDir. Other `seaweedfs.*` keys pass through to the subchart. |
-| `seaweedfs.s3.credentials.admin.accessKey` / `secretKey` | `""` | Must equal `s3.auth.accessKey` / `secretKey` when `seaweedfs.enabled`; the render fails on a mismatch. |
+| `seaweedfs.s3.credentials.admin.accessKey` / `secretKey` | `""` | Must equal `s3.auth.accessKey` / `secretKey` when `seaweedfs.enabled`. The render fails on a mismatch, but only if `s3.endpoint` is empty and both sides use inline keys. Include a letter in each key: the subchart does not quote them, so Kubernetes rejects an all-digit key. |
+| `seaweedfs.s3.credentials.read.accessKey` / `secretKey` | `""` | Read-only identity that the profiler does not use. Set both when Argo CD or `helm template` renders the chart: otherwise each render generates a new pair, which replaces the pod and loses its objects. |
+| `seaweedfs.s3.existingConfigSecret`, `seaweedfs.allInOne.s3.existingConfigSecret`, `seaweedfs.filer.s3.existingConfigSecret` | `null` | Secret with the full SeaweedFS S3 configuration, used instead of the generated one. It must include the `s3.auth` key pair; the chart does not check it. |
+| `global.seaweedfs.serviceAccountName` | `seaweedfs` | Set a different name for each release when one namespace holds several releases with `seaweedfs.enabled`. |
 | `seaweedfs.s3.credentials.admin.existingSecret` | `""` | Secret SeaweedFS reads its admin key pair from, instead of the inline pair. With `s3.auth.existingSecret`, set it to the same Secret together with `seaweedfs.s3.credentials.admin.accessKeyKey: access-key` and `secretKeyKey: secret-key`. The chart does not compare the two Secrets: if they hold different pairs, SeaweedFS rejects every profiler request. |
 | `metrics.serviceMonitor.enabled` | `false` | Requires the prometheus-operator CRDs. Also creates the query and maintain PodMonitors; see the note under [Metrics contract](#metrics-contract). |
 | `metrics.prometheusRule.enabled` | `false` | Ships `files/prometheus-rules.yaml` as a PrometheusRule. |
+
+## In-cluster SeaweedFS
+
+`seaweedfs.enabled=true` is for dev and smoke runs only. The objects live on an emptyDir and are lost with the pod.
+
+Only the S3 port checks credentials. The Service also exposes the SeaweedFS master, volume, and filer ports, and any pod
+that reaches them can read and change the stored objects. In a shared cluster, use an external S3 store, or restrict the
+ports with the subchart's `seaweedfs.networkPolicy` values if the cluster's network plugin enforces NetworkPolicies.
+
+Helm needs the subchart archive even with `seaweedfs.enabled=false`. Argo CD downloads it when it renders the chart from
+Git, so its repo-server needs access to `https://seaweedfs.github.io`. Without that access, run
+`helm dependency update` and `helm package` on a machine that has it, push the package to an internal chart repository,
+and use that repository as the Application source.
+
+### Upgrade from the built-in MinIO
+
+The chart no longer has `minio.*` values, and a render with `minio.enabled=true` fails. An upgrade deletes the MinIO
+Deployment together with its emptyDir, so copy any objects you need to another S3 store first.
+
+1. Run `helm dependency update deploy/charts/profiler-backend`.
+2. Remove the `minio` block from your values. Set `s3.endpoint` to an external store, or set `seaweedfs.enabled: true`
+   and repeat the `s3.auth` key pair under `seaweedfs.s3.credentials.admin`.
+3. Run `helm upgrade` with your values file. If you reuse the values of the release, pass `--reset-then-reuse-values`
+   and `--set minio.enabled=false`. `--reuse-values` omits the new defaults, so the render fails.
 
 ## PVC annotations
 
