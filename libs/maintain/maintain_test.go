@@ -452,6 +452,58 @@ func TestCompactionRecompactsResidueBelowMinFiles(t *testing.T) {
 	assert.Len(t, rows, 2)
 }
 
+// TestCompactionListsTheInputsOfItsInputs pins the lineage fix of the PR
+// 1182 review: an output compacted from an earlier output also lists that
+// output's inputs, so a re-uploaded first-level input is skipped by /stats
+// and deleted after the grace even when the earlier output's footer cannot
+// be read.
+func TestCompactionListsTheInputsOfItsInputs(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeStore()
+	job := testJob(store)
+	seeded := time.Now().Add(-2 * time.Hour)
+	base := testBucketStart.UnixMilli()
+
+	// An earlier output whose inputs are gone, plus one late patch.
+	inputA := sealStyleKey(model.RetentionNormalClean, testBucketStart, "collector-0", "aaaa0000", base, base+1_000, 1)
+	inputB := sealStyleKey(model.RetentionNormalClean, testBucketStart, "collector-1", "bbbb0000", base, base+1_000, 1)
+	rowsA := []storageparquet.CallV2{testRow("pod-a", 1000, base+1_000, 1, model.RetentionNormalClean)}
+	var buf bytes.Buffer
+	w := parquetgo.NewGenericWriter[storageparquet.CallV2](&buf, append(storageparquet.CallV2WriterOptions(),
+		parquetgo.KeyValueMetadata(compactionInputsKey, inputA+"\n"+inputB))...)
+	_, err := w.Write(rowsA)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	first := compactedKey(model.RetentionNormalClean, base, "deadbeef", base+1_000, base+1_000)
+	store.putAt(first, buf.Bytes(), seeded)
+	patch := seedParquet(t, store, model.RetentionNormalClean, testBucketStart, "collector-0", "aaaa1111", 7, seeded,
+		[]storageparquet.CallV2{testRow("pod-a", 1000, base+2_000, 2, model.RetentionNormalClean)})
+
+	now := time.Now()
+	stats, err := job.Pass(ctx, now)
+	require.NoError(t, err)
+	require.Equal(t, 1, stats.CompactedGroups)
+	var second parquetObject
+	for _, k := range store.keys() {
+		if k != first && k != patch {
+			second = parquetObject{key: k}
+		}
+	}
+	require.NotEmpty(t, second.key)
+	inputs, err := job.readCompactionInputs(ctx, second)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{first, patch, inputA, inputB}, inputs)
+
+	// A collector re-uploads A; the second output's delete step removes it
+	// with the first output and the patch.
+	body, _, _ := writeRowsBody(t, rowsA)
+	store.putAt(inputA, body, now)
+	stats, err = job.Pass(ctx, now.Add(job.cfg.DeleteGrace+time.Second))
+	require.NoError(t, err)
+	assert.Equal(t, 3, stats.DeletedInputFiles)
+	assert.Equal(t, []string{second.key}, store.keys())
+}
+
 // TestCompactionSplitsOversizedGroup pins the №11 fix: a (bucket, class)
 // group whose total input bytes exceed MaxGroupBytes is no longer parked
 // forever — it splits into sub-budget subgroups along the time axis, each

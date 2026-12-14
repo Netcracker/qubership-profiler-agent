@@ -38,28 +38,60 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          # go.mod pins the newer toolchain of the two modules, so it
-          # builds diagtools as well.
+          # go.mod pins the newest toolchain of the Go modules, so it
+          # builds diagtools, libs/wire, and apps/gateway as well.
           go-version-file: go.mod
           cache-dependency-path: |
             go.sum
+            libs/wire/go.sum
+            apps/gateway/go.sum
             apps/agent/diagtools/go.sum
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/ui/package-lock.json
+      # GO_MODULES in the root Makefile lists the Go modules; this check fails
+      # when a go.mod is added or removed without updating that list and the
+      # files that name each module.
+      - name: Go module list check
+        # language=bash
+        run: make go-modules-check
+      # The root module is vetted with the build tags of the tests under
+      # libs/tests, which `go test ./...` never compiles.
+      - name: Go vet
+        # language=bash
+        run: make vet-go
       # One `go test ./...` from the repository root covers apps/**, libs/** and
-      # tools/**. Legacy parser/generator tests that depend on uncommitted
-      # captured fixtures skip themselves on a clean checkout (see WORKFLOW.md §6).
+      # tools/**, except the nested modules tested below. Legacy parser/generator
+      # tests that depend on uncommitted captured fixtures skip themselves on a
+      # clean checkout (see WORKFLOW.md §6).
       - name: Go tests with coverage
         # language=bash
         run: go test ./... -covermode=atomic -coverprofile=coverage.out
-      # diagtools is the repository's other Go module, with its own go.mod and
-      # no go.work, so the run above never reaches it. Zig is not needed here:
+      # libs/wire is a nested module that the root go.mod replaces with the
+      # local directory. `./...` stops at a module boundary, so it needs its own run.
+      - name: libs/wire tests with coverage
+        working-directory: libs/wire
+        # -coverpkg credits a package with the lines that another package's
+        # tests run, such as the handshake decoder that the server tests drive.
+        # language=bash
+        run: go test -race ./... -covermode=atomic -coverpkg=./... -coverprofile=coverage.out
+      # apps/gateway holds the OpenTelemetry Collector extensions. It is its own
+      # module because the Collector distribution imports it from another
+      # repository, and the root module never requires it.
+      - name: apps/gateway tests with coverage
+        working-directory: apps/gateway
+        # -coverpkg credits a package with the lines that another package's
+        # tests run, such as internal/tcp, which the profilertcp extension
+        # tests drive.
+        # language=bash
+        run: go test -race ./... -covermode=atomic -coverpkg=./... -coverprofile=coverage.out
+      # diagtools is another Go module, with its own go.mod and no go.work,
+      # so the root run never reaches it either. Zig is not needed here:
       # it is the cross-compiling C toolchain from apps/agent/diagtools/Makefile, and these
       # tests build for the host.
       - name: diagtools tests with coverage
@@ -74,6 +106,20 @@ jobs:
         working-directory: apps/ui
         # language=bash
         run: npm run test:coverage
+      # The external-hosts test also scans the built CSS and HTML, but only once a
+      # bundle exists, and the coverage run above comes before any build. Build
+      # with the base path the binary serves, then run that test again with the
+      # bundle required.
+      - name: Build the UI bundle
+        working-directory: apps/ui
+        # language=bash
+        run: UI_BASE_PATH=/ui/ npm run build
+      - name: Check the UI bundle for external hosts
+        working-directory: apps/ui
+        env:
+          REQUIRE_UI_BUNDLE: '1'
+        # language=bash
+        run: npx vitest run src/theme/no-external-hosts.test.ts
       # Codecov refuses a tokenless upload once the branch is protected, so
       # CODECOV_TOKEN is what keeps these steps green. A pull request from a fork
       # sees an empty token, because GitHub withholds secrets from those runs;
@@ -82,7 +128,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }} # zizmor: ignore[secrets-outside-env]
-          files: coverage.out,apps/agent/diagtools/coverage.out
+          files: coverage.out,libs/wire/coverage.out,apps/gateway/coverage.out,apps/agent/diagtools/coverage.out
           flags: go
           disable_search: true
           fail_ci_if_error: true
@@ -114,19 +160,19 @@ jobs:
           fetch-depth: 50
           persist-credentials: false
       - name: Set up JDK 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           java-version: 21
           server-id: central
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/agent/diagtools/go.mod
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/ui/package-lock.json
       - name: Validate UI lock file
@@ -201,18 +247,18 @@ jobs:
           fetch-depth: 50
           persist-credentials: false
       - name: Set up JDK 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
           java-version: 21
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/agent/diagtools/go.mod
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/ui/package-lock.json
       - name: Setup Zig

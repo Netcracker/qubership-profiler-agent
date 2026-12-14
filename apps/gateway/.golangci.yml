@@ -1,0 +1,19 @@
+version: "2"
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        root-module:
+          deny:
+            - pkg: github.com/Netcracker/qubership-profiler-backend
+              desc: the gateway imports nothing from the root module, which the distribution build cannot fetch
+        collector-adapters:
+          files:
+            - $all
+            - "!**/extension/**"
+            - "!**/internal/ruleswatch/**"
+          deny:
+            - pkg: go.opentelemetry.io/collector
+              desc: only extension/* and internal/ruleswatch import the Collector
