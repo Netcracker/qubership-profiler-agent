@@ -18,17 +18,59 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fetchDependencies downloads the chart's subchart archives once per test
-// binary. `helm template` refuses a chart whose Chart.yaml dependencies are
+// prepareDependencies makes the chart's subchart archives available, once per
+// test binary. `helm template` refuses a chart whose Chart.yaml dependencies are
 // missing from charts/, even when the subchart is disabled, and the archives
-// are not committed. It needs network access to the subchart repository.
-var fetchDependencies = sync.OnceValues(func() ([]byte, error) {
+// are not committed. An archive that is already there is used as is, without
+// network access; a missing one is downloaded.
+var prepareDependencies = sync.OnceValue(func() error {
 	chart, err := chartDir()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return exec.Command("helm", "dependency", "update", chart).CombinedOutput()
+	out, err := exec.Command("helm", "dependency", "list", chart).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("the subchart archive in %s/charts is unusable, delete it and run the test again: %w\n%s",
+			chart, err, out)
+	}
+	missing, err := missingDependencies(string(out))
+	if err != nil {
+		return fmt.Errorf("run `helm dependency update %s`: %w", chart, err)
+	}
+	if !missing {
+		return nil
+	}
+	if out, err := exec.Command("helm", "dependency", "update", chart).CombinedOutput(); err != nil {
+		return fmt.Errorf("helm dependency update failed: %w\n%s", err, out)
+	}
+	return nil
 })
+
+// missingDependencies reads the output of `helm dependency list` and reports
+// whether an archive has to be downloaded. Any status other than ok and
+// missing, such as "wrong version", is an error: the test must not replace an
+// archive that someone put there.
+func missingDependencies(list string) (bool, error) {
+	missing, rows := false, 0
+	for _, line := range strings.Split(list, "\n") {
+		cols := strings.Split(line, "\t")
+		if len(cols) != 4 || strings.TrimSpace(cols[0]) == "NAME" {
+			continue
+		}
+		rows++
+		switch status := strings.TrimSpace(cols[3]); status {
+		case "ok":
+		case "missing":
+			missing = true
+		default:
+			return false, fmt.Errorf("the archive of subchart %s has status %q", strings.TrimSpace(cols[0]), status)
+		}
+	}
+	if rows == 0 {
+		return false, fmt.Errorf("no dependency in the output of helm dependency list:\n%s", list)
+	}
+	return missing, nil
+}
 
 func chartDir() (string, error) {
 	return filepath.Abs(filepath.Join("..", "..", "..", "deploy", "charts", "profiler-backend"))
@@ -53,8 +95,7 @@ func renderChartE(t *testing.T, extraArgs ...string) (string, error) {
 	}
 	chart, err := chartDir()
 	require.NoError(t, err)
-	depOut, err := fetchDependencies()
-	require.NoError(t, err, "helm dependency update failed: %s", depOut)
+	require.NoError(t, prepareDependencies())
 	args := append([]string{
 		"template", "render-test", chart,
 		"--set", "s3.endpoint=http://s3.test:9000",
@@ -84,4 +125,27 @@ func TestDurationThresholdsRenderIntoBothWorkloads(t *testing.T) {
 	unset := renderChart(t)
 	assert.NotContains(t, unset, "PROFILER_DURATION_THRESHOLDS",
 		"an empty key keeps the built-in defaults in both binaries")
+}
+
+// TestMissingDependencies checks how each status of `helm dependency list` is
+// handled.
+func TestMissingDependencies(t *testing.T) {
+	const header = "NAME     \tVERSION\tREPOSITORY     \tSTATUS\n"
+	row := func(status string) string {
+		return header + "seaweedfs\t4.48.0 \thttps://repo.test\t" + status + "\n\n"
+	}
+
+	missing, err := missingDependencies(row("ok     "))
+	require.NoError(t, err)
+	assert.False(t, missing)
+
+	missing, err = missingDependencies(row("missing"))
+	require.NoError(t, err)
+	assert.True(t, missing)
+
+	_, err = missingDependencies(row("wrong version"))
+	assert.ErrorContains(t, err, `status "wrong version"`)
+
+	_, err = missingDependencies(header)
+	assert.ErrorContains(t, err, "no dependency")
 }
