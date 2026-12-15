@@ -7,7 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/Netcracker/qubership-profiler-agent/libs/wire v0.0.0
 	github.com/glebarez/sqlite v1.11.0
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/google/uuid v1.6.0
 	github.com/kelseyhightower/envconfig v1.4.0
 	github.com/labstack/echo-contrib v0.50.1
