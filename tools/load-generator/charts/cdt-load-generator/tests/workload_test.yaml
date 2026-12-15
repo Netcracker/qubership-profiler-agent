@@ -60,6 +60,24 @@ tests:
           value: ghcr.io/netcracker/qubership-profiler-load-generator:main
         template: templates/deployment.yaml
 
+  - it: prints a numeric tag as digits
+    set:
+      image.tag: 20261215
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-profiler-load-generator:20261215
+        template: templates/deployment.yaml
+
+  - it: keeps a string tag as written
+    set:
+      image.tag: "1.10"
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-profiler-load-generator:1.10
+        template: templates/deployment.yaml
+
   - it: keeps the chart 0.1.0 image setting
     set:
       deployment.image: registry.example.com/lg:1.2.3
@@ -178,8 +196,17 @@ tests:
       mode: constant
       nodeSelector: { pool: load }
       tolerations: [{ key: load, operator: Exists, effect: NoSchedule }]
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: pool, operator: In, values: [load] }]
       resources: { limits: { cpu: "2", memory: 1Gi } }
     asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0]
+          value: { key: pool, operator: In, values: [load] }
+        template: templates/job.yaml
       - equal:
           path: spec.template.spec.nodeSelector
           value: { pool: load }

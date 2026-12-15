@@ -7,7 +7,13 @@ otherwise image.repository:image.tag, the image CI publishes.
 {{- .Values.deployment.image -}}
 {{- else -}}
 {{- $image := .Values.image | default dict -}}
-{{- printf "%s:%s" (required "image.repository is required when deployment.image is empty" $image.repository) (required "image.tag is required when deployment.image is empty" $image.tag) -}}
+{{- $tag := required "image.tag is required when deployment.image is empty" $image.tag -}}
+{{- /* A build number such as --set image.tag=123 arrives as a number: print
+it as plain digits, not %!s(int64=123) or 2.0261215e+07. */ -}}
+{{- if and (or (kindIs "int64" $tag) (kindIs "float64" $tag) (kindIs "int" $tag)) (eq (float64 $tag) (float64 (int64 $tag))) -}}
+{{- $tag = int64 $tag -}}
+{{- end -}}
+{{- printf "%s:%v" (required "image.repository is required when deployment.image is empty" $image.repository) $tag -}}
 {{- end -}}
 {{- end -}}
 
