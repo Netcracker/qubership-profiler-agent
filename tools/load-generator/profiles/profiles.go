@@ -27,11 +27,14 @@ var (
 )
 
 // Names lists the embedded profiles, sorted.
-func Names() []string {
-	entries, err := fs.Glob(files, "*.env")
-	if err != nil {
-		panic(err) // the pattern is a constant
-	}
+func Names() []string { return names(files) }
+
+// Load returns the knobs of the named profile.
+func Load(name string) (map[string]string, error) { return load(files, name) }
+
+func names(fsys fs.FS) []string {
+	// Glob fails only on a malformed pattern, and this one is constant.
+	entries, _ := fs.Glob(fsys, "*.env")
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
 		names = append(names, strings.TrimSuffix(e, ".env"))
@@ -40,14 +43,13 @@ func Names() []string {
 	return names
 }
 
-// Load returns the knobs of the named profile.
-func Load(name string) (map[string]string, error) {
+func load(fsys fs.FS, name string) (map[string]string, error) {
 	if !namePattern.MatchString(name) {
 		return nil, fmt.Errorf("workload profile %q: names use lowercase letters, digits, and hyphens", name)
 	}
-	data, err := files.ReadFile(name + ".env")
+	data, err := fs.ReadFile(fsys, name+".env")
 	if err != nil {
-		return nil, fmt.Errorf("unknown workload profile %q; known: %s", name, strings.Join(Names(), ", "))
+		return nil, fmt.Errorf("unknown workload profile %q; known: %s", name, strings.Join(names(fsys), ", "))
 	}
 	knobs, err := Parse(data)
 	if err != nil {

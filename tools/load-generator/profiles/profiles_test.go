@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,6 +60,12 @@ func TestLoadRejectsUnknownAndUnsafeNames(t *testing.T) {
 	require.ErrorContains(t, err, "baseline")
 	_, err = Load("../profiles")
 	require.ErrorContains(t, err, "lowercase letters")
+}
+
+func TestLoadReportsAMalformedProfile(t *testing.T) {
+	fsys := fstest.MapFS{"broken.env": {Data: []byte("CALLS_PER_SEC=3\nlower=1\n")}}
+	_, err := load(fsys, "broken")
+	require.ErrorContains(t, err, `workload profile "broken": line 2`)
 }
 
 func TestParse(t *testing.T) {

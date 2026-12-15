@@ -59,6 +59,9 @@ func TestWorkloadProfileErrors(t *testing.T) {
 		"unknown profile":  {"  profile: nope\n", "unknown workload profile"},
 		"unknown override": {"  profile: baseline\n  overrides:\n    NO_SUCH_KNOB: \"1\"\n", "NO_SUCH_KNOB"},
 		"stray knob":       {"  profile: baseline\n  CALLS_PER_SEC: \"3\"\n", "unknown key \"CALLS_PER_SEC\""},
+		"not a mapping":    {"  - baseline\n", "workload must be a mapping"},
+		"nested knob":      {"  PODS_PER_VU: {value: 1}\n", "cannot unmarshal"},
+		"overrides list":   {"  profile: baseline\n  overrides: [CALLS_PER_SEC]\n", "cannot unmarshal"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadSpec(writeSpec(t, minimalSpec+"workload:\n"+tc.block))
