@@ -337,14 +337,12 @@ func connectAgent(t *testing.T, ctx context.Context, pod string) *emulator.Agent
 	return ac
 }
 
-// closeAgent sends COMMAND_CLOSE and waits until the far end drops the
-// connection before closing it. The collector closes right after
-// COMMAND_CLOSE, and when that reaches the gateway before the agent's own
-// close, the gateway resets the agent leg. Behind kubectl port-forward the
-// reset makes kubectl exit with every connection it tunnels, so a connection
-// the next phase opens in the meantime dies with an EOF after its handshake.
-// Waiting here moves the reset before the next dial, where connectAgent's
-// retry covers the restarting forward.
+// closeAgent sends COMMAND_CLOSE and waits for the peer to disconnect.
+// If the wait expires, it closes locally without confirming the disconnect.
+// When the collector closes first, the gateway resets the agent leg.
+// That reset can take down kubectl port-forward and any cold connection
+// already using it. Waiting gives the reset time to reach the tunnel before
+// the next dial, where connectAgent can retry while the forward restarts.
 func closeAgent(t *testing.T, ac *emulator.AgentConnection) {
 	t.Helper()
 	require.NoError(t, ac.CommandClose())
