@@ -1,0 +1,135 @@
+suite: Workload modes
+templates:
+  - templates/deployment.yaml
+  - templates/job.yaml
+release:
+  namespace: data
+tests:
+  - it: runs a Deployment in controlled mode
+    asserts:
+      - isKind:
+          of: Deployment
+        template: templates/deployment.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/job.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MODE
+            value: constant
+        template: templates/deployment.yaml
+
+  - it: runs a Job that never retries in constant mode
+    set:
+      mode: constant
+      constant.vus: 12
+      constant.ttlSecondsAfterFinished: 3600
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/deployment.yaml
+      - isKind:
+          of: Job
+        template: templates/job.yaml
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+        template: templates/job.yaml
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 3600
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never
+        template: templates/job.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: MODE, value: constant }
+        template: templates/job.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: VUS, value: "12" }
+        template: templates/job.yaml
+
+  - it: uses the published image unless deployment.image is set
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-profiler-load-generator:main
+        template: templates/deployment.yaml
+
+  - it: keeps the chart 0.1.0 image setting
+    set:
+      deployment.image: registry.example.com/lg:1.2.3
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.com/lg:1.2.3
+        template: templates/deployment.yaml
+
+  - it: dials the collector in the release namespace by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: COLLECTOR_HOST
+            value: profiler-backend-collector-agent.data.svc
+        template: templates/deployment.yaml
+
+  - it: keeps an explicit collector host
+    set:
+      deployment.env.COLLECTOR_HOST: toxiproxy.data.svc
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: COLLECTOR_HOST, value: toxiproxy.data.svc }
+        template: templates/deployment.yaml
+
+  - it: passes the workload profile, with env knobs on top
+    set:
+      workload.profile: t3-idle
+      deployment.env.CALLS_PER_SEC: "3"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: WORKLOAD_PROFILE, value: t3-idle }
+        template: templates/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: CALLS_PER_SEC, value: "3" }
+        template: templates/deployment.yaml
+
+  # PODS_PER_VU is a workload knob: a chart default would override the
+  # profile (t3-idle sets 100).
+  - it: sets no workload knob of its own
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: { name: PODS_PER_VU, value: "1" }
+        template: templates/deployment.yaml
+
+  - it: schedules and limits the pod as configured
+    set:
+      mode: constant
+      nodeSelector: { pool: load }
+      tolerations: [{ key: load, operator: Exists, effect: NoSchedule }]
+      resources: { limits: { cpu: "2", memory: 1Gi } }
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value: { pool: load }
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.tolerations[0].key
+          value: load
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.cpu
+          value: "2"
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+        template: templates/job.yaml

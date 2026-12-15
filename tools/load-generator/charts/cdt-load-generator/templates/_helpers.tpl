@@ -1,5 +1,46 @@
+{{/*
+The container image: deployment.image when set (the chart 0.1.0 form),
+otherwise image.repository:image.tag, the image CI publishes.
+*/}}
 {{- define "deployment.image" -}}
-{{- required "CDT Load Generator docker image should be specified." .Values.deployment.image -}}
+{{- if .Values.deployment.image -}}
+{{- .Values.deployment.image -}}
+{{- else -}}
+{{- $image := .Values.image | default dict -}}
+{{- printf "%s:%s" (required "image.repository is required when deployment.image is empty" $image.repository) (required "image.tag is required when deployment.image is empty" $image.tag) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The run mode, checked: controlled (Deployment, scaled by the run
+orchestrator) or constant (Job, fixed VUs for DURATION).
+*/}}
+{{- define "cdt-load-generator.mode" -}}
+{{- $mode := .Values.mode | default "controlled" -}}
+{{- if not (has $mode (list "controlled" "constant")) -}}
+{{- fail (printf "mode %q is not one of controlled, constant" $mode) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
+
+{{/*
+The container environment as a map: deployment.env plus what the chart
+derives from its other values. An explicit deployment.env entry wins.
+*/}}
+{{- define "cdt-load-generator.env" -}}
+{{- $env := deepCopy (.Values.deployment.env | default dict) -}}
+{{- if not $env.COLLECTOR_HOST -}}
+{{- $_ := set $env "COLLECTOR_HOST" (printf "profiler-backend-collector-agent.%s.svc" .Release.Namespace) -}}
+{{- end -}}
+{{- $workload := .Values.workload | default dict -}}
+{{- if and $workload.profile (not $env.WORKLOAD_PROFILE) -}}
+{{- $_ := set $env "WORKLOAD_PROFILE" $workload.profile -}}
+{{- end -}}
+{{- if eq (include "cdt-load-generator.mode" .) "constant" -}}
+{{- $_ := set $env "MODE" "constant" -}}
+{{- $_ := set $env "VUS" (toString ((.Values.constant | default dict).vus | default 1)) -}}
+{{- end -}}
+{{- toYaml $env -}}
 {{- end -}}
 
 {{- define "ingress.host" -}}
@@ -57,4 +98,79 @@ serviceMonitor map does not exist at all.
 {{- else if .Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor" -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{/*
+The pod template shared by the Deployment (controlled mode) and the Job
+(constant mode).
+*/}}
+{{- define "cdt-load-generator.podTemplate" -}}
+metadata:
+  labels:
+    app.kubernetes.io/name: {{ .Values.global.name }}
+spec:
+  {{- if eq (include "cdt-load-generator.mode" .) "constant" }}
+  restartPolicy: Never
+  {{- end }}
+  {{- with .Values.podSecurityContext }}
+  securityContext:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+  - name: {{ .Values.global.name }}
+    image: {{ include "deployment.image" . }}
+    {{- with (.Values.image | default dict).pullPolicy }}
+    imagePullPolicy: {{ . }}
+    {{- end }}
+    {{- with .Values.securityContext }}
+    securityContext:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with .Values.resources }}
+    resources:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    ports:
+    - containerPort: {{ .Values.global.metricsPort }}
+    - containerPort: {{ .Values.global.restPort }}
+    env:
+{{- range $key, $value := (include "cdt-load-generator.env" . | fromYaml) }}
+    - name: {{ $key }}
+      value: {{ $value | quote }}
+{{- end }}
+{{- if include "cdt-load-generator.remoteWrite" . }}
+{{- range $key, $value := .Values.deployment.envRW }}
+    - name: {{ $key }}
+      value: {{ $value | quote }}
+{{- end }}
+{{- $root := . }}
+{{- range $key, $value := .Values.deployment.secretEnvRW }}
+    - name: {{ $key }}
+      valueFrom:
+        secretKeyRef:
+          name: {{ $root.Values.global.name }}-secret
+          key: {{ $key }}
+{{- end }}
+{{- end }}
+    # Expose Pod Information to Containers Through Environment Variables
+    - name: K8S_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.namespace
+    - name: K8S_POD
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
 {{- end -}}

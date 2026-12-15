@@ -1,0 +1,19 @@
+{{- if eq (include "cdt-load-generator.mode" .) "constant" }}
+# A Job's pod template is immutable: change a constant run by uninstalling
+# the release and installing it again (make gen-data does).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Values.global.name }}-job
+  labels:
+    app.kubernetes.io/name: {{ .Values.global.name }}
+spec:
+  # A failed generator fails the run instead of starting a second, partly
+  # overlapping one.
+  backoffLimit: 0
+  {{- with (.Values.constant | default dict).ttlSecondsAfterFinished }}
+  ttlSecondsAfterFinished: {{ . }}
+  {{- end }}
+  template:
+    {{- include "cdt-load-generator.podTemplate" . | nindent 4 }}
+{{- end }}

@@ -6,10 +6,11 @@
 // PODS_PER_VU virtual dumpers until it is scaled away: 1 pod per VU for the
 // T2 throughput runs, ~100 idle pods per VU for the T3 connection runs.
 //
-// Workload knobs have NO defaults: every knob must be set in the deployment
-// env (the k6.workload map in the helm values), and an unset knob fails the
-// scenario at init — a misconfigured stand crash-loops instead of sending a
-// silently different load (doc/run-orchestration.md, "Workload wiring").
+// Workload knobs have NO defaults: every knob must be set in the environment,
+// by a named profile (WORKLOAD_PROFILE, applied by start.sh from profiles/)
+// or one by one, and an unset knob fails the scenario at init — a
+// misconfigured stand crash-loops instead of sending a silently different load
+// (doc/run-orchestration.md, "Workload wiring").
 // setup() exports the resolved knobs as workload_info{knob,value} samples so
 // the runner can verify the frozen spec against the running deployment.
 // Plumbing (endpoints, TESTID, MAX_VUS, DURATION) keeps defaults — it caps or
@@ -50,9 +51,9 @@ function knob(name) {
     const v = __ENV[name];
     if (v === undefined || v === '') {
         throw new Error(
-            `workload knob ${name} is not set; the stand must pin every knob ` +
-            `via k6.workload in the helm values — silent defaults are forbidden ` +
-            `(doc/run-orchestration.md)`);
+            `workload knob ${name} is not set; set WORKLOAD_PROFILE to a file in ` +
+            `profiles/ or set the knob in the environment — silent defaults are ` +
+            `forbidden (doc/run-orchestration.md)`);
     }
     return v;
 }
@@ -84,14 +85,41 @@ for (const name of WORKLOAD_KNOBS) {
 
 const workloadInfo = new Gauge('workload_info');
 
-export const options = {
-    scenarios: {
-        fleet: {
+// MODE picks the executor (docs/design/load-generator-deployment.md §5):
+//   controlled — starts at 0 VUs; the run orchestrator scales it over the
+//                REST API (ceiling, soak, and fault runs);
+//   constant   — VUS fleets start at once and k6 exits after DURATION
+//                (test data, no orchestrator).
+// MODE and VUS are plumbing: they size the run, not the per-pod traffic, so
+// they stay out of the fingerprint.
+function fleetScenario() {
+    const mode = str('MODE', 'controlled');
+    const duration = str('DURATION', '2h');
+    switch (mode) {
+    case 'controlled':
+        return {
             executor: 'externally-controlled',
             vus: 0,
             maxVUs: num('MAX_VUS', 600),
-            duration: str('DURATION', '2h'),
-        },
+            duration,
+        };
+    case 'constant': {
+        const vus = num('VUS', 1);
+        if (!Number.isInteger(vus) || vus < 1) {
+            throw new Error(`VUS=${__ENV.VUS} must be a positive integer in MODE=constant`);
+        }
+        // A fleet iteration runs until its context ends, so no graceful
+        // stop: DURATION is the whole run.
+        return { executor: 'constant-vus', vus, duration, gracefulStop: '0s' };
+    }
+    default:
+        throw new Error(`MODE=${mode} is not one of controlled, constant`);
+    }
+}
+
+export const options = {
+    scenarios: {
+        fleet: fleetScenario(),
     },
     // The run label: keeps this run's series apart in VictoriaMetrics
     // (doc/run-orchestration.md).

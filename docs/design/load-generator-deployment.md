@@ -74,6 +74,7 @@ All three use the same image and the same traffic code path.
    ConfigMap through kubeconfig.
 5. **The chart stays under `tools/load-generator/`.** `deploy/charts/` holds the product charts; a test tool does
    not belong next to them.
+6. **The chart grows in place.** It keeps its name and resource names, so existing releases upgrade (section 7).
 
 ## 4. Build
 
@@ -83,13 +84,13 @@ All three use the same image and the same traffic code path.
 /xk6/k6                       k6 + k6/x/cdt + go-prometheus-exporter (unchanged)
 /xk6/scripts/                 scenario.js, query-scenario.js, start.sh
 /xk6/profiles/                workload profiles (section 6)
-/usr/local/bin/runner         run orchestrator (section 7)
+/usr/local/bin/runner         run orchestrator (section 8)
 /usr/local/bin/checker        invariant checker
 /usr/local/bin/feeder         k6-free debugging driver
 ```
 
-The entrypoint stays `start.sh` (k6). The runner Job overrides `command` with `runner`. One multi-stage
-Dockerfile builds all four binaries in one `go build` invocation, so they share the module cache layer.
+The entrypoint stays `start.sh` (k6). The runner Job overrides `command` with `runner`. One builder stage builds all
+four binaries, so they share the module and build caches.
 
 ### 4.2 Makefile targets (`tools/load-generator/Makefile`)
 
@@ -167,42 +168,40 @@ workload:
 The runner resolves the profile from its embedded copy, applies the overrides, and compares the result against the
 fingerprint as today. The full `workload:` map form stays valid, so existing specs and archived runs keep working.
 
-The helmfile stops carrying `k6.workload`. `make svt-run` passes the spec to helmfile
-(`--state-values-set spec=<path>`), and `values/k6.yaml.gotmpl` reads it with `readFile | fromYaml` to set
-`WORKLOAD_PROFILE` and the override variables. The spec becomes the single source of truth for the workload; a stand
-applied without a spec runs `baseline`.
+The stand names a profile too: `k6.workloadProfile` and `k6query.workloadProfile` in the environment files become
+`WORKLOAD_PROFILE`, and `k6.workload` lists only the knobs that differ, as the soak overlay does with
+`CALLS_PER_SEC`. Profile plus overrides must still resolve to the spec's map.
 
-## 7. Chart: `tools/load-generator/charts/load-generator`
+PR 3 removes that last copy: `make svt-run` passes the spec to helmfile (`--state-values-set spec=<path>`), and
+`values/k6.yaml.gotmpl` reads it with `readFile | fromYaml` to set `WORKLOAD_PROFILE` and the override variables.
+The spec becomes the single source of truth for the workload; a stand applied without a spec runs `baseline`.
 
-A rewrite replaces `cdt-load-generator`. Names follow the usual `fullname` helper (release name plus chart name),
-so the write and query releases no longer depend on a hand-set `global.name`.
+## 7. Chart: `tools/load-generator/charts/cdt-load-generator`
+
+The chart grows in place instead of being replaced. Its name and its resource names (from `global.name`) stay, so a
+release installed from an earlier version upgrades instead of being reinstalled, and every new value is additive. The
+review of PR 1 made the case: releases of chart 0.1.0 exist, and settings that changed meaning had to keep working
+for them (`global.prometheusRW` and `serviceMonitor.enabled` are three-state for that reason).
 
 ```yaml
-mode: constant                 # constant: Job | controlled: Deployment + Service (REST :6565)
-scenario: scenario.js          # or query-scenario.js
-image:
-  registry: ghcr.io
-  repository: netcracker/qubership-profiler-load-generator
-  tag: ""                      # empty: .Chart.AppVersion
-  digest: ""
+mode: controlled               # controlled: Deployment + Service (REST :6565) | constant: Job
+constant:
+  vus: 5                       # becomes VUS
+  ttlSecondsAfterFinished: null
+image:                         # the image CI publishes
+  repository: ghcr.io/netcracker/qubership-profiler-load-generator
+  tag: main
   pullPolicy: IfNotPresent
-collector:
-  host: ""                     # empty: profiler-backend-collector-agent.<release namespace>.svc
-  port: 1715
-queryURL: ""                   # query-scenario.js only
-run:
-  testid: dev
-  vus: 5                       # constant mode
-  maxVUs: 600                  # controlled mode
-  duration: 30m
 workload:
-  profile: baseline
-  overrides: {}
-remoteWrite:
-  url: ""                      # empty: no k6 remote write
-  existingSecret: ""           # optional basic-auth credentials
+  profile: ""                  # becomes WORKLOAD_PROFILE; deployment.env entries override single knobs
+deployment:
+  image: ""                    # a full reference; replaces image.* (the 0.1.0 form)
+  env:
+    COLLECTOR_HOST: ""         # empty: profiler-backend-collector-agent.<release namespace>.svc
+global:
+  prometheusRW: null           # unset: on when an endpoint is set
 serviceMonitor:
-  enabled: false               # go-metrics on :5656
+  enabled: null                # unset: on when the cluster serves monitoring.coreos.com/v1
 resources: {}
 nodeSelector: {}
 tolerations: []
@@ -212,10 +211,13 @@ securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
 ```
 
 - Constant mode renders a Job with `backoffLimit: 0` and `restartPolicy: Never`. A crashed generator fails the
-  Job instead of quietly starting a second, overlapping test.
-- Controlled mode renders a Deployment with one replica plus the Service the runner dials.
-- The Ingress, the embedded dashboard, and the default Secret are removed. Dashboards keep coming from the
+  Job instead of quietly starting a second, overlapping test. A Job cannot change in place, so `make gen-data`
+  uninstalls the release before it installs it again.
+- Controlled mode renders a Deployment with one replica. Both modes share one pod template and the Service.
+- The chart sets no workload knob of its own: a default `PODS_PER_VU` would override the profile's.
+- The Ingress is off by default, and the embedded dashboard is gone. Dashboards keep coming from the
   `monitoring-crs` release.
+- helm-unittest suites in the chart's `tests/` pin each mode and setting; CI runs them with the chart validation.
 
 ## 8. In-cluster SVT runs
 
@@ -292,8 +294,9 @@ Three PRs, each usable on its own.
 1. **Fixes.** Makefile targets (`docker-build`, `clean`, `archive`, host-platform `image`), the chart's broken
    defaults (Ingress, dashboard, Secret, ServiceMonitor), the image in `docker-build-config.cfg`, the chart in
    `make helm-lint`.
-2. **Test data.** `MODE=constant`, workload profiles in `start.sh` and the runner, the rewritten chart, the compose
-   service, `make gen-data`, and the `feeder`/`runner`/`checker` binaries in the image.
+2. **Test data.** `MODE=constant`, workload profiles in `start.sh`, the runner, the specs, and the stand, the chart's
+   Job mode and scheduling settings, the compose service, `make gen-data`, the `feeder`/`runner`/`checker` binaries
+   in the image, and the image rename to `qubership-profiler-load-generator`.
 3. **In-cluster SVT.** Spec-driven helmfile values, the runner Job and RBAC, the Lease and ConfigMap state, S3
    artifacts with `fetch-run`, the supervised checker, `$TESTID` substitution, recorded image digests, and updated
    runbooks (`ceiling-runs.md`, `soak-runs.md`, `fault-runs.md`, `cluster-checklist.md`).

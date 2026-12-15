@@ -22,7 +22,7 @@ docker tag profiler-backend:latest profiler-backend:dev
 # for the Docker host's platform (override with PLATFORM=...):
 make -C tools/load-generator image
 # kind only — OrbStack shares the host docker images:
-kind load docker-image profiler-backend:dev cdt-load-generator:dev
+kind load docker-image profiler-backend:dev qubership-profiler-load-generator:dev
 ```
 
 ## Usage

@@ -59,7 +59,7 @@ k6:
   installed: true
   # Build locally: make -C tools/load-generator image (buildx,
   # PLATFORM matches the stand).
-  image: cdt-load-generator:dev
+  image: qubership-profiler-load-generator:dev
   # The orchestrator scales VUs from 0 over the k6 REST API; these only cap
   # and label the run.
   maxVUs: 200
@@ -69,35 +69,14 @@ k6:
   # through toxiproxy.
   collectorHost: ""
   collectorPort: ""
-  # The COMPLETE workload map for scripts/scenario.js — the scenario has no
-  # workload defaults, and a missing knob crash-loops the pod
-  # (doc/run-orchestration.md, "Workload wiring"). Override per run with
-  # --state-values-set k6.workload.CALLS_PER_SEC=... or an overlay; the run
-  # spec must carry the same values.
-  workload:
-    PODS_PER_VU: "1"
-    THREADS_PER_POD: "8"
-    CALLS_PER_SEC: "5"
-    DICT_INITIAL: "2000"
-    DICT_GROWTH_PER_MIN: "10"
-    DURATION_THRESHOLDS: "100ms,1s,10s"
-    DURATION_SHARES: "0.90,0.07,0.025,0.005"
-    STACK_DEPTH: "10"
-    SQL_SHARE: "0.2"
-    SQL_BYTES: "1024"
-    SQL_DEDUP: "0.9"
-    XML_SHARE: "0.05"
-    XML_BYTES: "4096"
-    SUSPEND_RATE: "0.5"
-    ERROR_SHARE: "0.01"
-    REQUEST_ID_SHARE: "1"
-    CPU_FRACTION: "0"
-    WAIT_FRACTION: "0"
-    MEMORY_BYTES: "4096"
-    SEED: "1"
-    START_SPREAD: "2s"
-    RESTART_INTERVAL: "10s"
-    CHURN_INTERVAL: "0s"
+  # Every scripts/scenario.js workload knob comes from this profile in
+  # ../profiles; workload lists only the knobs that differ, e.g.
+  # --state-values-set k6.workload.CALLS_PER_SEC=3. The run spec must resolve
+  # to the same map (doc/run-orchestration.md, "Workload wiring").
+  workloadProfile: baseline
+  workload: {}
+  nodeSelector: {}
+  tolerations: []
 
 # T6 background query load (query-scenario.js); starts sending on pod start,
 # so keep it parked until a soak needs it:
@@ -106,19 +85,9 @@ k6query:
   installed: false
   duration: 4h
   testid: query-dev
-  # The complete profile map for scripts/query-scenario.js — same no-defaults
-  # rule as k6.workload.
-  workload:
-    UI_VUS: "3"
-    INCIDENT_VUS: "20"
-    COLD_VUS: "0"
-    UI_RANGE_MINUTES: "60"
-    INCIDENT_PERIOD_MINUTES: "30"
-    INCIDENT_DURATION_MINUTES: "5"
-    WIDE_RANGE_MINUTES: "350"
-    LIST_LIMIT: "50"
-    THINK_SECONDS: "5"
-    COLD_MAX_PAGES: "200"
+  # The scripts/query-scenario.js profile, plus knobs that differ from it.
+  workloadProfile: query-baseline
+  workload: {}
 
 # Fault tooling (plan §5.3): parked until a fault run needs it
 # (doc/fault-runs.md).

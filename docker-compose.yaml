@@ -77,5 +77,28 @@ services:
       seaweedfs:
         condition: service_healthy
 
+  # Synthetic agent traffic for the stack above, off unless asked for:
+  #   docker compose --profile load up --build -d
+  # VUS fleets of the baseline profile (8 threads x 5 calls/s per pod) for
+  # DURATION, then the container exits. Override any knob of
+  # tools/load-generator/profiles/baseline.env in the environment.
+  load-generator:
+    profiles: ["load"]
+    image: ${LOAD_GENERATOR_IMAGE:-qubership-profiler-load-generator:dev}
+    build:
+      context: .
+      dockerfile: tools/load-generator/Dockerfile
+    environment:
+      MODE: constant
+      WORKLOAD_PROFILE: baseline
+      VUS: ${LOAD_VUS:-5}
+      DURATION: ${LOAD_DURATION:-30m}
+      COLLECTOR_HOST: collector
+      COLLECTOR_PORT: "1715"
+      TESTID: compose
+    depends_on:
+      collector:
+        condition: service_started
+
 volumes:
   collector-data:

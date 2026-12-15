@@ -443,6 +443,9 @@ helm-lint:
 	helm template cdt-load-generator tools/load-generator/charts/cdt-load-generator \
 		--set deployment.image=lint \
 		--output-dir .helm-render/load-generator-default
+	helm template cdt-load-generator tools/load-generator/charts/cdt-load-generator \
+		--set mode=constant --set workload.profile=baseline \
+		--output-dir .helm-render/load-generator-constant
 	@# The stand's shape: remote write by endpoint, a ServiceMonitor because the
 	@# cluster serves the CRD, no Ingress.
 	helm template cdt-load-generator tools/load-generator/charts/cdt-load-generator \

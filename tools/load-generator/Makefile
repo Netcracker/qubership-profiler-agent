@@ -11,7 +11,7 @@ PLATFORM ?= $(shell docker version -f '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/n
 # Platforms of a pushed image; CI builds the same pair
 # (.qubership/docker-build-config.cfg).
 PUSH_PLATFORMS ?= linux/amd64,linux/arm64
-IMAGE ?= cdt-load-generator:dev
+IMAGE ?= qubership-profiler-load-generator:dev
 
 # Build from the module root (the repository root): the Dockerfile needs go.mod and the
 # libs/ packages the k6 module imports.
@@ -44,4 +44,36 @@ clean:
 archive:
 	@echo "load-generator: no archive; build the image with 'make image'"
 
-.PHONY: image push docker-build build test clean archive
+# Test data for a running profiler: a constant-mode Job of the chart in
+# NAMESPACE sends VUS fleets of PROFILE for DURATION, then completes. The
+# Job is immutable, so any earlier run of the release is removed first.
+#   make gen-data NAMESPACE=profiler VUS=50 DURATION=30m
+# GEN_IMAGE defaults to the image CI publishes; set it to a local build,
+# e.g. GEN_IMAGE=$(IMAGE), after loading that into the cluster.
+NAMESPACE      ?= profiler
+GEN_RELEASE    ?= load-data
+VUS            ?= 5
+DURATION       ?= 30m
+PROFILE        ?= baseline
+COLLECTOR_HOST ?=
+GEN_IMAGE      ?=
+FOLLOW         ?= 1
+
+gen-data:
+	-helm uninstall $(GEN_RELEASE) --namespace $(NAMESPACE) --wait 2>/dev/null
+	helm install $(GEN_RELEASE) charts/cdt-load-generator --namespace $(NAMESPACE) \
+		--set mode=constant \
+		--set global.name=$(GEN_RELEASE) \
+		--set constant.vus=$(VUS) \
+		--set-string deployment.env.DURATION=$(DURATION) \
+		--set-string deployment.env.TESTID=$(GEN_RELEASE) \
+		--set workload.profile=$(PROFILE) \
+		$(if $(COLLECTOR_HOST),--set-string deployment.env.COLLECTOR_HOST=$(COLLECTOR_HOST)) \
+		$(if $(GEN_IMAGE),--set-string deployment.image=$(GEN_IMAGE))
+ifeq ($(FOLLOW),1)
+	kubectl --namespace $(NAMESPACE) wait --for=condition=Ready pod \
+		-l app.kubernetes.io/name=$(GEN_RELEASE) --timeout=5m
+	kubectl --namespace $(NAMESPACE) logs -f job/$(GEN_RELEASE)-job
+endif
+
+.PHONY: image push docker-build build test clean archive gen-data

@@ -12,6 +12,8 @@ captured dumps or other binary fixtures.
 - `go-metrics/` — the `go-prometheus-exporter` module: serves the runner's own Go runtime metrics on `:5656`.
 - `scripts/` — the k6 scenarios: `scenario.js` (write fleet, externally-controlled executor; the run orchestrator
   scales VUs over the k6 REST API) and `query-scenario.js` (T6 read load on `k6/http`); `SCENARIO` picks one.
+- `profiles/` — named workload profiles: `KEY=VALUE` files that set every knob of one scenario. `start.sh` applies
+  `WORKLOAD_PROFILE`, and run specs resolve against the same files.
 - `runner/` — the run orchestrator: ramp steps, plateau/saturation detection, pprof capture, artifact collection.
   Contract: `doc/run-orchestration.md`.
 - `feeder/` — standalone CLI that drives virtual dumpers without k6; handy for local debugging.
@@ -38,5 +40,27 @@ CI publishes the image for `linux/amd64` and `linux/arm64` as `ghcr.io/netcracke
 substitute for verifying the image.
 
 ## Run
+
+### Test data
+
+`MODE=constant` starts `VUS` fleets at once and exits after `DURATION`; no run orchestrator is involved. Next to the
+dev stack in `docker-compose.yaml`, from the repository root:
+
+```bash
+docker compose --profile load up --build -d       # 5 fleets of the baseline profile for 30 minutes
+LOAD_VUS=20 LOAD_DURATION=10m docker compose --profile load up -d load-generator
+```
+
+Against a profiler running in Kubernetes, from `tools/load-generator/`:
+
+```bash
+make gen-data NAMESPACE=profiler VUS=50 DURATION=30m      # a Job of charts/cdt-load-generator; follows its log
+make gen-data NAMESPACE=profiler PROFILE=t3-idle VUS=10   # idle connections instead of traffic
+```
+
+`gen-data` pulls the image CI publishes; `GEN_IMAGE=qubership-profiler-load-generator:dev` uses a local build that
+the cluster can reach. `COLLECTOR_HOST` overrides the default `profiler-backend-collector-agent.<NAMESPACE>.svc`.
+
+### Load-testing runs
 
 See `doc/ceiling-runs.md` for the T2/T3 ceiling runbooks and `deploy/README.md` for bringing up the stand.
