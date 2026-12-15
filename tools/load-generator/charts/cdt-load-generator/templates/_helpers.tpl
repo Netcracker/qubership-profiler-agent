@@ -3,8 +3,22 @@
 {{- end -}}
 
 {{- define "ingress.host" -}}
-{{- if .Values.ingress.enabled -}}
-{{- required "Ingress enabled, so host should be specified" .Values.ingress.host -}}
+{{- required "Ingress enabled, so host should be specified" (.Values.ingress | default dict).host -}}
+{{- end -}}
+
+{{/*
+"true" when the chart renders the Ingress, else "". Chart 0.1.0 switched the
+Ingress with grafanaDashboard.enabled and ignored ingress.enabled, which
+defaulted to true. An upgrade with --reuse-values keeps those 0.1.0 values,
+so while grafanaDashboard.enabled is set it decides, as it did in 0.1.0;
+otherwise ingress.enabled does.
+*/}}
+{{- define "cdt-load-generator.ingress" -}}
+{{- $legacy := .Values.grafanaDashboard -}}
+{{- if and (kindIs "map" $legacy) (hasKey $legacy "enabled") -}}
+{{- if $legacy.enabled }}true{{ end -}}
+{{- else if (.Values.ingress | default dict).enabled -}}
+true
 {{- end -}}
 {{- end -}}
 

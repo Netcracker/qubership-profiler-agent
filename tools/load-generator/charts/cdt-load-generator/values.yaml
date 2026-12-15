@@ -25,14 +25,16 @@ deployment:
     DURATION: 2h
     TESTID: dev
 
-  # Used only when prometheusRW = true
+  # The remote-write endpoint and its settings. Setting
+  # K6_PROMETHEUS_RW_SERVER_URL turns remote write on unless
+  # global.prometheusRW is false.
   envRW:
     K6_PROMETHEUS_RW_SERVER_URL: ""
     K6_PROMETHEUS_RW_PUSH_INTERVAL: 10s
     K6_PROMETHEUS_RW_TREND_STATS: min,max,avg,p(90),p(95)
 
-  # Used only when prometheusRW = true: basic-auth credentials for the
-  # remote-write endpoint, stored in a Secret, e.g.
+  # Basic-auth credentials for the remote-write endpoint, stored in a Secret
+  # and passed to k6 whenever remote write is on (see envRW), e.g.
   #   K6_PROMETHEUS_RW_USERNAME: <user>
   #   K6_PROMETHEUS_RW_PASSWORD: <password>
   # Empty renders no Secret.
@@ -44,6 +46,9 @@ deployment:
 serviceMonitor:
   enabled: null
 
+# An Ingress for /metrics on metricsPort. Chart 0.1.0 switched it with
+# grafanaDashboard.enabled instead; while a release still carries that value
+# (an upgrade with --reuse-values), it decides and ingress.enabled is ignored.
 ingress:
   enabled: false
   host: ""

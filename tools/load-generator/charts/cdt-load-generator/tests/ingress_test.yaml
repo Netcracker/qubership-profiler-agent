@@ -36,3 +36,23 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: Ingress enabled, so host should be specified
+
+  # helm upgrade --reuse-values keeps the 0.1.0 chart defaults, where
+  # ingress.enabled was true but grafanaDashboard.enabled decided.
+  - it: keeps a 0.1.0 release without the dashboard free of an Ingress
+    set:
+      ingress.enabled: true
+      grafanaDashboard.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: keeps the Ingress of a 0.1.0 release with the dashboard
+    set:
+      ingress.enabled: true
+      ingress.host: lint.example.com
+      grafanaDashboard.enabled: true
+    asserts:
+      - equal:
+          path: spec.rules[0].host
+          value: lint.example.com
