@@ -30,7 +30,7 @@ type Spec struct {
 
 	Images     map[string]string `yaml:"images"`
 	HelmValues string            `yaml:"helmValues"`
-	Workload   map[string]string `yaml:"workload"`
+	Workload   workloadBlock     `yaml:"workload"`
 
 	Ramp struct {
 		Levels  []int `yaml:"levels"`
