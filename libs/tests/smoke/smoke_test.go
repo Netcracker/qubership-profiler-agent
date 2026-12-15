@@ -15,8 +15,10 @@ package smoke
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -202,8 +204,7 @@ func TestStage1EndToEnd(t *testing.T) {
 
 	// A clean close finalizes the pod-restart; its bucket still seals only
 	// when it ages out, which keeps the hot rows hot for the rest of the run.
-	require.NoError(t, ac.CommandClose())
-	_ = ac.Close()
+	closeAgent(t, ac)
 
 	// --- Cold phase: a two-hour-old bucket seals and uploads, then the
 	// collector goes away and the wide range answers from S3 alone.
@@ -233,8 +234,7 @@ func TestStage1EndToEnd(t *testing.T) {
 	sendStream(t, acCold, model.StreamSuspend, 0, wire.SuspendStream(coldBase, []wire.SuspendEvent{
 		{DeltaMs: 8, AmountMs: 2},
 	}))
-	require.NoError(t, acCold.CommandClose())
-	_ = acCold.Close()
+	closeAgent(t, acCold)
 
 	// The aged bucket is due immediately; the compose loops run every 2 s.
 	// The sealed rows are self-contained (01 §3.6): no snapshot object exists
@@ -335,6 +335,28 @@ func connectAgent(t *testing.T, ctx context.Context, pod string) *emulator.Agent
 	require.Equal(t, model.PROTOCOL_VERSION_V2, ac.ServerVersion(),
 		"the collector must reply V2 (06-wire-protocol-server.md §3)")
 	return ac
+}
+
+// closeAgent sends COMMAND_CLOSE and waits until the far end drops the
+// connection before closing it. The collector closes right after
+// COMMAND_CLOSE, and when that reaches the gateway before the agent's own
+// close, the gateway resets the agent leg. Behind kubectl port-forward the
+// reset makes kubectl exit with every connection it tunnels, so a connection
+// the next phase opens in the meantime dies with an EOF after its handshake.
+// Waiting here moves the reset before the next dial, where connectAgent's
+// retry covers the restarting forward.
+func closeAgent(t *testing.T, ac *emulator.AgentConnection) {
+	t.Helper()
+	require.NoError(t, ac.CommandClose())
+	buf := make([]byte, 512)
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		_, err := ac.Read(buf)
+		var ne net.Error
+		if err != nil && !(errors.As(err, &ne) && ne.Timeout()) {
+			break
+		}
+	}
+	_ = ac.Close()
 }
 
 // sendStream opens one agent stream file and feeds it in RCV_DATA payloads,
