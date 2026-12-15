@@ -318,6 +318,19 @@ func loadSpec(path string, o specOverrides) (*Spec, error) {
 	return &s, s.validate()
 }
 
+// maxDuration bounds the whole run: preflight, every level held to its
+// maximum, the profiling holds at the pprof points, and a margin for the
+// series export and the reverts. The runner cancels itself past it, so a hung
+// run releases the stand and reverts its faults instead of holding the lock.
+func (s *Spec) maxDuration() time.Duration {
+	confirm, hold := s.Ramp.Confirm.Timeout.std(), s.Ramp.Hold.Max.std()
+	pprof := time.Duration(s.Pprof.Seconds) * time.Second
+	d := confirm // preflight waits for the fingerprint as long as a level
+	d += time.Duration(len(s.Ramp.Levels)) * (confirm + hold)
+	d += time.Duration(len(s.Pprof.Points)) * (confirm + hold + pprof*time.Duration(len(s.Pprof.Profiles)))
+	return d + 15*time.Minute
+}
+
 // expandTestID replaces $TESTID in every PromQL query of the spec, so a spec
 // selects its own k6 series without repeating the test ID.
 func (s *Spec) expandTestID() {

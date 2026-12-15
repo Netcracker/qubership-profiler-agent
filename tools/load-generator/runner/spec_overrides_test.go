@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,15 @@ context:
 	assert.Equal(t, "http://toxiproxy:8474", s.Endpoints.Toxiproxy, "an empty endpoint takes the override")
 	assert.Contains(t, s.Guard.GeneratorCPU.Query, `k6_vus{testid="t2-bytes-20261215T120000Z"}`)
 	assert.Equal(t, `max(k6_vus{testid="t2-bytes-20261215T120000Z"})`, s.Context["vus"])
+}
+
+func TestMaxDurationCoversEveryHold(t *testing.T) {
+	s, err := LoadSpec(writeSpec(t, minimalSpec))
+	require.NoError(t, err)
+	// 3 levels and 2 pprof points at the defaults: confirm 3m, hold.max 15m,
+	// 3 profiles of 30 s.
+	want := 3*time.Minute + 3*18*time.Minute + 2*(18*time.Minute+90*time.Second) + 15*time.Minute
+	assert.Equal(t, want, s.maxDuration())
 }
 
 func TestLoadSpecKeepsTheSpecsEndpoints(t *testing.T) {

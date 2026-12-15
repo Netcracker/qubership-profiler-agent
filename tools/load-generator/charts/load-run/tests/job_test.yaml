@@ -1,0 +1,79 @@
+suite: runner Job
+templates:
+  - templates/job.yaml
+release:
+  namespace: profiler-load
+set:
+  testid: t2-bytes-20261215t120000z
+  spec: "run: {name: t2-bytes}"
+tests:
+  - it: runs the runner once with the spec and the test ID
+    asserts:
+      - equal:
+          path: metadata.name
+          value: load-run-t2-bytes-20261215t120000z
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value: [runner, -spec, /etc/load-run/spec/spec.yaml, -testid, t2-bytes-20261215t120000z, -outputs, /work/runs]
+
+  - it: takes a full image reference
+    set:
+      image.ref: qubership-profiler-load-generator:dev
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: qubership-profiler-load-generator:dev
+
+  - it: points the runner at the stand's services
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUNNER_K6_URL, value: "http://cdt-loader-service.profiler-load.svc:6565"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUNNER_VM_URL, value: "http://vmsingle-k8s.monitoring.svc:8429"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUNNER_COLLECTOR_URL
+            value: "http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081"
+
+  - it: syncs artifacts with the backend's S3 Secret
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_BUCKET, value: load-runs}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: s3, secret: {secretName: profiler-backend-s3}}
+
+  - it: keeps artifacts in the pod when the sync is off
+    set:
+      artifacts.enabled: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_BUCKET, value: load-runs}
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 2
+
+  - it: rejects a test ID that is not a DNS label
+    set:
+      testid: T2_Bytes
+    asserts:
+      - failedTemplate:
+          errorMessage: 'testid "T2_Bytes" must be a DNS label: lowercase letters, digits, and hyphens'
+
+  - it: requires a test ID
+    set:
+      testid: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "testid is required: the test ID of the run"

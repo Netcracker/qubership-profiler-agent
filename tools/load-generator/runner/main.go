@@ -64,6 +64,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Past the spec's own bound the run cancels itself, so the deferred
+	// cleanup (fleet to 0, fault reverts, lease release) still runs.
+	ctx, cancel := context.WithTimeout(ctx, spec.maxDuration())
+	defer cancel()
+	fmt.Printf("runner: run bound %s\n", spec.maxDuration())
+
 	startedAt := time.Now()
 	art, err := newArtifacts(spec, *specPath, startedAt)
 	if err != nil {

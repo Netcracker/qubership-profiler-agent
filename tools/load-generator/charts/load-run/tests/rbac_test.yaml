@@ -1,0 +1,24 @@
+suite: runner RBAC
+templates:
+  - templates/role.yaml
+set:
+  testid: t2-x
+  spec: "run: {}"
+tests:
+  - it: grants the Lease, the fault registry, and the fault actions, namespaced
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: Role
+      - contains:
+          path: rules
+          content:
+            apiGroups: [coordination.k8s.io]
+            resources: [leases]
+            verbs: [get, create, update, delete]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [deployments/scale, statefulsets/scale]
+            verbs: [get, update, patch]

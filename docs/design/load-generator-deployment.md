@@ -232,12 +232,13 @@ securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
 
 `make svt-run SPEC=specs/t2-bytes.yaml ENV=local` does the following:
 
-1. Generates `testid` as `<run.name>-<UTC timestamp>` unless the spec sets one.
+1. Generates the test ID as `<spec file name>-<UTC timestamp>` in lowercase, so it is a valid Kubernetes name,
+   unless `TESTID` is given. The runner's `-testid` replaces the spec's `run.testid`.
 2. Applies the stand: `helmfile -e $ENV apply --state-values-set spec=$SPEC,testid=<testid>`. The k6 release gets
    the spec's workload and the test ID.
-3. Writes the rendered values (`helmfile write-values`) and the spec into a ConfigMap `load-run-<testid>`.
-4. Creates the runner Job from the `run` release (one Job per run, named after the test ID) and follows its logs.
-5. On exit, prints the verdict and the S3 location of the artifacts.
+3. Installs the release `load-run-<testid>` of `charts/load-run`: the spec in a ConfigMap, the runner Job, and its
+   ServiceAccount, Role, and RoleBinding. It then follows the Job's log.
+4. The runner prints the verdict and the S3 location of the artifacts.
 
 ### 8.2 Runner Job
 
@@ -256,8 +257,9 @@ securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
 - RBAC (namespaced Role): pods `get`/`list`/`watch`/`delete`; `deployments/scale` and
   `statefulsets/scale` `get`/`update`/`patch`; Leases and ConfigMaps `get`/`create`/`update`/`delete`.
   Nothing cluster-scoped.
-- `activeDeadlineSeconds` is derived from the spec (sum of the maximum holds plus pprof and margin), so a hung runner
-  cannot hold the stand forever.
+- The runner bounds itself by the spec (preflight, each level and profiling hold at its maximum, plus 15 minutes)
+  and cancels the run past it, which still scales the fleet to 0, reverts faults, and releases the Lease. The Job's
+  `activeDeadlineSeconds` stays a backstop for a runner that hangs outside that bound.
 
 ### 8.3 State
 

@@ -97,4 +97,54 @@ ifeq ($(FOLLOW),1)
 	sh scripts/follow-job.sh $(NAMESPACE) $(GEN_RELEASE)-job
 endif
 
-.PHONY: image push docker-build build test clean archive gen-data
+# A stand on the current kube context: the image built for the host, loaded
+# into kind when the context is a kind cluster, and the helmfile releases.
+#   make stand-up ENV=local
+ENV             ?= local
+STAND_NAMESPACE ?= profiler-load
+
+stand-up: image
+	@ctx=$$(kubectl config current-context); case "$$ctx" in \
+		kind-*) kind load docker-image $(IMAGE) --name "$${ctx#kind-}" ;; \
+		*) echo "context $$ctx is not kind: the stand pulls $(IMAGE) from its registry" ;; \
+	esac
+	cd deploy && helmfile -e $(ENV) apply
+
+# One SVT run in the cluster (docs/design/load-generator-deployment.md §8):
+# helmfile applies the stand with the spec's workload and a fresh test ID,
+# then a Job of charts/load-run runs the runner and the log follows it.
+#   make svt-run SPEC=specs/t2-bytes.yaml ENV=local
+# RUN_IMAGE overrides the runner image, e.g. RUN_IMAGE=$(IMAGE) on kind.
+SPEC      ?=
+RUN_IMAGE ?=
+SVT_TESTID := $(or $(TESTID),$(basename $(notdir $(SPEC)))-$(shell date -u +%Y%m%dt%H%M%Sz))
+
+svt-run:
+	@test -n "$(SPEC)" || { echo "SPEC=specs/<name>.yaml is required" >&2; exit 2; }
+	@echo "svt-run: test ID $(SVT_TESTID)"
+	cd deploy && helmfile -e $(ENV) apply \
+		--state-values-set spec=$(abspath $(SPEC)),testid=$(SVT_TESTID)
+	helm install load-run-$(SVT_TESTID) charts/load-run --namespace $(STAND_NAMESPACE) \
+		--set testid=$(SVT_TESTID) --set-file spec=$(SPEC) \
+		$(if $(RUN_IMAGE),--set-string image.ref=$(RUN_IMAGE))
+	kubectl --namespace $(STAND_NAMESPACE) wait --for=condition=Ready pod \
+		-l load-generator/testid=$(SVT_TESTID) --timeout=5m
+	kubectl --namespace $(STAND_NAMESPACE) logs -f job/load-run-$(SVT_TESTID)
+
+# Copies a run's artifacts from the stand's object store into runs/,
+# through a port-forward to MinIO and the backend's S3 Secret.
+#   make fetch-run TESTID=t2-bytes-20261215t120000z
+S3_SECRET  ?= profiler-backend-s3
+FETCH_PORT ?= 19000
+
+fetch-run:
+	@test -n "$(TESTID)" || { echo "TESTID=<test ID> is required" >&2; exit 2; }
+	@set -e; \
+	kubectl --namespace $(STAND_NAMESPACE) port-forward svc/minio $(FETCH_PORT):9000 >/dev/null & pf=$$!; \
+	trap 'kill $$pf' EXIT; sleep 2; \
+	secret() { kubectl --namespace $(STAND_NAMESPACE) get secret $(S3_SECRET) -o "jsonpath={.data.$$1}" | base64 -d; }; \
+	S3_ENDPOINT=http://127.0.0.1:$(FETCH_PORT) S3_BUCKET=load-runs \
+	S3_ACCESS_KEY="$$(secret access-key)" S3_SECRET_KEY="$$(secret secret-key)" \
+		go run ./runner fetch -testid $(TESTID) -outputs runs
+
+.PHONY: image push docker-build build test clean archive gen-data stand-up svt-run fetch-run

@@ -38,6 +38,23 @@ The `k6` release comes up idle: the externally-controlled scenario starts at 0 V
 `cdt-loader-service`. To bring the stand up without the runner pod at all, set `k6.installed: false` in the
 environment file (or `--state-values-set k6.installed=false`).
 
+From `tools/load-generator/`, `make stand-up ENV=local` builds the image for the host, loads it into kind when the
+current context is a kind cluster, and runs the same `helmfile apply`.
+
+An SVT run in the cluster passes the spec to the stand and starts the runner as a Job:
+
+```bash
+cd tools/load-generator
+make svt-run SPEC=specs/t2-bytes.yaml ENV=local RUN_IMAGE=qubership-profiler-load-generator:dev
+make fetch-run TESTID=<the test ID svt-run printed>   # artifacts into runs/
+```
+
+`svt-run` applies the stand with `--state-values-set spec=<path>,testid=<id>`: the k6 release takes its profile,
+overrides, and `TESTID` from the spec, so the environment file's `k6.workloadProfile` and `k6.workload` apply only
+to a stand applied without a spec. The Job (`../charts/load-run`) holds the stand Lease `load-stand`, writes the
+fault registry to the ConfigMap `load-active-faults`, and copies its artifacts to the `load-runs` bucket of the
+stand's MinIO. Without `RUN_IMAGE` it pulls the image CI publishes.
+
 Reaching the UIs from the local stand:
 
 ```bash

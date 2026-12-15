@@ -264,18 +264,20 @@ tolerate a torn last line (re-read it next tick); an injection whose `started` h
 its window extends to now.
 
 **Durable revert.** Before a stateful action executes, the runner writes the prior state (replica count; toxic
-names) to the active-faults registry — `runs/.active-faults/<testid>.json`, outside the per-run directory, plus a
-copy in the run artifacts. The entry is removed after a successful revert. `runner -revert-faults` restores
-everything the registry still holds (idempotently; toxics deleted by faultId prefix) and runs automatically in every
-preflight, so a SIGKILL-ed or crashed runner cannot leave MinIO scaled down or a proxy poisoned past the next run.
-A failed injection **or** a failed revert marks the run `invalid` — a fault run whose faults misfired proves
-nothing.
+names) to the active-faults registry: the ConfigMap `load-active-faults` in the stand namespace, one key per test ID
+(`<testid>.json`), plus a copy in the run artifacts. The entry is removed after a successful revert, and an empty
+registry removes the key. `runner -revert-faults` restores everything the registry still holds (idempotently; toxics
+deleted by faultId prefix) and runs automatically in every preflight, so a SIGKILL-ed or crashed runner cannot leave
+MinIO scaled down or a proxy poisoned past the next run, wherever that runner ran. A failed injection **or** a failed
+revert marks the run `invalid` — a fault run whose faults misfired proves nothing.
 
-**Stand lock.** One run per stand is a hard rule, not a convention: the runner takes a lease
-(`runs/.stand-lock`: `{testid, pid, acquiredAt, renewedAt, ttl}`) in preflight, renews it through the run, and
-releases it at exit. A live foreign lease refuses the start — and preflight recovery then does NOT touch the
-registry, because reverting a running run's active fault would corrupt it. `-revert-faults` only processes state
-whose lease is dead or expired.
+**Stand lock.** One run per stand is a hard rule, not a convention: the runner takes the Lease `load-stand` in the
+stand namespace in preflight (`holderIdentity` is the test ID, `leaseDurationSeconds` 90), renews it every 30 s,
+and deletes it at exit. A live foreign holder refuses the start, and so does an update that loses a race to another
+starting runner; preflight recovery then does NOT touch the registry, because reverting a running run's active fault
+would corrupt it. `-revert-faults` only processes runs that do not hold a live lease. The Lease and the ConfigMap
+are reached through kubeconfig from a laptop and through the service account from the runner Job, so both kinds of
+run share one lock and one registry.
 
 **Detectors during faults.** The spec's `expects` list is the single mechanism for expected failures. The checker
 maps it to scoped allowances (`doc/checker.md`); the runner applies the same windows to its own detectors — a
@@ -292,12 +294,22 @@ Everything lands under `runs/<started-UTC>-<name>/` (gitignored; runs never ente
 ```text
 spec.yaml               the spec, copied before the first scale
 workload.json           the spec's workload resolved to the complete knob map
+images.json             every container of the stand's pods: image and the imageID (digest) that runs
 values-snapshot.yaml    the Helm values referenced by helmValues
 steps.jsonl             one line per step (see below)
 series/<name>.json      query_range export of every plateau/detector/context/guard series over the whole run
 pprof/<profile>-<point>pct.pb.gz   e.g. cpu-70pct.pb.gz, heap-100pct.pb.gz, goroutine-100pct.pb.gz
-result.json             run verdict: ceiling level, firing detector, invalid flags, step index
+checker.log             the supervised checker's output, when the spec has a checker block
+result.json             run verdict: ceiling level, firing detector, invalid flags, step index, checker exit code
 ```
+
+With `S3_ENDPOINT` set (the runner Job sets it), the runner also copies the directory to the bucket `S3_BUCKET`
+(`load-runs` on the stand) under `<testid>/<started-UTC>-<name>/` after every step and at exit, uploading only the
+files that changed, so a lost pod loses at most the current step. `make fetch-run TESTID=<id>` copies a run back into
+`runs/`.
+
+A spec image pinned by digest (`images.backend: profiler-backend@sha256:...`) must appear in `images.json`, or the
+run is refused; entries without a digest are labels.
 
 A `steps.jsonl` line:
 
@@ -314,10 +326,32 @@ reported, because past that point the harness measures the generator, not the co
 
 ## Runner CLI
 
+In the cluster, `make svt-run SPEC=specs/<name>.yaml ENV=<env>` does everything (`deploy/README.md`): it applies
+the stand with the spec's workload and a fresh test ID, installs a Job of `charts/load-run` that runs the runner with
+the spec, and follows its log. The Job's environment points the runner at the stand's services, so the spec's
+`endpoints:` block is optional there; an endpoint the spec names wins.
+
+From a laptop, against port-forwards (`doc/ceiling-runs.md` lists them):
+
 ```bash
-go run ./tools/load-generator/runner -spec t2-bytes.yaml
+go run ./tools/load-generator/runner -spec t2-bytes.yaml -testid t2-bytes-20261215t120000z
 ```
 
-The runner takes ready URLs and never manages port-forwards; the runbook (`doc/ceiling-runs.md`) lists the
-`kubectl port-forward` lines per stand. Exit code 0 means the run completed with a verdict (including `saturated` —
-finding the ceiling is the point); nonzero means the run aborted (`invalid` step, endpoint failure, spec error).
+- `-testid` replaces `run.testid`. Every query of the spec may write `$TESTID` for it.
+- `-namespace` names the stand namespace that holds the Lease and the registry; the default is `POD_NAMESPACE`,
+  then the kubeconfig namespace.
+- `RUNNER_K6_URL`, `RUNNER_VM_URL`, `RUNNER_COLLECTOR_URL`, and `RUNNER_TOXIPROXY_URL` fill the endpoints the
+  spec leaves empty.
+- `runner -revert-faults` reverts what dead runs left and exits; `runner fetch -testid <id>` copies a run's
+  artifacts from S3 into `runs/`.
+
+The runner bounds itself: past the confirm timeout and `hold.max` of every level and profiling hold, plus 15
+minutes, it cancels the run, which still scales the fleet to 0, reverts faults, and releases the lease. Exit code 0
+means the run completed with a verdict (including `saturated` — finding the ceiling is the point); nonzero means the
+run aborted (`invalid` step, endpoint failure, spec error).
+
+**Checker.** A spec's `checker:` block is the argument list of `checker` (`doc/checker.md`); `$TESTID` and
+`$RUN_DIR` expand in it. The runner starts the checker after preflight and stops it with SIGINT as soon as the last
+hold ends, before the profiling holds, so the checker never judges the drained stand. Its exit code lands in
+`result.json`; a violation (exit 1) or a checker that could not judge (any other non-zero code) makes the run
+`invalid`.

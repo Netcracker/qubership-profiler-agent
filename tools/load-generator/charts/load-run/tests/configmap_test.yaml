@@ -1,0 +1,22 @@
+suite: run spec
+templates:
+  - templates/configmap.yaml
+set:
+  testid: t2-x
+tests:
+  - it: carries the spec verbatim
+    set:
+      spec: |
+        run:
+          name: t2-bytes
+    asserts:
+      - equal:
+          path: data["spec.yaml"]
+          value: |
+            run:
+              name: t2-bytes
+
+  - it: requires the spec
+    asserts:
+      - failedTemplate:
+          errorMessage: "spec is required: --set-file spec=<path to the run spec>"
