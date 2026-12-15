@@ -67,6 +67,9 @@ type Spec struct {
 	Detectors []Detector        `yaml:"detectors"`
 	Context   map[string]string `yaml:"context"`
 	Faults    []FaultSpec       `yaml:"faults"`
+	// Checker is the argument list of the invariant checker (doc/checker.md)
+	// the runner supervises during the ramp; $TESTID and $RUN_DIR expand.
+	Checker []string `yaml:"checker"`
 
 	Guard struct {
 		GeneratorCPU struct {

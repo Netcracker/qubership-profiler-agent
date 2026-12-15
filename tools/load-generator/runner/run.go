@@ -34,16 +34,17 @@ type generatorRecord struct {
 
 // runResult is result.json.
 type runResult struct {
-	Name            string    `json:"name"`
-	TestID          string    `json:"testid"`
-	StartedAt       time.Time `json:"startedAt"`
-	EndedAt         time.Time `json:"endedAt"`
-	Verdict         string    `json:"verdict"` // completed | saturated | invalid
-	CeilingLevel    int       `json:"ceilingLevel,omitempty"`
-	SaturatedLevel  int       `json:"saturatedLevel,omitempty"`
-	FiringDetectors []string  `json:"firingDetectors,omitempty"`
-	InvalidReasons  []string  `json:"invalidReasons,omitempty"`
-	Steps           int       `json:"steps"`
+	Name            string          `json:"name"`
+	TestID          string          `json:"testid"`
+	StartedAt       time.Time       `json:"startedAt"`
+	EndedAt         time.Time       `json:"endedAt"`
+	Verdict         string          `json:"verdict"` // completed | saturated | invalid
+	CeilingLevel    int             `json:"ceilingLevel,omitempty"`
+	SaturatedLevel  int             `json:"saturatedLevel,omitempty"`
+	FiringDetectors []string        `json:"firingDetectors,omitempty"`
+	InvalidReasons  []string        `json:"invalidReasons,omitempty"`
+	Steps           int             `json:"steps"`
+	Checker         *checkerOutcome `json:"checker,omitempty"`
 }
 
 type runner struct {
@@ -53,6 +54,9 @@ type runner struct {
 	art  *artifacts
 	// stand holds the lock, the fault registry, and the pods of the run.
 	stand *stand
+	// checker is the supervised invariant checker; nil without a checker
+	// block in the spec.
+	checker *supervisedChecker
 
 	// faults executes the spec's injection schedule during the hold; nil on
 	// fault-free runs. faultCtx ends the schedule when the hold is over
@@ -447,6 +451,14 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 		}
 		defer closeLog()
 	}
+	if len(r.spec.Checker) > 0 {
+		chk, err := startChecker(r.spec.Checker, r.spec.Run.TestID, r.art.dir)
+		if err != nil {
+			return res, err
+		}
+		r.checker = chk
+		defer chk.stop() // an aborted run must not leave the checker running
+	}
 	// Leave the fleet at 0 when the run ends, whatever happened.
 	defer func() {
 		scaleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
@@ -494,6 +506,16 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 		if err := r.faults.err(); err != nil && res.Verdict != "invalid" {
 			res.Verdict = "invalid"
 			res.InvalidReasons = append(res.InvalidReasons, "fault: "+err.Error())
+		}
+	}
+	// The checker judges the stand under load only: stopping it here keeps
+	// the profiling holds and the idle stand after the run out of its view.
+	if r.checker != nil {
+		fmt.Println("runner: stopping the checker")
+		res.Checker = r.checker.stop()
+		if reason := res.Checker.invalidReason(); reason != "" {
+			res.Verdict = "invalid"
+			res.InvalidReasons = append(res.InvalidReasons, reason)
 		}
 	}
 

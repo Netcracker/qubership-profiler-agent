@@ -22,6 +22,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "fetch" {
+		runFetch(os.Args[2:])
+		return
+	}
 	specPath := flag.String("spec", "", "run spec YAML (required)")
 	revertFaults := flag.Bool("revert-faults", false, "revert stale fault state left by dead runs (skips the run holding the stand lease), then exit")
 	testid := flag.String("testid", "", "replaces run.testid; make svt-run passes a generated one")
@@ -67,6 +71,15 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("runner: %s (testid %s) -> %s\n", spec.Run.Name, spec.Run.TestID, art.dir)
+	store, err := newMinioStoreFromEnv(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "runner: %v\n", err)
+		os.Exit(1)
+	}
+	if store != nil {
+		art.sink = newArtifactSink(store, spec.Run.TestID, art.dir)
+		fmt.Printf("runner: artifacts sync to s3://%s/%s\n", store.bucket, art.sink.prefix)
+	}
 
 	r := &runner{
 		spec:      spec,
@@ -79,6 +92,7 @@ func main() {
 	res, err := r.Run(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: aborted: %v\n", err)
+		art.sync() // keep what the aborted run produced
 		os.Exit(1)
 	}
 	fmt.Printf("runner: %s — verdict %s", spec.Run.Name, res.Verdict)

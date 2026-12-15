@@ -1,0 +1,82 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// mapStore is an in-memory objectStore that counts uploads.
+type mapStore struct {
+	objects map[string][]byte
+	puts    int
+}
+
+func newMapStore() *mapStore { return &mapStore{objects: map[string][]byte{}} }
+
+func (m *mapStore) Put(_ context.Context, key, file string) error {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	m.objects[key] = data
+	m.puts++
+	return nil
+}
+
+func (m *mapStore) List(_ context.Context, prefix string) ([]string, error) {
+	var keys []string
+	for k := range m.objects {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+func (m *mapStore) Get(_ context.Context, key, file string) error {
+	return os.WriteFile(file, m.objects[key], 0o644)
+}
+
+func TestSinkUploadsOnlyWhatChanged(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "20261215T120000Z-t2-bytes")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "series"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "spec.yaml"), []byte("run: {}\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "steps.jsonl"), []byte("{}\n"), 0o644))
+	store := newMapStore()
+	sink := newArtifactSink(store, "t2-bytes-x", dir)
+
+	require.NoError(t, sink.sync(context.Background(), dir))
+	assert.Equal(t, 2, store.puts)
+	assert.Contains(t, store.objects, "t2-bytes-x/20261215T120000Z-t2-bytes/spec.yaml")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "steps.jsonl"), []byte("{}\n{}\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "series", "vus.json"), []byte("[]"), 0o644))
+	require.NoError(t, sink.sync(context.Background(), dir))
+	assert.Equal(t, 4, store.puts, "the unchanged spec is not uploaded again")
+	assert.Equal(t, "{}\n{}\n", string(store.objects["t2-bytes-x/20261215T120000Z-t2-bytes/steps.jsonl"]))
+}
+
+func TestFetchRunRestoresTheRunDirectory(t *testing.T) {
+	store := newMapStore()
+	store.objects["t2-bytes-x/20261215T120000Z-t2-bytes/result.json"] = []byte(`{"verdict":"completed"}`)
+	store.objects["t2-bytes-x/20261215T120000Z-t2-bytes/series/vus.json"] = []byte("[]")
+	store.objects["other/20261215T130000Z-t3/result.json"] = []byte("{}")
+	out := t.TempDir()
+
+	dirs, err := fetchRun(context.Background(), store, "t2-bytes-x", out)
+	require.NoError(t, err)
+	assert.Equal(t, []string{filepath.Join(out, "20261215T120000Z-t2-bytes")}, dirs)
+	assert.FileExists(t, filepath.Join(out, "20261215T120000Z-t2-bytes", "series", "vus.json"))
+	assert.NoDirExists(t, filepath.Join(out, "20261215T130000Z-t3"))
+
+	_, err = fetchRun(context.Background(), store, "missing", out)
+	require.ErrorContains(t, err, "no artifacts under missing/")
+}

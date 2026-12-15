@@ -15,6 +15,9 @@ import (
 type artifacts struct {
 	dir   string
 	steps *os.File
+	// sink copies the directory to S3 after every step and at exit; nil
+	// keeps the artifacts local.
+	sink *artifactSink
 }
 
 func newArtifacts(spec *Spec, specPath string, startedAt time.Time) (*artifacts, error) {
@@ -63,7 +66,26 @@ func (a *artifacts) appendStep(rec stepRecord) error {
 	if _, err := a.steps.Write(append(line, '\n')); err != nil {
 		return err
 	}
-	return a.steps.Sync()
+	if err := a.steps.Sync(); err != nil {
+		return err
+	}
+	a.sync()
+	return nil
+}
+
+// sync copies the run directory to the object store when one is set. Syncing
+// after every step bounds what a lost pod loses to the current step. A failed
+// upload is reported and the run goes on: the local files are complete, and
+// the next sync retries what is missing.
+func (a *artifacts) sync() {
+	if a.sink == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+	defer cancel()
+	if err := a.sink.sync(ctx, a.dir); err != nil {
+		fmt.Fprintf(os.Stderr, "runner: artifact sync: %v\n", err)
+	}
 }
 
 // exportSeries archives every named query over the whole run window.
@@ -90,7 +112,9 @@ func (a *artifacts) writeResult(res runResult) error {
 	if err := os.WriteFile(filepath.Join(a.dir, "result.json"), raw, 0o644); err != nil {
 		return err
 	}
-	return a.steps.Close()
+	err = a.steps.Close()
+	a.sync()
+	return err
 }
 
 func copyFile(src, dst string) error {
