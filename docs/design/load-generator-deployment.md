@@ -183,6 +183,12 @@ release installed from an earlier version upgrades instead of being reinstalled,
 review of PR 1 made the case: releases of chart 0.1.0 exist, and settings that changed meaning had to keep working
 for them (`global.prometheusRW` and `serviceMonitor.enabled` are three-state for that reason).
 
+One default changes on upgrade: an empty `COLLECTOR_HOST` now resolves to the collector in the release's own
+namespace, where 0.1.0 used `profiler-backend-collector-agent.profiler-load.svc`. Releases in `profiler-load` (the
+stand) keep their destination. Before upgrading a release in any other namespace that relied on the old default, set
+`deployment.env.COLLECTOR_HOST=profiler-backend-collector-agent.profiler-load.svc`: if that namespace has a collector
+of its own, it would accept the traffic and nothing would fail.
+
 ```yaml
 mode: controlled               # controlled: Deployment + Service (REST :6565) | constant: Job
 constant:
@@ -212,9 +218,10 @@ securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
 
 - Constant mode renders a Job with `backoffLimit: 0` and `restartPolicy: Never`. A crashed generator fails the
   Job instead of quietly starting a second, overlapping test. A Job cannot change in place, so `make gen-data`
-  uninstalls the release before it installs it again.
+  uninstalls the release before it installs it again, and refuses when a release of another chart has that name.
 - Controlled mode renders a Deployment with one replica. Both modes share one pod template and the Service.
-- The chart sets no workload knob of its own: a default `PODS_PER_VU` would override the profile's.
+- With a profile, the chart sets no workload knob of its own: a default `PODS_PER_VU` would override the profile's.
+  Without one, it sets `PODS_PER_VU=1`, the 0.1.0 default that profile-free releases rely on.
 - The Ingress is off by default, and the embedded dashboard is gone. Dashboards keep coming from the
   `monitoring-crs` release.
 - helm-unittest suites in the chart's `tests/` pin each mode and setting; CI runs them with the chart validation.

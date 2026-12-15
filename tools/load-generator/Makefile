@@ -78,7 +78,7 @@ gen-data:
 		$(if $(COLLECTOR_HOST),--set-string deployment.env.COLLECTOR_HOST=$(COLLECTOR_HOST)) \
 		$(if $(GEN_IMAGE),--set-string deployment.image=$(GEN_IMAGE))
 ifeq ($(FOLLOW),1)
-	scripts/follow-job.sh $(NAMESPACE) $(GEN_RELEASE)-job
+	sh scripts/follow-job.sh $(NAMESPACE) $(GEN_RELEASE)-job
 endif
 
 .PHONY: image push docker-build build test clean archive gen-data
