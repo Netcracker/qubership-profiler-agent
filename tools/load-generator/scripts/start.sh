@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 
-cd /xk6
+# XK6_DIR lets the entrypoint test run the script outside the image.
+cd "${XK6_DIR:-/xk6}"
 
 # SCENARIO picks the script: scenario.js (write fleet, default) or
 # query-scenario.js (T6 read load, doc/soak-runs.md).
@@ -40,15 +41,24 @@ if [ -n "${WORKLOAD_PROFILE:-}" ]; then
             ;;
         esac
         # The key matched [A-Z][A-Z0-9_]* above, so eval sees a plain name.
-        eval "current=\${${key}:-}"
+        # A knob set to an empty string stays empty, so the scenario rejects
+        # it instead of the profile filling it in.
+        eval "current=\${${key}+set}"
         if [ -z "${current}" ]; then
             export "${key}=${value}"
         fi
     done <"${profile}"
 fi
 
-echo "k6 REST API on :6565; scenario ${SCENARIO}; mode ${MODE:-controlled}; profile ${WORKLOAD_PROFILE:-none}"
-echo "PODS_PER_VU=${PODS_PER_VU:-unset} VUS=${VUS:-1} MAX_VUS=${MAX_VUS:-600} DURATION=${DURATION:-2h} TESTID=${TESTID:-dev}"
+echo "k6 REST API on :6565; scenario ${SCENARIO}; profile ${WORKLOAD_PROFILE:-none}; DURATION=${DURATION:-2h} TESTID=${TESTID:-dev}"
+# The query scenario sizes its own VUs; MODE and the fleet apply to scenario.js.
+if [ "${SCENARIO}" = scenario.js ]; then
+    case "${MODE:-controlled}" in
+    constant) fleet="${VUS:-1} fleets from the start" ;;
+    *) fleet="0 fleets until the orchestrator scales them, at most ${MAX_VUS:-600}" ;;
+    esac
+    echo "mode ${MODE:-controlled}: ${fleet}; PODS_PER_VU=${PODS_PER_VU:-unset}"
+fi
 
 # shellcheck disable=SC2086 # the remote-write flag is intentionally word-split
 exec ./k6 run --address 0.0.0.0:6565 \

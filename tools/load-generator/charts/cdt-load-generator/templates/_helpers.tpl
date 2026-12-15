@@ -36,9 +36,18 @@ derives from its other values. An explicit deployment.env entry wins.
 {{- if and $workload.profile (not $env.WORKLOAD_PROFILE) -}}
 {{- $_ := set $env "WORKLOAD_PROFILE" $workload.profile -}}
 {{- end -}}
-{{- if eq (include "cdt-load-generator.mode" .) "constant" -}}
-{{- $_ := set $env "MODE" "constant" -}}
-{{- $_ := set $env "VUS" (toString ((.Values.constant | default dict).vus | default 1)) -}}
+{{- /* Chart 0.1.0 defaulted PODS_PER_VU to 1, and releases without a
+profile may rely on it. Keep it there only: a profile sets its own. */ -}}
+{{- if not (or $env.WORKLOAD_PROFILE (hasKey $env "PODS_PER_VU")) -}}
+{{- $_ := set $env "PODS_PER_VU" "1" -}}
+{{- end -}}
+{{- /* The chart mode decides the executor: a MODE in deployment.env must not
+turn the Deployment into a constant run that restarts after every DURATION. */ -}}
+{{- $mode := include "cdt-load-generator.mode" . -}}
+{{- $_ := set $env "MODE" $mode -}}
+{{- if eq $mode "constant" -}}
+{{- /* dig keeps an explicit 0, which the scenario then rejects. */ -}}
+{{- $_ := set $env "VUS" (toString (dig "vus" 1 (.Values.constant | default dict))) -}}
 {{- end -}}
 {{- toYaml $env -}}
 {{- end -}}

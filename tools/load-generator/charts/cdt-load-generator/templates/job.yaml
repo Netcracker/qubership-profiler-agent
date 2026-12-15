@@ -11,8 +11,10 @@ spec:
   # A failed generator fails the run instead of starting a second, partly
   # overlapping one.
   backoffLimit: 0
-  {{- with (.Values.constant | default dict).ttlSecondsAfterFinished }}
-  ttlSecondsAfterFinished: {{ . }}
+  {{- /* 0 is valid: delete the Job as soon as it finishes. */}}
+  {{- $ttl := (.Values.constant | default dict).ttlSecondsAfterFinished }}
+  {{- if not (kindIs "invalid" $ttl) }}
+  ttlSecondsAfterFinished: {{ $ttl }}
   {{- end }}
   template:
     {{- include "cdt-load-generator.podTemplate" . | nindent 4 }}

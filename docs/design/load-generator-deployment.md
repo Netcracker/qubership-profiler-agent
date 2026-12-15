@@ -191,7 +191,7 @@ constant:
 image:                         # the image CI publishes
   repository: ghcr.io/netcracker/qubership-profiler-load-generator
   tag: main
-  pullPolicy: IfNotPresent
+  pullPolicy: null             # unset: Kubernetes picks it from the tag
 workload:
   profile: ""                  # becomes WORKLOAD_PROFILE; deployment.env entries override single knobs
 deployment:

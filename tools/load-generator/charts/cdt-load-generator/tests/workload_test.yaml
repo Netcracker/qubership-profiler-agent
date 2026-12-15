@@ -103,11 +103,74 @@ tests:
 
   # PODS_PER_VU is a workload knob: a chart default would override the
   # profile (t3-idle sets 100).
-  - it: sets no workload knob of its own
+  - it: leaves PODS_PER_VU to the profile
+    set:
+      workload.profile: t3-idle
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env
           content: { name: PODS_PER_VU, value: "1" }
+        template: templates/deployment.yaml
+
+  # Chart 0.1.0 set PODS_PER_VU=1, and a release without a profile that
+  # upgrades with its own deployment.env still needs it.
+  - it: keeps the 0.1.0 PODS_PER_VU without a profile
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: PODS_PER_VU, value: "1" }
+        template: templates/deployment.yaml
+
+  - it: keeps an explicit PODS_PER_VU without a profile
+    set:
+      deployment.env.PODS_PER_VU: "4"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: PODS_PER_VU, value: "4" }
+        template: templates/deployment.yaml
+
+  - it: takes MODE from the chart mode, not from deployment.env
+    set:
+      deployment.env.MODE: constant
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: MODE, value: controlled }
+        template: templates/deployment.yaml
+
+  - it: passes an explicit zero VUS through for the scenario to reject
+    set:
+      mode: constant
+      constant.vus: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: VUS, value: "0" }
+        template: templates/job.yaml
+
+  - it: keeps a zero Job TTL
+    set:
+      mode: constant
+      constant.ttlSecondsAfterFinished: 0
+    asserts:
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 0
+        template: templates/job.yaml
+
+  - it: omits the Job TTL by default
+    set:
+      mode: constant
+    asserts:
+      - notExists:
+          path: spec.ttlSecondsAfterFinished
+        template: templates/job.yaml
+
+  - it: leaves the pull policy to Kubernetes by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].imagePullPolicy
         template: templates/deployment.yaml
 
   - it: schedules and limits the pod as configured

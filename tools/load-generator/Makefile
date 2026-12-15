@@ -46,7 +46,9 @@ archive:
 
 # Test data for a running profiler: a constant-mode Job of the chart in
 # NAMESPACE sends VUS fleets of PROFILE for DURATION, then completes. The
-# Job is immutable, so any earlier run of the release is removed first.
+# Job is immutable, so an earlier run of the release is removed first; a
+# release of another chart under that name stops the target. With FOLLOW=1
+# the target streams the logs and fails when the Job fails.
 #   make gen-data NAMESPACE=profiler VUS=50 DURATION=30m
 # GEN_IMAGE defaults to the image CI publishes; set it to a local build,
 # e.g. GEN_IMAGE=$(IMAGE), after loading that into the cluster.
@@ -60,7 +62,12 @@ GEN_IMAGE      ?=
 FOLLOW         ?= 1
 
 gen-data:
-	-helm uninstall $(GEN_RELEASE) --namespace $(NAMESPACE) --wait 2>/dev/null
+	@chart=$$(helm list --namespace $(NAMESPACE) --filter '^$(GEN_RELEASE)$$' --output json | jq -r '.[0].chart // ""'); \
+	case "$$chart" in \
+	"") ;; \
+	cdt-load-generator-*) helm uninstall $(GEN_RELEASE) --namespace $(NAMESPACE) --wait ;; \
+	*) echo "release $(GEN_RELEASE) in $(NAMESPACE) is $$chart, not cdt-load-generator; set GEN_RELEASE" >&2; exit 1 ;; \
+	esac
 	helm install $(GEN_RELEASE) charts/cdt-load-generator --namespace $(NAMESPACE) \
 		--set mode=constant \
 		--set global.name=$(GEN_RELEASE) \
@@ -71,9 +78,7 @@ gen-data:
 		$(if $(COLLECTOR_HOST),--set-string deployment.env.COLLECTOR_HOST=$(COLLECTOR_HOST)) \
 		$(if $(GEN_IMAGE),--set-string deployment.image=$(GEN_IMAGE))
 ifeq ($(FOLLOW),1)
-	kubectl --namespace $(NAMESPACE) wait --for=condition=Ready pod \
-		-l app.kubernetes.io/name=$(GEN_RELEASE) --timeout=5m
-	kubectl --namespace $(NAMESPACE) logs -f job/$(GEN_RELEASE)-job
+	scripts/follow-job.sh $(NAMESPACE) $(GEN_RELEASE)-job
 endif
 
 .PHONY: image push docker-build build test clean archive gen-data

@@ -1,0 +1,39 @@
+#!/bin/sh
+# follow-job.sh NAMESPACE JOB: streams the logs of a Job's pod and exits with
+# the Job's outcome: 0 when it completes, 1 when it fails. The Job controller
+# creates the pod after helm install returns, and a short run can finish
+# before anyone looks, so wait for the pod to leave Pending, not to be Ready.
+set -eu
+ns="$1"
+job="$2"
+k() { kubectl --namespace "${ns}" "$@"; }
+
+deadline=$(($(date +%s) + 300))
+phase=""
+while :; do
+    phase=$(k get pods -l "job-name=${job}" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)
+    case "${phase}" in
+    Running | Succeeded | Failed) break ;;
+    esac
+    if [ "$(date +%s)" -ge "${deadline}" ]; then
+        echo "job/${job}: no pod left Pending in 5 minutes (phase: ${phase:-none})" >&2
+        k describe "job/${job}" >&2 || true
+        exit 1
+    fi
+    sleep 2
+done
+
+# logs -f ends when the container exits, whatever its exit code.
+k logs -f "job/${job}" || true
+
+while :; do
+    status=$(k get "job/${job}" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}')
+    case " ${status}" in
+    *" Complete "*) exit 0 ;;
+    *" Failed "*)
+        echo "job/${job} failed" >&2
+        exit 1
+        ;;
+    esac
+    sleep 2
+done
