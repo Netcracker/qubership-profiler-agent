@@ -434,10 +434,21 @@ helm-lint:
 		--set tcp.enabled=true \
 		--output-dir .helm-render/gateway-all
 	@echo "==> helm lint tools/load-generator/charts/cdt-load-generator..."
+	@# The chart has no default image (deployment.image is required), so
+	@# every render below supplies one; the feature settings are the defaults
+	@# unless set. helm unittest in the chart's tests/ checks what each
+	@# combination renders.
 	helm lint tools/load-generator/charts/cdt-load-generator --set deployment.image=lint
 	helm template cdt-load-generator tools/load-generator/charts/cdt-load-generator \
 		--set deployment.image=lint \
 		--output-dir .helm-render/load-generator-default
+	@# The stand's shape: remote write by endpoint, a ServiceMonitor because the
+	@# cluster serves the CRD, no Ingress.
+	helm template cdt-load-generator tools/load-generator/charts/cdt-load-generator \
+		--set deployment.image=lint \
+		--set deployment.envRW.K6_PROMETHEUS_RW_SERVER_URL=http://vmsingle:8429/api/v1/write \
+		--api-versions monitoring.coreos.com/v1/ServiceMonitor \
+		--output-dir .helm-render/load-generator-stand
 	helm template cdt-load-generator tools/load-generator/charts/cdt-load-generator \
 		--set deployment.image=lint \
 		--set global.prometheusRW=true \

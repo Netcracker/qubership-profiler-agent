@@ -1,0 +1,49 @@
+suite: ServiceMonitor
+templates:
+  - templates/service-monitor.yaml
+set:
+  deployment.image: lint
+tests:
+  - it: renders nothing without the monitoring CRDs
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders when the cluster serves monitoring.coreos.com/v1
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    asserts:
+      - isKind:
+          of: ServiceMonitor
+      - equal:
+          path: spec.endpoints
+          value:
+            - { port: metrics, path: /metrics, interval: 10s }
+
+  - it: keeps the monitor of a 0.1.0 release upgraded with --reuse-values
+    set:
+      serviceMonitor: null
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    asserts:
+      - isKind:
+          of: ServiceMonitor
+
+  - it: renders nothing when disabled explicitly
+    set:
+      serviceMonitor.enabled: false
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/ServiceMonitor
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders when enabled explicitly, without the CRDs
+    set:
+      serviceMonitor.enabled: true
+    asserts:
+      - isKind:
+          of: ServiceMonitor

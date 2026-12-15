@@ -23,7 +23,8 @@ captured dumps or other binary fixtures.
 
 ## Build
 
-The deliverable is the Docker image; build it from the module root (the repository root) so the k6 module can import `libs/`:
+The deliverable is the Docker image. Run the build commands from `tools/load-generator/`; Make uses the repository root
+as the Docker build context so the k6 module can import `libs/`:
 
 ```bash
 make image                          # docker buildx for the Docker host's platform

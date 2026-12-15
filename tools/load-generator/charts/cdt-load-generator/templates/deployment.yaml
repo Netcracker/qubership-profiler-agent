@@ -1,5 +1,4 @@
-{{- $_ := include "prometheus-rw.server-url" . }}
-
+{{- $remoteWrite := include "cdt-load-generator.remoteWrite" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -29,7 +28,7 @@ spec:
           value: {{ $value | quote }}
 {{- end }}
 
-{{- if .Values.global.prometheusRW -}}
+{{- if $remoteWrite -}}
 {{- range $key, $value := .Values.deployment.envRW }}
         - name: {{ $key }}
           value: {{ $value | quote }}

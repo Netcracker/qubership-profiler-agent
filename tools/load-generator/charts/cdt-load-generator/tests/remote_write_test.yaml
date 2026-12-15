@@ -1,0 +1,73 @@
+suite: Prometheus remote write
+templates:
+  - templates/deployment.yaml
+  - templates/secret.yaml
+set:
+  deployment.image: lint
+tests:
+  - it: is off without an endpoint
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/secret.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: K6_PROMETHEUS_RW_PUSH_INTERVAL
+            value: 10s
+        template: templates/deployment.yaml
+
+  # Chart 0.1.0 defaulted global.prometheusRW to true, so its releases set
+  # only the endpoint.
+  - it: turns on when only the endpoint is set
+    set:
+      deployment.envRW.K6_PROMETHEUS_RW_SERVER_URL: http://vm:8429/api/v1/write
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: K6_PROMETHEUS_RW_SERVER_URL
+            value: http://vm:8429/api/v1/write
+        template: templates/deployment.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/secret.yaml
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[*].valueFrom.secretKeyRef.name
+          pattern: secret
+        template: templates/deployment.yaml
+
+  - it: stays off when disabled explicitly, even with an endpoint
+    set:
+      global.prometheusRW: false
+      deployment.envRW.K6_PROMETHEUS_RW_SERVER_URL: http://vm:8429/api/v1/write
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: K6_PROMETHEUS_RW_SERVER_URL
+            value: http://vm:8429/api/v1/write
+        template: templates/deployment.yaml
+
+  - it: stores credentials in a Secret and references them
+    set:
+      deployment.envRW.K6_PROMETHEUS_RW_SERVER_URL: http://vm:8429/api/v1/write
+      deployment.secretEnvRW:
+        K6_PROMETHEUS_RW_USERNAME: user
+        K6_PROMETHEUS_RW_PASSWORD: pass
+    asserts:
+      - equal:
+          path: stringData
+          value:
+            K6_PROMETHEUS_RW_USERNAME: user
+            K6_PROMETHEUS_RW_PASSWORD: pass
+        template: templates/secret.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: K6_PROMETHEUS_RW_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: cdt-loader-secret
+                key: K6_PROMETHEUS_RW_PASSWORD
+        template: templates/deployment.yaml

@@ -3,11 +3,14 @@ global:
   metricsPort: 5656
   # k6 REST API; the run orchestrator scales VUs through it.
   restPort: 6565
-  # k6 metrics through Prometheus remote write; needs
-  # deployment.envRW.K6_PROMETHEUS_RW_SERVER_URL.
-  prometheusRW: false
+  # k6 metrics through Prometheus remote write. Unset: on when
+  # deployment.envRW.K6_PROMETHEUS_RW_SERVER_URL is set. true requires the
+  # URL; false turns remote write off even with a URL.
+  prometheusRW: null
 
 deployment:
+  # Required: the load-generator image, e.g. cdt-load-generator:dev from
+  # make -C tools/load-generator image. The chart does not render without it.
   image: ""
 
   # Everything scripts/scenario.js reads; workload knobs beyond these defaults
@@ -35,10 +38,11 @@ deployment:
   # Empty renders no Secret.
   secretEnvRW: {}
 
-# A ServiceMonitor for the runner's Go runtime metrics on metricsPort; needs
-# the monitoring.coreos.com CRDs.
+# A ServiceMonitor for the runner's Go runtime metrics on metricsPort.
+# Unset: rendered when the cluster serves monitoring.coreos.com/v1; true
+# renders it anyway, false never.
 serviceMonitor:
-  enabled: false
+  enabled: null
 
 ingress:
   enabled: false

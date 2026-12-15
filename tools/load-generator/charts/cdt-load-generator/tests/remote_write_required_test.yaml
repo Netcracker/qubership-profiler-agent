@@ -1,0 +1,14 @@
+# Its own suite: rendering the Secret too would raise the same error from
+# secret.yaml first.
+suite: Prometheus remote write without an endpoint
+templates:
+  - templates/deployment.yaml
+set:
+  deployment.image: lint
+tests:
+  - it: requires an endpoint when enabled explicitly
+    set:
+      global.prometheusRW: true
+    asserts:
+      - failedTemplate:
+          errorMessage: Prometheus remote write enabled, so server url should be specified

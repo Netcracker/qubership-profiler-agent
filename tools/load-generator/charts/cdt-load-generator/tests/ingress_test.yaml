@@ -1,0 +1,38 @@
+suite: Ingress
+templates:
+  - templates/ingress.yaml
+set:
+  deployment.image: lint
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  # The stand's shape: scraping on, Ingress off. The Ingress once followed
+  # another feature's flag, so pin it to its own.
+  - it: stays off when the ServiceMonitor is on
+    set:
+      serviceMonitor.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: routes /metrics to the metrics port
+    set:
+      ingress.enabled: true
+      ingress.host: lint.example.com
+    asserts:
+      - equal:
+          path: spec.rules[0].host
+          value: lint.example.com
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.port.number
+          value: 5656
+
+  - it: requires a host
+    set:
+      ingress.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: Ingress enabled, so host should be specified
