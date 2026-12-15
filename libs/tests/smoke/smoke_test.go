@@ -61,7 +61,10 @@ func envOr(key, fallback string) string {
 
 var (
 	agentAddr = envOr("SMOKE_AGENT_ADDR", "localhost:1715")
-	queryURL  = envOr("SMOKE_QUERY_URL", "http://localhost:8080")
+	// The cold phase's session can take its own route to the collector: behind
+	// kubectl port-forward, the end of the hot session can take the tunnel down.
+	coldAgentAddr = envOr("SMOKE_COLD_AGENT_ADDR", agentAddr)
+	queryURL      = envOr("SMOKE_QUERY_URL", "http://localhost:8080")
 	// query serves /metrics on its own listener, which no Service or ingress
 	// publishes (04 §12), so the harness forwards it separately from queryURL.
 	queryMetricsURL = envOr("SMOKE_QUERY_METRICS_URL", "http://localhost:8082")
@@ -162,7 +165,7 @@ func TestStage1EndToEnd(t *testing.T) {
 			TraceFileIndex: 1, BufferOffset: int(offs[1]), RecordIndex: 0},
 	}
 
-	ac := connectAgent(t, ctx, podHot)
+	ac := connectAgent(t, ctx, agentAddr, podHot)
 	sendStream(t, ac, model.StreamDictionary, 0, wire.DictionaryStream(dictWords))
 	sendStream(t, ac, model.StreamTrace, 0, trace)
 	sendStream(t, ac, model.StreamCalls, 0, wire.CallsStreamRecords(hotBase, calls))
@@ -226,7 +229,7 @@ func TestStage1EndToEnd(t *testing.T) {
 			TraceFileIndex: 1, BufferOffset: int(coldOffs[1]), RecordIndex: 0},
 	}
 
-	acCold := connectAgent(t, ctx, podCold)
+	acCold := connectAgent(t, ctx, coldAgentAddr, podCold)
 	sendStream(t, acCold, model.StreamDictionary, 0, wire.DictionaryStream(dictWords))
 	sendStream(t, acCold, model.StreamTrace, 0, coldTrace)
 	sendStream(t, acCold, model.StreamCalls, 0, wire.CallsStreamRecords(coldBase, coldCalls))
@@ -308,13 +311,13 @@ func waitReady(t *testing.T, url string, timeout time.Duration) {
 // port-forward the local accept succeeds before the backend stream exists, so
 // the first connection can die with an EOF while the tunnel (or the collector
 // endpoint) warms up.
-func connectAgent(t *testing.T, ctx context.Context, pod string) *emulator.AgentConnection {
+func connectAgent(t *testing.T, ctx context.Context, addr, pod string) *emulator.AgentConnection {
 	t.Helper()
 	var ac *emulator.AgentConnection
 	require.Eventually(t, func() bool {
 		ac = emulator.PrepareAgent(ctx, nil, noopListener{}, pod)
 		if err := ac.Prepare(emulator.ConnectionOpts{
-			ProtocolAddress: agentAddr,
+			ProtocolAddress: addr,
 			Timeout: profio.TcpTimeout{
 				ConnectTimeout: 10 * time.Second,
 				SessionTimeout: 60 * time.Second,
@@ -322,16 +325,16 @@ func connectAgent(t *testing.T, ctx context.Context, pod string) *emulator.Agent
 				WriteTimeout:   5 * time.Second,
 			},
 		}).Connect(); err != nil {
-			t.Logf("agent connect to %s: %s", agentAddr, err)
+			t.Logf("agent connect to %s: %s", addr, err)
 			return false
 		}
 		if err := ac.InitializeConnection(model.PROTOCOL_VERSION_V3, nsSmoke, svcSmoke, pod); err != nil {
-			t.Logf("agent init on %s: %s", agentAddr, err)
+			t.Logf("agent init on %s: %s", addr, err)
 			_ = ac.Close()
 			return false
 		}
 		return true
-	}, 30*time.Second, time.Second, "agent must connect and initialize against %s", agentAddr)
+	}, 30*time.Second, time.Second, "agent must connect and initialize against %s", addr)
 	require.Equal(t, model.PROTOCOL_VERSION_V2, ac.ServerVersion(),
 		"the collector must reply V2 (06-wire-protocol-server.md §3)")
 	return ac

@@ -81,7 +81,7 @@ flowchart TB
 
         MJob["CronJob maintain<br/>(hourly)"]
 
-        MinIO[("MinIO StatefulSet<br/>or external S3")]
+        S3[("External S3<br/>or dev SeaweedFS")]
     end
 
     Agent1 -- "TCP 1715" --> C0
@@ -94,10 +94,10 @@ flowchart TB
     HS -. "A-records<br/>only Ready pods" .-> C1
     Q0 -- "/internal/v1" --> C0
     Q0 -- "/internal/v1" --> C1
-    Q0 -- "S3 GET / LIST" --> MinIO
-    C0 -- "S3 PUT" --> MinIO
-    C1 -- "S3 PUT" --> MinIO
-    MJob -- "S3 LIST / DELETE" --> MinIO
+    Q0 -- "S3 GET / LIST" --> S3
+    C0 -- "S3 PUT" --> S3
+    C1 -- "S3 PUT" --> S3
+    MJob -- "S3 LIST / DELETE" --> S3
 ```
 
 **What this shows:**

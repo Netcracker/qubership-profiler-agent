@@ -5,26 +5,27 @@ Deploys the Go profiler backend (`docs/design/04-storage-layout.md`):
 - **collector** — StatefulSet with one RWO PVC per replica (`volumeClaimTemplates`), a governing headless Service for query fan-out, and an L4 Service for agent TCP (port 1715).
 - **query** — stateless Deployment + ClusterIP Service (`/api/v1`, port 8080).
 - **maintain** — CronJob (default) or a singleton Deployment loop.
+- **seaweedfs** (optional) — in-cluster dev S3 store for smoke runs, installed from the upstream [SeaweedFS chart](https://github.com/seaweedfs/seaweedfs/tree/master/k8s/charts/seaweedfs) as a subchart; storage is an emptyDir.
 - **mcp** (optional, off by default) — the MCP server for AI agents: a stateless Deployment and a ClusterIP Service
   (`/mcp`, port 8090) that read from the query Service. See [MCP server](#mcp-server).
-- **minio** (optional) — in-cluster dev MinIO for smoke runs; storage is an emptyDir.
 - **monitoring** (optional) — ServiceMonitor/PodMonitor objects and a PrometheusRule with the baseline alerts.
 
 The collector, query, and maintain workloads read the S3 credentials from a Secret **mounted as a volume** (`S3_ACCESS_KEY_FILE` / `S3_SECRET_KEY_FILE`); the values never appear in pod specs or env blocks (`01-write-contract.md` §9, `04` §6).
 
 ## Quick start (kind)
 
-Run the commands in both quick starts from the repository root.
+Run the commands in both quick starts from the repository root. `helm dependency update` downloads the SeaweedFS subchart that `Chart.yaml` pins; `helm install` fails without it.
 
 ```bash
 docker build -f apps/profiler-backend/Dockerfile -t profiler-backend:dev .
 kind create cluster --name profiler
 kind load docker-image profiler-backend:dev --name profiler
+helm dependency update deploy/charts/profiler-backend
 helm install profiler deploy/charts/profiler-backend -f deploy/kind/values-kind.yaml
 kubectl rollout status statefulset/profiler-profiler-backend-collector --timeout=180s
 ```
 
-`make kind-smoke` automates the same flow end to end: build, load, install, wait for READY, then run the in-cluster smoke (agent emulator → collector → seal → MinIO → `query /calls` + `/tree`, a cold-only phase with the collector scaled to zero, and recovery).
+`make kind-smoke` automates the same flow end to end: build, load, install, wait for READY, then run the in-cluster smoke (agent emulator → collector → seal → SeaweedFS → `query /calls` + `/tree`, a cold-only phase with the collector scaled to zero, and recovery).
 
 ## Quick start (OrbStack)
 
@@ -33,6 +34,7 @@ OrbStack's k8s shares the host Docker daemon — no image loading step — and s
 ```bash
 docker build -f apps/profiler-backend/Dockerfile -t profiler-backend:dev .
 kubectl config use-context orbstack
+helm dependency update deploy/charts/profiler-backend
 helm install profiler deploy/charts/profiler-backend -f deploy/kind/values-orbstack.yaml
 kubectl rollout status statefulset/profiler-profiler-backend-collector --timeout=180s
 kubectl get svc profiler-profiler-backend-collector-agent   # EXTERNAL-IP serves agent TCP :1715
@@ -52,9 +54,9 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | Key | Default | Notes |
 |---|---|---|
 | `image.registry` / `image.repository` / `image.tag` | `"" / profiler-backend / dev` | One image, one binary; the subcommand is the container arg. |
-| `s3.endpoint` | `""` | Required unless `minio.enabled`; `https://` enables TLS. |
+| `s3.endpoint` | `""` | Required unless `seaweedfs.enabled`; `https://` enables TLS. |
 | `s3.bucket` | `profiler-data` | Created by the services on first connect. |
-| `s3.auth.existingSecret` | `""` | Secret with keys `access-key` / `secret-key`; wins over the inline pair. Production should use this. |
+| `s3.auth.existingSecret` | `""` | Secret with keys `access-key` / `secret-key`; wins over the inline pair. Production should use this. With `seaweedfs.enabled`, point `seaweedfs.s3.credentials.admin.existingSecret` at the same Secret. The pods read the keys only at startup, so restart the collector, the query service, and the `maintain` Deployment after you change the Secret. With `seaweedfs.enabled`, restart the SeaweedFS pod too, or it keeps the old keys and rejects every profiler request. The new pod starts with an empty emptyDir, so the stored objects are lost. |
 | `s3.auth.accessKey` / `secretKey` | `""` | Renders a chart-managed Secret — dev/smoke only. |
 | `s3.auth.mountPath` | `/etc/profiler/s3` | Where every workload mounts the Secret. |
 | `s3.tls.caCert` | `""` | PEM CA bundle for a private/internal CA on the S3 endpoint. Renders a chart-managed Secret — dev/smoke only. |
@@ -78,9 +80,65 @@ curl "localhost:8080/api/v1/calls?from=...&to=..."
 | `maintain.mode` | `cronjob` | `deployment` runs the singleton loop — the only mode with `/metrics`. |
 | `maintain.schedule` | `0 * * * *` | CronJob mode. |
 | `retention.*TTL` | contract defaults | Per-class TTLs (01 §6.4) passed to maintain. |
-| `minio.enabled` | `false` | Dev/smoke MinIO (emptyDir storage, same credentials Secret). |
+| `seaweedfs.enabled` | `false` | Installs the SeaweedFS subchart as a dev/smoke S3 store: one all-in-one pod on an emptyDir. Other `seaweedfs.*` keys pass through to the subchart. |
+| `seaweedfs.s3.credentials.admin.accessKey` / `secretKey` | `""` | Must equal `s3.auth.accessKey` / `secretKey` when `seaweedfs.enabled`. The render fails on a mismatch, but only if `s3.endpoint` is empty and both sides use inline keys. Include a letter in each key: the subchart does not quote them, so Kubernetes rejects an all-digit key. |
+| `seaweedfs.s3.credentials.read.accessKey` / `secretKey` | `""` | Read-only identity that the profiler does not use. Set both when Argo CD or `helm template` renders the chart: otherwise each render generates a new pair, which replaces the pod and loses its objects. |
+| `seaweedfs.s3.existingConfigSecret`, `seaweedfs.allInOne.s3.existingConfigSecret`, `seaweedfs.filer.s3.existingConfigSecret` | `null` | Secret with the full SeaweedFS S3 configuration, used instead of the generated one. The all-in-one pod takes the first of `allInOne.s3`, `s3`, and `filer.s3` that is set; the other gateways read only their own key. The Secret must include the `s3.auth` key pair; the chart does not check it. |
+| `global.seaweedfs.serviceAccountName` | `seaweedfs` | Set a different name for each release when one namespace holds several releases with `seaweedfs.enabled`. |
+| `seaweedfs.s3.credentials.admin.existingSecret` | `""` | Secret SeaweedFS reads its admin key pair from, instead of the inline pair. With `s3.auth.existingSecret`, set it to the same Secret together with `seaweedfs.s3.credentials.admin.accessKeyKey: access-key` and `secretKeyKey: secret-key`. The chart does not compare the two Secrets: if they hold different pairs, SeaweedFS rejects every profiler request. |
 | `metrics.serviceMonitor.enabled` | `false` | Requires the prometheus-operator CRDs. Also creates the query and maintain PodMonitors; see the note under [Metrics contract](#metrics-contract). |
 | `metrics.prometheusRule.enabled` | `false` | Ships `files/prometheus-rules.yaml` as a PrometheusRule. |
+
+## In-cluster SeaweedFS
+
+`seaweedfs.enabled=true` is for dev and smoke runs only. The objects live on an emptyDir and are lost with the pod.
+
+Only the S3 port checks credentials. The Service also exposes the SeaweedFS master, volume, and filer ports, and any pod
+that reaches them can read and change the stored objects. In a shared cluster, use an external S3 store, or restrict the
+ports with the subchart's `seaweedfs.networkPolicy` values if the cluster's network plugin enforces NetworkPolicies.
+
+Helm needs the subchart archive even with `seaweedfs.enabled=false`. Argo CD downloads it when it renders the chart from
+Git, so its repo-server needs access to `https://seaweedfs.github.io`. Without that access, run
+`helm dependency update` and `helm package` on a machine that has it, push the package to an internal chart repository,
+and use that repository as the Application source.
+
+### Remove the generated Secrets
+
+The subchart keeps the Secrets it generates, `<release>-seaweedfs-s3-secret` and `<release>-seaweedfs-sftp-secret`,
+after `helm uninstall` and after a switch to an external S3 store. The first one holds the inline S3 key pairs. Once the
+release no longer uses SeaweedFS:
+
+1. List the candidates. The names differ from the ones above if you set `seaweedfs.fullnameOverride` or
+   `seaweedfs.nameOverride`, or if the release name contains `seaweedfs`.
+
+   ```bash
+   kubectl --context <kubeconfig-context> -n <namespace> get secret | grep -E -- '-(s3|sftp)-secret'
+   ```
+
+2. Delete the generated Secrets by name. Keep any Secret that your values reference, for example in
+   `s3.auth.existingSecret`. Do not delete by label: your own Secrets can carry the same labels.
+
+   ```bash
+   kubectl --context <kubeconfig-context> -n <namespace> delete secret <s3-secret-name> <sftp-secret-name>
+   ```
+
+### Upgrade from the built-in MinIO
+
+The chart no longer has `minio.*` values, and a render with `minio.enabled=true` fails.
+
+**The stored objects are lost.** The built-in MinIO was a dev store on an emptyDir, and the upgrade deletes it. There is
+no supported way to move its objects: the collector records each upload as done and does not send it to the new store.
+
+1. Run `helm dependency update deploy/charts/profiler-backend`.
+2. Remove the `minio` block from your values. For an external store, set `s3.endpoint` to its URL. For the bundled
+   SeaweedFS, clear `s3.endpoint` (set it to an empty string if you reuse release values), set `seaweedfs.enabled: true`,
+   and repeat the `s3.auth` key pair under `seaweedfs.s3.credentials.admin`. If the release uses
+   `s3.auth.existingSecret` instead, set `seaweedfs.s3.credentials.admin.existingSecret` to the same Secret, with
+   `accessKeyKey: access-key` and `secretKeyKey: secret-key`.
+3. Run `helm upgrade` with your values file. If you reuse the values of the release, pass `--reset-then-reuse-values`
+   and `--set minio.enabled=false`. `--reuse-values` omits the new defaults, so the render fails.
+
+The upgrade restarts the collector, the query service, and the `maintain` Deployment, because the S3 endpoint changes.
 
 ## PVC annotations
 
@@ -132,6 +190,12 @@ Finish each step before you start the next one.
 
 3. Render the new manifests, and continue only if the command succeeds and the StatefulSet has the annotation in
    `volumeClaimTemplates`.
+
+   With Helm, first download the SeaweedFS subchart. `helm upgrade` fails without it, even with the subchart disabled:
+
+   ```bash
+   helm dependency update deploy/charts/profiler-backend
+   ```
 
    With Helm 3.14 or later:
 
