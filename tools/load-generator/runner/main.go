@@ -23,13 +23,19 @@ import (
 
 func main() {
 	specPath := flag.String("spec", "", "run spec YAML (required)")
-	revertFaults := flag.Bool("revert-faults", false, "revert stale fault state left by dead runs (skips runs protected by a live stand lease), then exit")
-	outputs := flag.String("outputs", "runs", "runs directory holding the fault registry and the stand lease (for -revert-faults)")
+	revertFaults := flag.Bool("revert-faults", false, "revert stale fault state left by dead runs (skips the run holding the stand lease), then exit")
+	testid := flag.String("testid", "", "replaces run.testid; make svt-run passes a generated one")
+	namespace := flag.String("namespace", "", "stand namespace holding the lease and the fault registry; default POD_NAMESPACE, then the kubeconfig namespace")
 	flag.Parse()
+	st, err := newStand(*namespace)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "runner: %v\n", err)
+		os.Exit(2)
+	}
 	if *revertFaults {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		runRevertFaults(ctx, *outputs)
+		runRevertFaults(ctx, st)
 		return
 	}
 	if *specPath == "" {
@@ -37,7 +43,15 @@ func main() {
 		os.Exit(2)
 	}
 
-	spec, err := LoadSpec(*specPath)
+	// The runner Job points the run at the stand's services; a spec that
+	// names an endpoint keeps it.
+	spec, err := loadSpec(*specPath, specOverrides{
+		TestID:    *testid,
+		K6:        os.Getenv("RUNNER_K6_URL"),
+		VM:        os.Getenv("RUNNER_VM_URL"),
+		Collector: os.Getenv("RUNNER_COLLECTOR_URL"),
+		Toxiproxy: os.Getenv("RUNNER_TOXIPROXY_URL"),
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: %v\n", err)
 		os.Exit(2)
@@ -59,6 +73,7 @@ func main() {
 		k6:        newK6Client(spec.Endpoints.K6),
 		vm:        newVMClient(spec.Endpoints.VM),
 		art:       art,
+		stand:     st,
 		baselines: map[string]float64{},
 	}
 	res, err := r.Run(ctx)

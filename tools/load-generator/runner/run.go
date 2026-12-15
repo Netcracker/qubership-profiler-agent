@@ -51,6 +51,8 @@ type runner struct {
 	k6   *k6Client
 	vm   *vmClient
 	art  *artifacts
+	// stand holds the lock, the fault registry, and the pods of the run.
+	stand *stand
 
 	// faults executes the spec's injection schedule during the hold; nil on
 	// fault-free runs. faultCtx ends the schedule when the hold is over
@@ -382,7 +384,7 @@ func (r *runner) capturePoint(ctx context.Context, ceiling int, point float64) (
 }
 
 // setupFaults wires the fault layer when the spec schedules injections:
-// event log in the artifacts, durable registry under outputs, drivers per
+// event log in the artifacts, durable registry in the stand, drivers per
 // the actions used.
 func (r *runner) setupFaults(ctx context.Context) (func(), error) {
 	needsKube, needsToxi := false, false
@@ -398,15 +400,13 @@ func (r *runner) setupFaults(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	reg, err := openFaultRegistry(r.spec.Outputs, r.spec.Run.TestID)
+	reg, err := openFaultRegistry(ctx, r.stand, r.spec.Run.TestID)
 	if err != nil {
 		return nil, err
 	}
 	var kube kubeFaults
 	if needsKube {
-		if kube, err = newKubeClient(); err != nil {
-			return nil, err
-		}
+		kube = &kubeClient{client: r.stand.client}
 	}
 	var toxi toxiFaults
 	if needsToxi {
@@ -425,13 +425,16 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 
 	// One run per stand, enforced: a live foreign lease refuses the start,
 	// and only then is it safe to revert what dead runs left behind.
-	lock, err := acquireStandLock(ctx, r.spec.Outputs, r.spec.Run.TestID)
+	lock, err := acquireStandLock(ctx, r.stand, r.spec.Run.TestID)
 	if err != nil {
 		return res, err
 	}
 	defer lock.release()
-	if _, err := revertStaleFaults(ctx, r.spec.Outputs); err != nil {
+	if _, err := revertStaleFaults(ctx, r.stand); err != nil {
 		return res, fmt.Errorf("stale-fault recovery: %w", err)
+	}
+	if err := recordImages(ctx, r.stand, r.spec.Images, r.art.dir); err != nil {
+		return res, err
 	}
 
 	if err := r.preflight(ctx); err != nil {

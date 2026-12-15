@@ -9,10 +9,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 )
 
 // faultEvent is one faults.jsonl line — atomic, written the moment it
@@ -63,8 +68,9 @@ func (l *faultLog) append(ev faultEvent) error {
 func (l *faultLog) Close() error { return l.file.Close() }
 
 // registryEntry is the prior state a stateful action must restore. The
-// registry lives OUTSIDE the run directory (runs/.active-faults/<testid>.json)
-// so the next run's preflight finds a dead run's leftovers.
+// registry lives outside the run (one key per testid in the ConfigMap
+// load-active-faults), so the next run's preflight finds a dead run's
+// leftovers wherever that run ran.
 type registryEntry struct {
 	FaultID       string      `json:"faultId"`
 	Action        string      `json:"action"`
@@ -81,31 +87,56 @@ type registryFile struct {
 	Entries []registryEntry `json:"entries"`
 }
 
-// faultRegistry persists active-fault state atomically (tmp + rename).
+const faultsConfigMap = "load-active-faults"
+
+// registryWriteTimeout bounds one registry write. Writes use their own
+// context: a revert after SIGINT must still be recorded.
+const registryWriteTimeout = 30 * time.Second
+
+// faultRegistry persists one run's active-fault state in the ConfigMap.
 type faultRegistry struct {
-	path string
-	mu   sync.Mutex
-	data registryFile
+	st     *stand
+	testid string
+	mu     sync.Mutex
+	data   registryFile
 }
 
-func activeFaultsDir(outputs string) string { return filepath.Join(outputs, ".active-faults") }
+func registryKey(testid string) string { return testid + ".json" }
 
-func openFaultRegistry(outputs, testid string) (*faultRegistry, error) {
-	dir := activeFaultsDir(outputs)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+func openFaultRegistry(ctx context.Context, st *stand, testid string) (*faultRegistry, error) {
+	r := &faultRegistry{st: st, testid: testid, data: registryFile{TestID: testid}}
+	cm, err := st.client.CoreV1().ConfigMaps(st.namespace).Get(ctx, faultsConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return r, nil
 	}
-	r := &faultRegistry{path: filepath.Join(dir, testid+".json"), data: registryFile{TestID: testid}}
-	raw, err := os.ReadFile(r.path)
-	switch {
-	case err == nil:
-		if err := json.Unmarshal(raw, &r.data); err != nil {
-			return nil, fmt.Errorf("%s: %w", r.path, err)
+	if err != nil {
+		return nil, fmt.Errorf("configmap %s/%s: %w", st.namespace, faultsConfigMap, err)
+	}
+	if raw, ok := cm.Data[registryKey(testid)]; ok {
+		if err := json.Unmarshal([]byte(raw), &r.data); err != nil {
+			return nil, fmt.Errorf("configmap %s/%s key %s: %w", st.namespace, faultsConfigMap, registryKey(testid), err)
 		}
-	case !os.IsNotExist(err):
-		return nil, err
 	}
 	return r, nil
+}
+
+// registeredRuns lists the testids that have active-fault entries.
+func registeredRuns(ctx context.Context, st *stand) ([]string, error) {
+	cm, err := st.client.CoreV1().ConfigMaps(st.namespace).Get(ctx, faultsConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("configmap %s/%s: %w", st.namespace, faultsConfigMap, err)
+	}
+	var ids []string
+	for key := range cm.Data {
+		if id, ok := strings.CutSuffix(key, ".json"); ok {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
 }
 
 func (r *faultRegistry) add(e registryEntry) error {
@@ -134,24 +165,53 @@ func (r *faultRegistry) entries() []registryEntry {
 	return append([]registryEntry(nil), r.data.Entries...)
 }
 
-// flush writes the registry atomically; an empty registry removes the file
-// so -revert-faults and the preflight sweep see only real leftovers.
+// flush writes this run's key; an empty registry removes the key, so
+// -revert-faults and the preflight sweep see only real leftovers. Other
+// runs' keys stay as they are: the write rereads the ConfigMap and retries
+// on a conflicting update.
 func (r *faultRegistry) flush() error {
-	if len(r.data.Entries) == 0 {
-		if err := os.Remove(r.path); err != nil && !os.IsNotExist(err) {
+	var raw string
+	if len(r.data.Entries) > 0 {
+		b, err := json.MarshalIndent(r.data, "", "  ")
+		if err != nil {
 			return err
 		}
-		return nil
+		raw = string(b)
 	}
-	raw, err := json.MarshalIndent(r.data, "", "  ")
-	if err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), registryWriteTimeout)
+	defer cancel()
+	key := registryKey(r.testid)
+	cms := r.st.client.CoreV1().ConfigMaps(r.st.namespace)
+	retriable := func(err error) bool { return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) }
+	return retry.OnError(retry.DefaultRetry, retriable, func() error {
+		cm, err := cms.Get(ctx, faultsConfigMap, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			if raw == "" {
+				return nil
+			}
+			_, err = cms.Create(ctx, &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: faultsConfigMap, Namespace: r.st.namespace},
+				Data:       map[string]string{key: raw},
+			}, metav1.CreateOptions{})
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if raw == "" {
+			if _, ok := cm.Data[key]; !ok {
+				return nil
+			}
+			delete(cm.Data, key)
+		} else {
+			if cm.Data == nil {
+				cm.Data = map[string]string{}
+			}
+			cm.Data[key] = raw
+		}
+		_, err = cms.Update(ctx, cm, metav1.UpdateOptions{})
 		return err
-	}
-	tmp := r.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, r.path)
+	})
 }
 
 // kubeFaults is the k8s slice the drivers need; the production implementation

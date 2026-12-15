@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -274,7 +275,19 @@ var detectorKinds = map[string]bool{
 }
 
 // LoadSpec reads and validates a run spec.
-func LoadSpec(path string) (*Spec, error) {
+// specOverrides are settings given next to the spec file. The runner Job
+// passes the generated test ID and the in-cluster endpoints this way, so one
+// spec serves a laptop run and an in-cluster run.
+type specOverrides struct {
+	// TestID replaces run.testid when set.
+	TestID string
+	// Endpoints fill the endpoints the spec leaves empty; the spec wins.
+	K6, VM, Collector, Toxiproxy string
+}
+
+func LoadSpec(path string) (*Spec, error) { return loadSpec(path, specOverrides{}) }
+
+func loadSpec(path string, o specOverrides) (*Spec, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -285,7 +298,41 @@ func LoadSpec(path string) (*Spec, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if o.TestID != "" {
+		s.Run.TestID = o.TestID
+	}
+	for _, e := range []struct {
+		field *string
+		def   string
+	}{
+		{&s.Endpoints.K6, o.K6}, {&s.Endpoints.VM, o.VM},
+		{&s.Endpoints.Collector, o.Collector}, {&s.Endpoints.Toxiproxy, o.Toxiproxy},
+	} {
+		if *e.field == "" {
+			*e.field = e.def
+		}
+	}
 	return &s, s.validate()
+}
+
+// expandTestID replaces $TESTID in every PromQL query of the spec, so a spec
+// selects its own k6 series without repeating the test ID.
+func (s *Spec) expandTestID() {
+	x := func(q *string) { *q = strings.ReplaceAll(*q, "$TESTID", s.Run.TestID) }
+	x(&s.Ramp.Confirm.ConnectionsQuery)
+	x(&s.Ramp.Confirm.Ingest.Query)
+	x(&s.Guard.GeneratorCPU.Query)
+	for k, q := range s.Ramp.Hold.Plateau.Series {
+		x(&q)
+		s.Ramp.Hold.Plateau.Series[k] = q
+	}
+	for k, q := range s.Context {
+		x(&q)
+		s.Context[k] = q
+	}
+	for i := range s.Detectors {
+		x(&s.Detectors[i].Query)
+	}
 }
 
 func (s *Spec) validate() error {
@@ -295,12 +342,14 @@ func (s *Spec) validate() error {
 	case s.Run.TestID == "":
 		return fmt.Errorf("run.testid is required — the unique run label keeps VM series of different runs apart")
 	case s.Endpoints.K6 == "" || s.Endpoints.VM == "" || s.Endpoints.Collector == "":
-		return fmt.Errorf("endpoints.k6, endpoints.vm, and endpoints.collector are all required")
+		return fmt.Errorf("endpoints.k6, endpoints.vm, and endpoints.collector are all required " +
+			"(in the spec, or from the runner Job's RUNNER_*_URL environment)")
 	case len(s.Ramp.Levels) == 0:
 		return fmt.Errorf("ramp.levels must list at least one VU step")
 	case len(s.Ramp.Hold.Plateau.Series) == 0:
 		return fmt.Errorf("ramp.hold.plateau.series must name at least one series (what would the hold wait for?)")
 	}
+	s.expandTestID()
 	prev := 0
 	for _, l := range s.Ramp.Levels {
 		if l <= prev {

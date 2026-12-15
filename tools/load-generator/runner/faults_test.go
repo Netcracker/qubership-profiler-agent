@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // fakeClock drives the scheduler deterministically: After() fires instantly
@@ -140,11 +145,24 @@ func testFaultRunner(t *testing.T, faults []FaultSpec, kube kubeFaults, toxi tox
 	log, err := newFaultLog(filepath.Join(dir, "faults.jsonl"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = log.Close() })
-	reg, err := openFaultRegistry(dir, "test-run")
+	reg, err := openFaultRegistry(context.Background(), fakeStand(), "test-run")
 	require.NoError(t, err)
 	clock := newFakeClock()
 	fr := newFaultRunner(faults, log, reg, kube, toxi, clock)
 	return fr, clock, dir
+}
+
+// fakeStand is a stand backed by an in-memory API server.
+func fakeStand() *stand {
+	return &stand{client: fake.NewClientset(), namespace: "load"}
+}
+
+// registryKeys lists the keys of the fault ConfigMap, nil when it is absent.
+func registryKeys(t *testing.T, st *stand) []string {
+	t.Helper()
+	ids, err := registeredRuns(context.Background(), st)
+	require.NoError(t, err)
+	return ids
 }
 
 func readEvents(t *testing.T, dir string) []faultEvent {
@@ -246,10 +264,9 @@ func TestScaleWritesRegistryBeforeActingAndRevertsAfter(t *testing.T) {
 	require.NoError(t, fr.err())
 	assert.Equal(t, []string{"ns/minio=0", "ns/minio=1"}, kube.scaleLog, "scaled down, then reverted to the prior count")
 	assert.Equal(t, []string{"scheduled", "started", "revert-started", "reverted"}, eventSeq(readEvents(t, dir), ""))
-	// The registry is empty again: the revert removed the entry (and the
-	// empty file disappears).
-	_, err := os.Stat(filepath.Join(activeFaultsDir(dir), "test-run.json"))
-	assert.True(t, os.IsNotExist(err), "a clean revert leaves no registry file")
+	// The registry is empty again: the revert removed the entry, and with it
+	// the run's key.
+	assert.Empty(t, registryKeys(t, fr.registry.st), "a clean revert leaves no registry key")
 }
 
 func TestToxicsCreatedAndRevertedByPrefix(t *testing.T) {
@@ -342,62 +359,122 @@ func TestExcludeFaultWindows(t *testing.T) {
 }
 
 func TestRevertStaleFaultsSkipsLiveLease(t *testing.T) {
-	dir := t.TempDir()
+	ctx := context.Background()
+	st := fakeStand()
 	// A dead run left a toxics entry; a live run holds the lease.
-	reg, err := openFaultRegistry(dir, "dead-run")
+	reg, err := openFaultRegistry(ctx, st, "dead-run")
 	require.NoError(t, err)
 	require.NoError(t, reg.add(registryEntry{
 		FaultID: "s3-slow", Action: "toxics",
 		Target: FaultTarget{Proxy: "s3"}, ToxicNames: []string{"s3-slow-0"},
 		ToxiproxyURL: "http://127.0.0.1:1", // unreachable: reverting it must FAIL, proving it was attempted
 	}))
-	liveReg, err := openFaultRegistry(dir, "live-run")
+	liveReg, err := openFaultRegistry(ctx, st, "live-run")
 	require.NoError(t, err)
 	require.NoError(t, liveReg.add(registryEntry{
 		FaultID: "other", Action: "toxics",
 		Target: FaultTarget{Proxy: "agent"}, ToxicNames: []string{"other-0"},
 		ToxiproxyURL: "http://127.0.0.1:1",
 	}))
+	assert.Equal(t, []string{"dead-run", "live-run"}, registryKeys(t, st), "both runs keep their own key")
 
-	lock, err := acquireStandLock(context.Background(), dir, "live-run")
+	lock, err := acquireStandLock(ctx, st, "live-run")
 	require.NoError(t, err)
 	defer lock.release()
 
 	// The dead run's entry is attempted (and fails on the unreachable
 	// endpoint); the live run's entry is never touched.
-	_, err = revertStaleFaults(context.Background(), dir)
+	_, err = revertStaleFaults(ctx, st)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dead-run")
 	assert.NotContains(t, err.Error(), "live-run")
 }
 
-func TestStandLockRefusesForeignLiveLease(t *testing.T) {
-	dir := t.TempDir()
-	lock, err := acquireStandLock(context.Background(), dir, "run-a")
+func TestRevertStaleFaultsRemovesADeadRunsToxics(t *testing.T) {
+	ctx := context.Background()
+	st := fakeStand()
+	var deleted []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deleted = append(deleted, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer proxy.Close()
+	reg, err := openFaultRegistry(ctx, st, "dead-run")
 	require.NoError(t, err)
-	defer lock.release()
+	require.NoError(t, reg.add(registryEntry{
+		FaultID: "s3-slow", Action: "toxics",
+		Target: FaultTarget{Proxy: "s3"}, ToxicNames: []string{"s3-slow-0"},
+		ToxiproxyURL: proxy.URL,
+	}))
 
-	_, err = acquireStandLock(context.Background(), dir, "run-b")
+	n, err := revertStaleFaults(ctx, st)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, []string{"DELETE /proxies/s3/toxics/s3-slow-0"}, deleted)
+	assert.Empty(t, registryKeys(t, st), "the reverted run's key is gone")
+}
+
+func TestStandLockRefusesForeignLiveLease(t *testing.T) {
+	ctx := context.Background()
+	st := fakeStand()
+	lock, err := acquireStandLock(ctx, st, "run-a")
+	require.NoError(t, err)
+
+	holder, err := st.liveHolder(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "run-a", holder)
+
+	_, err = acquireStandLock(ctx, st, "run-b")
 	require.Error(t, err, "a live foreign lease refuses the start")
 	assert.Contains(t, err.Error(), "run-a")
 
 	// The same testid may re-acquire (a retried runner).
-	again, err := acquireStandLock(context.Background(), dir, "run-a")
+	again, err := acquireStandLock(ctx, st, "run-a")
 	require.NoError(t, err)
-	again.release()
+	again.cancel()
+	<-again.done
+
+	lock.release()
+	holder, err = st.liveHolder(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, holder, "release deletes the lease")
 }
 
 func TestStandLockExpiredLeaseIsTakeable(t *testing.T) {
-	dir := t.TempDir()
-	stale := leaseFile{TestID: "dead", PID: 1, AcquiredAt: time.Now().Add(-time.Hour),
-		RenewedAt: time.Now().Add(-time.Hour), TTLSec: 90}
-	raw, err := json.Marshal(stale)
+	ctx := context.Background()
+	st := fakeStand()
+	_, err := st.client.CoordinationV1().Leases(st.namespace).Create(ctx, &coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{Name: leaseName, Namespace: st.namespace},
+		Spec:       leaseSpec("dead", time.Now().Add(-time.Hour), time.Now().Add(-time.Hour)),
+	}, metav1.CreateOptions{})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(lockPath(dir), raw, 0o644))
 
-	lock, err := acquireStandLock(context.Background(), dir, "run-b")
+	lock, err := acquireStandLock(ctx, st, "run-b")
 	require.NoError(t, err, "an expired lease must not block the stand")
+	holder, err := st.liveHolder(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "run-b", holder)
 	lock.release()
+}
+
+func TestStandLockRenewKeepsTheLeaseAndNoticesATakeover(t *testing.T) {
+	ctx := context.Background()
+	st := fakeStand()
+	acquired := time.Now().Add(-time.Minute)
+	_, err := st.client.CoordinationV1().Leases(st.namespace).Create(ctx, &coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{Name: leaseName, Namespace: st.namespace},
+		Spec:       leaseSpec("run-a", acquired, acquired),
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	l := &standLock{st: st, testid: "run-a"}
+
+	require.NoError(t, l.renew(ctx, acquired))
+	cur, err := st.client.CoordinationV1().Leases(st.namespace).Get(ctx, leaseName, metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.True(t, cur.Spec.RenewTime.After(acquired), "renew moves the renew time forward")
+
+	other := &standLock{st: st, testid: "run-b"}
+	require.ErrorContains(t, other.renew(ctx, acquired), "no longer held by run \"run-b\"")
 }
 
 func TestFaultLogLinesAreCompleteJSON(t *testing.T) {

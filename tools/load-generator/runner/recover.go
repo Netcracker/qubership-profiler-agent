@@ -7,42 +7,32 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
-	"time"
 )
 
-// revertStaleFaults sweeps runs/.active-faults and reverts every entry whose
-// run is not protected by a live lease. It returns the number of reverted
-// entries; any failure aborts — a stand with un-reverted faults must not
-// take a run.
-func revertStaleFaults(ctx context.Context, outputs string) (int, error) {
-	lease, err := readLease(outputs)
+// revertStaleFaults sweeps the ConfigMap load-active-faults and reverts
+// every entry whose run does not hold the stand lease. It returns the number
+// of reverted entries; any failure aborts, because a stand with un-reverted
+// faults must not take a run.
+func revertStaleFaults(ctx context.Context, st *stand) (int, error) {
+	liveTestID, err := st.liveHolder(ctx)
 	if err != nil {
 		return 0, err
 	}
-	liveTestID := ""
-	if lease != nil && lease.live(time.Now()) {
-		liveTestID = lease.TestID
-	}
-
-	dir := activeFaultsDir(outputs)
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	testids, err := registeredRuns(ctx, st)
 	if err != nil {
 		return 0, err
 	}
 	reverted := 0
-	for _, path := range files {
-		testid := strings.TrimSuffix(filepath.Base(path), ".json")
+	for _, testid := range testids {
 		if testid == liveTestID {
 			continue // owned by the running run; reverting it would corrupt that run
 		}
-		reg, err := openFaultRegistry(outputs, testid)
+		reg, err := openFaultRegistry(ctx, st, testid)
 		if err != nil {
 			return reverted, err
 		}
 		for _, e := range reg.entries() {
-			if err := revertEntry(ctx, e); err != nil {
+			if err := revertEntry(ctx, st, e); err != nil {
 				return reverted, fmt.Errorf("revert %s (run %s): %w", e.FaultID, testid, err)
 			}
 			if err := reg.remove(e.FaultID); err != nil {
@@ -55,13 +45,10 @@ func revertStaleFaults(ctx context.Context, outputs string) (int, error) {
 	return reverted, nil
 }
 
-func revertEntry(ctx context.Context, e registryEntry) error {
+func revertEntry(ctx context.Context, st *stand, e registryEntry) error {
 	switch e.Action {
 	case "scale":
-		kube, err := newKubeClient()
-		if err != nil {
-			return err
-		}
+		kube := &kubeClient{client: st.client}
 		return kube.SetScale(ctx, e.Target.Namespace, e.Target.Kind, e.Target.Name, e.PriorReplicas)
 	case "toxics":
 		if e.ToxiproxyURL == "" {
@@ -80,8 +67,8 @@ func revertEntry(ctx context.Context, e registryEntry) error {
 }
 
 // runRevertFaults is the standalone CLI mode.
-func runRevertFaults(ctx context.Context, outputs string) {
-	n, err := revertStaleFaults(ctx, outputs)
+func runRevertFaults(ctx context.Context, st *stand) {
+	n, err := revertStaleFaults(ctx, st)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: revert-faults: %v\n", err)
 		os.Exit(1)
