@@ -409,8 +409,8 @@ load-gateway:
 kind-smoke:
 	deploy/kind/kind-smoke.sh
 
-# Render the backend chart with monitoring and MCP enabled and the gateway
-# chart with both default and optional features. Validate the manifests with
+# Render the backend chart with monitoring and MCP enabled, and the gateway
+# and load-generator charts with both default and optional features. Validate the manifests with
 # kubeconform using a local binary or Docker and CRD schemas from Datree.
 .PHONY: helm-lint
 helm-lint:
@@ -433,6 +433,20 @@ helm-lint:
 		--set dumps.enabled=true \
 		--set tcp.enabled=true \
 		--output-dir .helm-render/gateway-all
+	@echo "==> helm lint tools/load-generator/charts/cdt-load-generator..."
+	helm lint tools/load-generator/charts/cdt-load-generator --set deployment.image=lint
+	helm template cdt-load-generator tools/load-generator/charts/cdt-load-generator \
+		--set deployment.image=lint \
+		--output-dir .helm-render/load-generator-default
+	helm template cdt-load-generator tools/load-generator/charts/cdt-load-generator \
+		--set deployment.image=lint \
+		--set global.prometheusRW=true \
+		--set deployment.envRW.K6_PROMETHEUS_RW_SERVER_URL=http://vmsingle:8429/api/v1/write \
+		--set deployment.secretEnvRW.K6_PROMETHEUS_RW_USERNAME=lint \
+		--set deployment.secretEnvRW.K6_PROMETHEUS_RW_PASSWORD=lint \
+		--set serviceMonitor.enabled=true \
+		--set ingress.enabled=true --set ingress.host=lint.example.com \
+		--output-dir .helm-render/load-generator-all
 	@if command -v kubeconform >/dev/null 2>&1; then \
 		kubeconform -strict -summary \
 			-schema-location default \

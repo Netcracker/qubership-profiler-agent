@@ -1,3 +1,4 @@
+{{- if .Values.serviceMonitor.enabled }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -12,3 +13,4 @@ spec:
     - port: metrics
       path: /metrics
       interval: 10s
+{{- end }}

@@ -35,10 +35,8 @@ deployment:
     K6_PROMETHEUS_RW_PUSH_INTERVAL: 10s
     K6_PROMETHEUS_RW_TREND_STATS: min,max,avg,p(90),p(95)
 
-ingress:
-  enabled: false
-
-# The chart's bundled dashboard expects a JSON file the chart does not ship;
-# the k6 dashboard comes from ../dashboards/ via the monitoring-crs release.
-grafanaDashboard:
-  enabled: false
+# The stand runs the monitoring CRDs, so scrape the runner's Go runtime
+# metrics (:5656). The k6 dashboard comes from ../dashboards/ via the
+# monitoring-crs release.
+serviceMonitor:
+  enabled: true

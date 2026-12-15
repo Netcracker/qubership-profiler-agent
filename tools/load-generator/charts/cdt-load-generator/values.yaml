@@ -3,7 +3,9 @@ global:
   metricsPort: 5656
   # k6 REST API; the run orchestrator scales VUs through it.
   restPort: 6565
-  prometheusRW: true
+  # k6 metrics through Prometheus remote write; needs
+  # deployment.envRW.K6_PROMETHEUS_RW_SERVER_URL.
+  prometheusRW: false
 
 deployment:
   image: ""
@@ -26,14 +28,18 @@ deployment:
     K6_PROMETHEUS_RW_PUSH_INTERVAL: 10s
     K6_PROMETHEUS_RW_TREND_STATS: min,max,avg,p(90),p(95)
 
-  # Used only when prometheusRW = true
-  secretEnvRW:
-    K6_PROMETHEUS_RW_USERNAME: admin
-    K6_PROMETHEUS_RW_PASSWORD: admin
+  # Used only when prometheusRW = true: basic-auth credentials for the
+  # remote-write endpoint, stored in a Secret, e.g.
+  #   K6_PROMETHEUS_RW_USERNAME: <user>
+  #   K6_PROMETHEUS_RW_PASSWORD: <password>
+  # Empty renders no Secret.
+  secretEnvRW: {}
+
+# A ServiceMonitor for the runner's Go runtime metrics on metricsPort; needs
+# the monitoring.coreos.com CRDs.
+serviceMonitor:
+  enabled: false
 
 ingress:
-  enabled: true
+  enabled: false
   host: ""
-
-grafanaDashboard:
-  enabled: true
