@@ -56,10 +56,18 @@ Against a profiler running in Kubernetes, from `tools/load-generator/`:
 ```bash
 make gen-data NAMESPACE=profiler VUS=50 DURATION=30m      # a Job of charts/cdt-load-generator; follows its log
 make gen-data NAMESPACE=profiler PROFILE=t3-idle VUS=10   # idle connections instead of traffic
+make gen-data NAMESPACE=profiler PODS_PER_VU=10           # a profile knob set on the command line wins
 ```
 
-`gen-data` pulls the image CI publishes; `GEN_IMAGE=qubership-profiler-load-generator:dev` uses a local build that
-the cluster can reach. `COLLECTOR_HOST` overrides the default `profiler-backend-collector-agent.<NAMESPACE>.svc`.
+`gen-data` pulls the image CI publishes, `ghcr.io/netcracker/qubership-profiler-load-generator:main`:
+
+- `GEN_REGISTRY=<mirror>/netcracker` pulls the same image through a registry mirror.
+- `GEN_TAG=<tag>` picks another build. CI publishes every branch push as `<branch>-<timestamp>-<run>`, with `/` in the
+  branch name replaced by `-`, so a branch can be tried before it reaches `main`.
+- `GEN_IMAGE=qubership-profiler-load-generator:dev` replaces the whole reference, for a local build the cluster can
+  reach.
+
+`COLLECTOR_HOST` overrides the default `profiler-backend-collector-agent.<NAMESPACE>.svc`.
 
 ### Load-testing runs
 

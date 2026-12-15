@@ -50,16 +50,29 @@ archive:
 # release of another chart under that name stops the target. With FOLLOW=1
 # the target streams the logs and fails when the Job fails.
 #   make gen-data NAMESPACE=profiler VUS=50 DURATION=30m
-# GEN_IMAGE defaults to the image CI publishes; set it to a local build,
-# e.g. GEN_IMAGE=$(IMAGE), after loading that into the cluster.
+# A knob of the profile given on the command line overrides the profile:
+#   make gen-data NAMESPACE=profiler PODS_PER_VU=10 CALLS_PER_SEC=3
+# The image is the one CI publishes. GEN_REGISTRY replaces its registry (a
+# mirror, e.g. registry.example.com/netcracker), GEN_TAG its tag (CI tags a
+# branch build <branch>-<timestamp>-<run>), and GEN_IMAGE the whole
+# reference, e.g. GEN_IMAGE=$(IMAGE) after loading a local build.
 NAMESPACE      ?= profiler
 GEN_RELEASE    ?= load-data
 VUS            ?= 5
 DURATION       ?= 30m
 PROFILE        ?= baseline
 COLLECTOR_HOST ?=
+GEN_REGISTRY   ?=
+GEN_TAG        ?=
 GEN_IMAGE      ?=
 FOLLOW         ?= 1
+
+# The knobs PROFILE sets; only a command-line value overrides one, so a
+# variable that happens to be in the environment does not.
+comma := ,
+GEN_KNOBS = $(shell sed -n 's/^\([A-Z][A-Z0-9_]*\)=.*/\1/p' profiles/$(PROFILE).env 2>/dev/null)
+GEN_KNOB_FLAGS = $(foreach k,$(GEN_KNOBS),$(if $(filter command line,$(origin $(k))),\
+	--set-string 'deployment.env.$(k)=$(subst $(comma),\$(comma),$($(k)))'))
 
 gen-data:
 	@chart=$$(helm list --namespace $(NAMESPACE) --filter '^$(GEN_RELEASE)$$' --output json | jq -r '.[0].chart // ""'); \
@@ -75,7 +88,10 @@ gen-data:
 		--set-string deployment.env.DURATION=$(DURATION) \
 		--set-string deployment.env.TESTID=$(GEN_RELEASE) \
 		--set workload.profile=$(PROFILE) \
+		$(GEN_KNOB_FLAGS) \
 		$(if $(COLLECTOR_HOST),--set-string deployment.env.COLLECTOR_HOST=$(COLLECTOR_HOST)) \
+		$(if $(GEN_REGISTRY),--set-string image.repository=$(GEN_REGISTRY)/qubership-profiler-load-generator) \
+		$(if $(GEN_TAG),--set-string image.tag=$(GEN_TAG)) \
 		$(if $(GEN_IMAGE),--set-string deployment.image=$(GEN_IMAGE))
 ifeq ($(FOLLOW),1)
 	sh scripts/follow-job.sh $(NAMESPACE) $(GEN_RELEASE)-job
