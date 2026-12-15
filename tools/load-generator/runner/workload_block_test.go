@@ -54,6 +54,15 @@ func TestShippedSpecsResolveTheirWorkload(t *testing.T) {
 	}
 }
 
+// T3 measures connections, not data: a switch to a data profile would turn
+// 100 idle pods per VU into one busy one.
+func TestConnectionSpecKeepsIdleFleets(t *testing.T) {
+	s, err := LoadSpec("../specs/t3-connections.yaml")
+	require.NoError(t, err)
+	assert.Equal(t, "100", s.Workload["PODS_PER_VU"])
+	assert.Equal(t, "0", s.Workload["THREADS_PER_POD"])
+}
+
 func TestWorkloadProfileErrors(t *testing.T) {
 	for name, tc := range map[string]struct{ block, want string }{
 		"unknown profile":  {"  profile: nope\n", "unknown workload profile"},
