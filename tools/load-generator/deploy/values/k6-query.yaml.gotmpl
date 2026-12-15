@@ -26,8 +26,5 @@ deployment:
     K6_PROMETHEUS_RW_PUSH_INTERVAL: 10s
     K6_PROMETHEUS_RW_TREND_STATS: min,max,avg,p(90),p(95)
 
-ingress:
-  enabled: false
-
-grafanaDashboard:
-  enabled: false
+serviceMonitor:
+  enabled: true

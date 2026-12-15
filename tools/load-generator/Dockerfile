@@ -1,5 +1,6 @@
 # Build context: the repository root (the Go module root)
-# Usage: docker buildx build --platform linux/arm64 --load \
+# Usage: make -C tools/load-generator image
+#    or: docker buildx build --platform linux/amd64 --load \
 #            -t cdt-load-generator:dev -f tools/load-generator/Dockerfile .
 #
 # The k6 binary is linked by k6runner with a plain `go build` (no xk6 CLI):

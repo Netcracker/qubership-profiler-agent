@@ -1,4 +1,4 @@
-{{- if .Values.grafanaDashboard.enabled -}}
+{{- if include "cdt-load-generator.ingress" . -}}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

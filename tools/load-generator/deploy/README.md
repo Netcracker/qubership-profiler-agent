@@ -19,7 +19,7 @@ does not live here.
 make -C apps/profiler-backend docker-build
 docker tag profiler-backend:latest profiler-backend:dev
 # The k6 runner — fully synthetic traffic (virtual dumper), built with buildx
-# for the stand's platform (../Makefile defaults to linux/arm64 for OrbStack):
+# for the Docker host's platform (override with PLATFORM=...):
 make -C tools/load-generator image
 # kind only — OrbStack shares the host docker images:
 kind load docker-image profiler-backend:dev cdt-load-generator:dev

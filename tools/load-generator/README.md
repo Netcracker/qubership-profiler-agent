@@ -23,14 +23,19 @@ captured dumps or other binary fixtures.
 
 ## Build
 
-The deliverable is the Docker image; build it from the module root (the repository root) so the k6 module can import `libs/`:
+The deliverable is the Docker image. Run the build commands from `tools/load-generator/`; Make uses the repository root
+as the Docker build context so the k6 module can import `libs/`:
 
 ```bash
-make image                          # docker buildx, PLATFORM=linux/arm64 (OrbStack) by default
-make image PLATFORM=linux/amd64    # match the target stand; use a multi-arch manifest for shared registries
+make image                          # docker buildx for the Docker host's platform
+make image PLATFORM=linux/amd64    # match another stand
+make push IMAGE=<registry>/<name>:<tag>   # multi-arch (linux/amd64, linux/arm64) straight to a registry
 ```
 
-`make build` produces a local `bin/k6` for development; it is not a substitute for verifying the image.
+CI publishes the image for `linux/amd64` and `linux/arm64` as `ghcr.io/netcracker/qubership-profiler-load-generator`.
+
+`make build` produces local `bin/k6`, `bin/runner`, `bin/checker`, and `bin/feeder` for development; it is not a
+substitute for verifying the image.
 
 ## Run
 

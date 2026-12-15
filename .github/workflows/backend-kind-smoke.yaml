@@ -54,8 +54,23 @@ jobs:
         with:
           persist-credentials: false
 
-      # helm ships in the runner image; kubeconform and promtool run via the
-      # docker fallbacks built into the Make targets.
+      # Same Helm and helm-unittest versions as the gateway chart job
+      # (gateway-gates.yaml).
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+
+      - name: Install helm-unittest plugin
+        # language=bash
+        run: helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.1.1 --verify=false
+
+      - name: helm unittest (load generator)
+        # language=bash
+        run: helm unittest tools/load-generator/charts/cdt-load-generator
+
+      # kubeconform and promtool run via the docker fallbacks built into the
+      # Make targets.
       - name: helm lint + kubeconform
         # language=bash
         run: make helm-lint
