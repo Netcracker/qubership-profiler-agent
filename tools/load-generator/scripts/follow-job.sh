@@ -7,17 +7,21 @@ set -eu
 ns="$1"
 job="$2"
 k() { kubectl --namespace "${ns}" "$@"; }
+# kubectl waits forever for an API reply by default; a stalled lookup would
+# outlive the deadline below. The log stream gets no limit, since it lasts as
+# long as the run.
+kq() { k --request-timeout=10s "$@"; }
 
 deadline=$(($(date +%s) + 300))
 phase=""
 while :; do
-    phase=$(k get pods -l "job-name=${job}" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)
+    phase=$(kq get pods -l "job-name=${job}" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)
     case "${phase}" in
     Running | Succeeded | Failed) break ;;
     esac
     if [ "$(date +%s)" -ge "${deadline}" ]; then
         echo "job/${job}: no pod left Pending in 5 minutes (phase: ${phase:-none})" >&2
-        k describe "job/${job}" >&2 || true
+        kq describe "job/${job}" >&2 || true
         exit 1
     fi
     sleep 2
@@ -27,7 +31,7 @@ done
 k logs -f "job/${job}" || true
 
 while :; do
-    status=$(k get "job/${job}" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}')
+    status=$(kq get "job/${job}" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}')
     case " ${status}" in
     *" Complete "*) exit 0 ;;
     *" Failed "*)
