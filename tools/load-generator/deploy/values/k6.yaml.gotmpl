@@ -20,9 +20,10 @@ deployment:
     MAX_VUS: {{ .Values.k6.maxVUs | quote }}
     DURATION: {{ .Values.k6.duration | quote }}
     TESTID: {{ .Values.k6.testid | quote }}
-    # The complete workload map — the scenario has no workload defaults and
-    # refuses to start on a missing knob (doc/run-orchestration.md).
-{{- range $key, $value := required "k6.workload must pin every scenario workload knob" .Values.k6.workload }}
+    # The knobs that differ from the profile below; the pod resolves the
+    # complete map and exports it as its fingerprint
+    # (doc/run-orchestration.md, "Workload wiring").
+{{- range $key, $value := .Values.k6.workload }}
     {{ $key }}: {{ $value | quote }}
 {{- end }}
 
@@ -40,3 +41,13 @@ deployment:
 # monitoring-crs release.
 serviceMonitor:
   enabled: true
+
+workload:
+  profile: {{ required "k6.workloadProfile must name a file in ../profiles" .Values.k6.workloadProfile | quote }}
+
+# Plan §10: on the big cluster the runner gets dedicated nodes, so the
+# generator is never the bottleneck being measured.
+nodeSelector:
+  {{- toYaml .Values.k6.nodeSelector | nindent 2 }}
+tolerations:
+  {{- toYaml .Values.k6.tolerations | nindent 2 }}

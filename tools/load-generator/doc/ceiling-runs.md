@@ -18,9 +18,10 @@ helmfile -e cluster apply --state-values-set profiler.collector.replicas=1   # l
 ```
 
 Set the k6 deployment's run label and workload through the environment file or `--state-values-set`
-(`k6.testid`, `k6.maxVUs`, `k6.workload.*`); the k6 pod restarts with the new env, idle at 0 VUs. The workload map
-must match the spec's workload block exactly and the scenario refuses to start on a missing knob — the runner
-verifies the fingerprint and the `TESTID` in preflight (doc/run-orchestration.md, "Workload wiring").
+(`k6.testid`, `k6.maxVUs`, `k6.workloadProfile`, `k6.workload.*` for the knobs that differ from the profile); the
+k6 pod restarts with the new env, idle at 0 VUs. The profile plus overrides must resolve to the same map as the spec's
+workload block, and the scenario refuses to start on a missing knob — the runner verifies the fingerprint and the
+`TESTID` in preflight (doc/run-orchestration.md, "Workload wiring").
 
 To make a smoke run hit backpressure at local load levels, shrink the pending-upload budget so `ingest_paused`
 engages early, e.g. add to the profiler values: `PENDING_UPLOAD_MAX_BYTES: "16777216"` (16 MB).

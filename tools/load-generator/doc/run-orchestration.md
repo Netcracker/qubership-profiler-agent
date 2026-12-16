@@ -43,9 +43,10 @@ with everything needed to compare two runs:
   different runs never mix in VictoriaMetrics. Collector series carry no run label; they are separated by the step
   time windows recorded in `steps.jsonl`.
 - the **full workload** (`workload:`): every `scripts/scenario.js` workload knob, mirroring `load-testing-plan.md` §4.
-  The block is a complete freeze, not a diff from defaults — the scenario has no workload defaults to diff against
-  (see *Workload wiring* below). The runner does not push these to the k6 pod; it verifies them against the
-  deployment's exported fingerprint and refuses to run on any mismatch.
+  The block names a profile from `tools/load-generator/profiles/` plus the knobs that differ from it, or lists every
+  knob verbatim. Either way the runner resolves it to the complete map, archives that map as `workload.json`, and does
+  not push it to the k6 pod; it verifies it against the deployment's exported fingerprint and refuses to run on any
+  mismatch (see *Workload wiring* below).
 - the **images** (`images:`): backend and runner references with digests.
 - the **Helm values snapshot** (`helmValues:`): path to the rendered values (resource limits included); copied into
   the artifacts.
@@ -64,15 +65,15 @@ endpoints:
 
 images:
   backend: profiler-backend@sha256:...
-  runner: cdt-load-generator@sha256:...
+  runner: qubership-profiler-load-generator@sha256:...
 helmValues: ./values-snapshot.yaml
 
-workload:                   # complete freeze: every scenario workload knob, verbatim
-  PODS_PER_VU: "1"
-  THREADS_PER_POD: "8"
-  CALLS_PER_SEC: "5"
-  # ... all remaining knobs; the runner refuses to start when this set
-  # differs from the deployment's k6_workload_info fingerprint
+workload:                   # a profile plus the knobs that differ; resolved to the complete map
+  profile: baseline         # tools/load-generator/profiles/baseline.env
+  overrides:
+    CALLS_PER_SEC: "3"
+  # the runner refuses to start when the resolved map differs from the
+  # deployment's k6_workload_info fingerprint
 
 ramp:
   levels: [10, 20, 40, 80, 160]     # VUs per step, one axis at a time
@@ -139,10 +140,14 @@ unset, the scenario fell back to a built-in default, and a soak ran at 1.9× its
 claiming otherwise. Three rules now make that impossible:
 
 1. **The scenario has no workload defaults.** Every workload knob of `scripts/scenario.js` (and every profile knob of
-   `scripts/query-scenario.js`) must be set in the k6 deployment's environment — the `k6.workload` map in the helm
-   values. A missing knob makes the scenario throw during init: k6 exits nonzero and the pod crash-loops, so a
-   misconfigured stand fails loudly instead of sending a silently different load. Plumbing (endpoints, `TESTID`,
-   `MAX_VUS`, `DURATION`) keeps defaults — it caps or labels the run but does not shape the traffic.
+   `scripts/query-scenario.js`) must be set in the k6 pod's environment. A named profile sets them all: the stand's
+   `k6.workloadProfile` becomes `WORKLOAD_PROFILE`, `start.sh` exports that file from `profiles/`, and the
+   `k6.workload` map in the helm values overrides single knobs on top. A profile is a versioned file in the
+   repository, not a default: an unknown profile stops the pod, and a missing knob makes the scenario throw during
+   init, so k6 exits nonzero and the pod crash-loops. A misconfigured stand fails loudly instead of sending a silently
+   different load. Plumbing (endpoints, `TESTID`, `MAX_VUS`, `DURATION`, `MODE`, `VUS`) keeps defaults — it caps
+   or labels the run but does not shape the traffic. A test in `profiles/` checks that every profile sets exactly
+   the knobs of its scenario.
 2. **The deployment exports its fingerprint.** On test start the scenario emits one `workload_info` sample per knob
    (`k6_workload_info{knob, value}` in VictoriaMetrics, under the run's `testid`), with the raw env string as the
    value.
@@ -286,6 +291,7 @@ Everything lands under `runs/<started-UTC>-<name>/` (gitignored; runs never ente
 
 ```text
 spec.yaml               the spec, copied before the first scale
+workload.json           the spec's workload resolved to the complete knob map
 values-snapshot.yaml    the Helm values referenced by helmValues
 steps.jsonl             one line per step (see below)
 series/<name>.json      query_range export of every plateau/detector/context/guard series over the whole run

@@ -34,6 +34,18 @@ func newArtifacts(spec *Spec, specPath string, startedAt time.Time) (*artifacts,
 			return nil, fmt.Errorf("helmValues: %w", err)
 		}
 	}
+	// A spec may name a profile instead of listing every knob; the resolved
+	// map is what the run was checked against, so archive it next to the
+	// spec. Profiles change over time, the archived run must not.
+	if len(spec.Workload) > 0 {
+		resolved, err := json.MarshalIndent(spec.Workload, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "workload.json"), append(resolved, '\n'), 0o644); err != nil {
+			return nil, err
+		}
+	}
 	steps, err := os.Create(filepath.Join(dir, "steps.jsonl"))
 	if err != nil {
 		return nil, err

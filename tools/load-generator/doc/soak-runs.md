@@ -100,10 +100,10 @@ The accelerated run cannot see slow leaks (plan §10); the real-timer 24–48 h 
 ## T6: background query load
 
 `scripts/query-scenario.js` (plain `k6/http` in the same custom k6 image) drives the read side. Windows are computed
-in JS and sent as integer Unix milliseconds. Every profile knob must be pinned in `k6query.workload` — the scenario
-has no workload defaults and refuses to start on a missing knob (doc/run-orchestration.md, "Workload wiring"); the
-values below are the stand baselines from the environment files, per plan §7.6 (chosen by us, to be revisited with
-real usage data):
+in JS and sent as integer Unix milliseconds. Every profile knob comes from `profiles/query-baseline.env`
+(`k6query.workloadProfile`) or an override in `k6query.workload` — the scenario has no workload defaults and refuses
+to start on a missing knob (doc/run-orchestration.md, "Workload wiring"); the values below are that profile's
+baselines, per plan §7.6 (chosen by us, to be revisited with real usage data):
 
 - **`ui`** — `UI_VUS` (baseline 3) virtual users looping the UI journey: `GET /api/v1/calls` over the last hour →
   pick a random row → `GET /calls/{pk}/trace?ts_ms=…` → `GET /calls/{pk}/tree` → think-time. The plan's

@@ -8,19 +8,60 @@ global:
   # URL; false turns remote write off even with a URL.
   prometheusRW: null
 
+# controlled: a Deployment that starts at 0 VUs; the run orchestrator scales
+# it over the k6 REST API (ceiling, soak, and fault runs).
+# constant: a Job that runs constant.vus fleets for DURATION and completes
+# (test data). A Job cannot be changed in place; reinstall the release.
+mode: controlled
+
+constant:
+  # Fleets of PODS_PER_VU virtual pods each.
+  vus: 5
+  # Unset keeps a finished Job (and its logs) until the release goes away.
+  ttlSecondsAfterFinished: null
+
+# The image CI publishes. deployment.image, when set, replaces it.
+image:
+  repository: ghcr.io/netcracker/qubership-profiler-load-generator
+  tag: main
+  # Unset: Kubernetes picks it from the tag (Always for latest or no tag).
+  pullPolicy: null
+
+workload:
+  # A file in tools/load-generator/profiles/ (baseline, t3-idle,
+  # query-baseline) that sets every workload knob; deployment.env entries
+  # override single knobs. Empty: deployment.env must set every knob, or the
+  # scenario refuses to start.
+  profile: ""
+
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
 deployment:
-  # Required: the load-generator image, e.g. cdt-load-generator:dev from
-  # make -C tools/load-generator image. The chart does not render without it.
+  # A full image reference, e.g. qubership-profiler-load-generator:dev from
+  # make -C tools/load-generator image. Empty uses image.*.
   image: ""
 
-  # Everything scripts/scenario.js reads; workload knobs beyond these defaults
-  # come from the frozen run spec (doc/run-orchestration.md).
+  # The scenario's environment. Workload knobs come from workload.profile
+  # unless set here. MODE and VUS come from mode and constant.vus.
   env:
-    COLLECTOR_HOST: profiler-backend-collector-agent.profiler-load.svc
+    # Empty: profiler-backend-collector-agent.<release namespace>.svc
+    COLLECTOR_HOST: ""
     COLLECTOR_PORT: "1715"
     EMULATOR_NAMESPACE: load
     EMULATOR_SERVICE: load-svc
-    PODS_PER_VU: "1"
     MAX_VUS: "600"
     DURATION: 2h
     TESTID: dev

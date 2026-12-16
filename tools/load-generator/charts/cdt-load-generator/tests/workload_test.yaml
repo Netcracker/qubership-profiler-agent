@@ -1,0 +1,234 @@
+suite: Workload modes
+templates:
+  - templates/deployment.yaml
+  - templates/job.yaml
+release:
+  namespace: data
+tests:
+  - it: runs a Deployment in controlled mode
+    asserts:
+      - isKind:
+          of: Deployment
+        template: templates/deployment.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/job.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MODE
+            value: constant
+        template: templates/deployment.yaml
+
+  - it: runs a Job that never retries in constant mode
+    set:
+      mode: constant
+      constant.vus: 12
+      constant.ttlSecondsAfterFinished: 3600
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/deployment.yaml
+      - isKind:
+          of: Job
+        template: templates/job.yaml
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+        template: templates/job.yaml
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 3600
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never
+        template: templates/job.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: MODE, value: constant }
+        template: templates/job.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: VUS, value: "12" }
+        template: templates/job.yaml
+
+  - it: uses the published image unless deployment.image is set
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-profiler-load-generator:main
+        template: templates/deployment.yaml
+
+  - it: prints a numeric tag as digits
+    set:
+      image.tag: 20261215
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-profiler-load-generator:20261215
+        template: templates/deployment.yaml
+
+  - it: prints a numeric env value as digits
+    set:
+      deployment.env.SEED: 20261215
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: SEED, value: "20261215" }
+        template: templates/deployment.yaml
+
+  - it: keeps a string tag as written
+    set:
+      image.tag: "1.10"
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/netcracker/qubership-profiler-load-generator:1.10
+        template: templates/deployment.yaml
+
+  - it: keeps the chart 0.1.0 image setting
+    set:
+      deployment.image: registry.example.com/lg:1.2.3
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.com/lg:1.2.3
+        template: templates/deployment.yaml
+
+  - it: dials the collector in the release namespace by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: COLLECTOR_HOST
+            value: profiler-backend-collector-agent.data.svc
+        template: templates/deployment.yaml
+
+  - it: keeps an explicit collector host
+    set:
+      deployment.env.COLLECTOR_HOST: toxiproxy.data.svc
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: COLLECTOR_HOST, value: toxiproxy.data.svc }
+        template: templates/deployment.yaml
+
+  - it: passes the workload profile, with env knobs on top
+    set:
+      workload.profile: t3-idle
+      deployment.env.CALLS_PER_SEC: "3"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: WORKLOAD_PROFILE, value: t3-idle }
+        template: templates/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: CALLS_PER_SEC, value: "3" }
+        template: templates/deployment.yaml
+
+  # PODS_PER_VU is a workload knob: a chart default would override the
+  # profile (t3-idle sets 100).
+  - it: leaves PODS_PER_VU to the profile
+    set:
+      workload.profile: t3-idle
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: { name: PODS_PER_VU, value: "1" }
+        template: templates/deployment.yaml
+
+  # Chart 0.1.0 set PODS_PER_VU=1, and a release without a profile that
+  # upgrades with its own deployment.env still needs it.
+  - it: keeps the 0.1.0 PODS_PER_VU without a profile
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: PODS_PER_VU, value: "1" }
+        template: templates/deployment.yaml
+
+  - it: keeps an explicit PODS_PER_VU without a profile
+    set:
+      deployment.env.PODS_PER_VU: "4"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: PODS_PER_VU, value: "4" }
+        template: templates/deployment.yaml
+
+  - it: takes MODE from the chart mode, not from deployment.env
+    set:
+      deployment.env.MODE: constant
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: MODE, value: controlled }
+        template: templates/deployment.yaml
+
+  - it: passes an explicit zero VUS through for the scenario to reject
+    set:
+      mode: constant
+      constant.vus: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: VUS, value: "0" }
+        template: templates/job.yaml
+
+  - it: keeps a zero Job TTL
+    set:
+      mode: constant
+      constant.ttlSecondsAfterFinished: 0
+    asserts:
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 0
+        template: templates/job.yaml
+
+  - it: omits the Job TTL by default
+    set:
+      mode: constant
+    asserts:
+      - notExists:
+          path: spec.ttlSecondsAfterFinished
+        template: templates/job.yaml
+
+  - it: leaves the pull policy to Kubernetes by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].imagePullPolicy
+        template: templates/deployment.yaml
+
+  - it: schedules and limits the pod as configured
+    set:
+      mode: constant
+      nodeSelector: { pool: load }
+      tolerations: [{ key: load, operator: Exists, effect: NoSchedule }]
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: pool, operator: In, values: [load] }]
+      resources: { limits: { cpu: "2", memory: 1Gi } }
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0]
+          value: { key: pool, operator: In, values: [load] }
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value: { pool: load }
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.tolerations[0].key
+          value: load
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.cpu
+          value: "2"
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+        template: templates/job.yaml

@@ -17,7 +17,7 @@
 // http_req_failed.
 //
 // Profile knobs have NO defaults, same as scenario.js: every knob must be set
-// in the deployment env (the k6query.workload map in the helm values), an
+// in the environment (WORKLOAD_PROFILE=query-baseline or one by one), an
 // unset knob fails the scenario at init, and setup() exports the resolved
 // knobs as workload_info{knob,value} samples
 // (doc/run-orchestration.md, "Workload wiring"). QUERY_URL, TESTID, and
@@ -48,8 +48,8 @@ function knob(name) {
     const v = __ENV[name];
     if (v === undefined || v === '') {
         throw new Error(
-            `workload knob ${name} is not set; the stand must pin every knob ` +
-            `via k6query.workload in the helm values — silent defaults are ` +
+            `workload knob ${name} is not set; set WORKLOAD_PROFILE to a file in ` +
+            `profiles/ or set the knob in the environment — silent defaults are ` +
             `forbidden (doc/run-orchestration.md)`);
     }
     return v;
