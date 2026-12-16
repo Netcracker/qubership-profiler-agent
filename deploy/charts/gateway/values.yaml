@@ -12,7 +12,7 @@ image:
   # wins over the tag. The image must include the `nop` exporter and the
   # `memory_limiter` processor, and the profiler_dumps or profiler_tcp
   # extension when dumps or tcp is enabled.
-  tag: ""
+  tag: "@sha256:ca34cf2460364b00ddea770f159d60050fa0991692be6c2459e6bcd06631fc41"
   digest: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
