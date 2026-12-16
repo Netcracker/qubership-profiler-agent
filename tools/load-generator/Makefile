@@ -134,7 +134,6 @@ SVT_HOURS ?= 30
 BACKEND_RELEASE ?= profiler-backend
 # The test ID names Kubernetes objects, so it is a lowercase DNS label.
 SVT_TESTID := $(or $(TESTID),$(shell printf '%s' '$(basename $(notdir $(SPEC)))' | tr 'A-Z_.' 'a-z--')-$(shell date -u +%Y%m%dt%H%M%Sz))
-SVT_SNAPSHOT = $(or $(TMPDIR),/tmp)/values-snapshot-$(SVT_TESTID).yaml
 
 svt-run:
 	@test -n "$(SPEC)" || { echo "SPEC=specs/<name>.yaml is required" >&2; exit 2; }
@@ -146,12 +145,12 @@ svt-run:
 	cd deploy && helmfile -e $(ENV) apply \
 		--state-values-set 'spec=$(abspath $(SPEC)),testid=$(SVT_TESTID),k6.duration=$(SVT_HOURS)h' \
 		$(if $(STAND_SET),--state-values-set '$(STAND_SET)')
-	helm get values $(BACKEND_RELEASE) --all --namespace $(STAND_NAMESPACE) -o yaml > $(SVT_SNAPSHOT)
+	@set -e; snap=$$(mktemp "$${TMPDIR:-/tmp}/values-snapshot-XXXXXX"); trap 'rm -f "$$snap"' EXIT; set -x; \
+	helm get values $(BACKEND_RELEASE) --all --namespace $(STAND_NAMESPACE) -o yaml > "$$snap"; \
 	helm install load-run-$(SVT_TESTID) charts/load-run --namespace $(STAND_NAMESPACE) \
-		--set-string testid=$(SVT_TESTID) --set-file spec=$(SPEC) --set-file valuesSnapshot=$(SVT_SNAPSHOT) \
+		--set-string testid=$(SVT_TESTID) --set-file spec=$(SPEC) --set-file valuesSnapshot="$$snap" \
 		--set activeDeadlineSeconds=$$(( $(SVT_HOURS) * 3600 )) \
 		$(if $(RUN_IMAGE),--set-string image.ref=$(RUN_IMAGE))
-	rm -f $(SVT_SNAPSHOT)
 	sh scripts/follow-job.sh $(STAND_NAMESPACE) load-run-$(SVT_TESTID)
 
 # Copies a run's artifacts from the stand's object store into runs/,
@@ -163,9 +162,15 @@ FETCH_PORT ?= 19000
 
 fetch-run:
 	@test -n "$(TESTID)" || { echo "TESTID=<test ID> is required" >&2; exit 2; }
-	@set -e; \
-	kubectl --namespace $(STAND_NAMESPACE) port-forward svc/minio $(FETCH_PORT):9000 >/dev/null & pf=$$!; \
-	trap 'kill $$pf' EXIT; sleep 2; \
+	@set -e; pflog=$$(mktemp); \
+	kubectl --namespace $(STAND_NAMESPACE) port-forward svc/minio $(FETCH_PORT):9000 >"$$pflog" 2>&1 & pf=$$!; \
+	trap 'kill $$pf 2>/dev/null || true; rm -f "$$pflog"' EXIT; \
+	tries=0; until grep -q '^Forwarding from' "$$pflog"; do \
+		if ! kill -0 $$pf 2>/dev/null; then cat "$$pflog" >&2; echo "port-forward to svc/minio exited" >&2; exit 1; fi; \
+		tries=$$((tries + 1)); \
+		if [ $$tries -gt 60 ]; then echo "port-forward to svc/minio did not bind in 30 s" >&2; exit 1; fi; \
+		sleep 0.5; \
+	done; \
 	secret() { kubectl --namespace $(STAND_NAMESPACE) get secret $(S3_SECRET) -o "jsonpath={.data.$$1}" | base64 -d; }; \
 	ARTIFACTS_S3_ENDPOINT=http://127.0.0.1:$(FETCH_PORT) ARTIFACTS_S3_BUCKET=load-runs \
 	ARTIFACTS_S3_ACCESS_KEY="$$(secret access-key)" ARTIFACTS_S3_SECRET_KEY="$$(secret secret-key)" \

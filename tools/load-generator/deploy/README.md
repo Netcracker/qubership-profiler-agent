@@ -57,8 +57,9 @@ to a stand applied without a spec. The Job (`../charts/load-run`) holds the stan
 fault registry to the ConfigMap `load-active-faults`, and copies its artifacts to the `load-runs` bucket of the
 stand's MinIO. Without `RUN_IMAGE` it pulls the image CI publishes. `make svt-run` refuses while another run holds
 the Lease, and `STAND_SET` and `SVT_HOURS` carry the stand values and the time bound of the run
-(`../doc/run-orchestration.md`, "Runner CLI"). A finished run's release stays until `helm uninstall`, so its logs
-outlive the Job's TTL.
+(`../doc/run-orchestration.md`, "Runner CLI"). The Job and its pod, with the runner's log, are deleted 7 days after
+the run ends, even while the release stays. Save the log first:
+`kubectl -n profiler-load logs job/load-run-<test ID>`.
 
 Reaching the UIs from the local stand:
 

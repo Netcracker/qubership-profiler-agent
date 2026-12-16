@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -142,11 +143,13 @@ func applyChecker(res *runResult, o *checkerOutcome) {
 // reads to know when a marker may be gone (doc/checker.md, §8.7).
 const retentionEnvPrefix = "PROFILER_RETENTION_"
 
-// standRetentionEnv collects the PROFILER_RETENTION_* values the stand's pods
-// run with, so the supervised checker judges marker TTLs by the retention the
-// stand applies (an accelerated soak shrinks them to minutes). Two pods with
-// different values for one variable are an error: the checker would judge by
-// one of them at random.
+// standRetentionEnv collects the PROFILER_RETENTION_* values the stand's
+// running pods run with, so the supervised checker judges marker TTLs by the
+// retention the stand applies (an accelerated soak shrinks them to minutes).
+// A variable the runner's own environment sets is skipped: the checker takes
+// that value, and the runner's pod lists it too. Two pods with different
+// values for one variable are an error: the checker would judge by one of
+// them at random.
 func standRetentionEnv(ctx context.Context, st *stand) (map[string]string, error) {
 	pods, err := st.client.CoreV1().Pods(st.namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -155,9 +158,15 @@ func standRetentionEnv(ctx context.Context, st *stand) (map[string]string, error
 	env := map[string]string{}
 	from := map[string]string{}
 	for _, p := range pods.Items {
+		if p.Status.Phase != corev1.PodRunning {
+			continue // a finished Job or a pod of an old release
+		}
 		for _, c := range p.Spec.Containers {
 			for _, e := range c.Env {
 				if !strings.HasPrefix(e.Name, retentionEnvPrefix) || e.Value == "" {
+					continue
+				}
+				if _, explicit := os.LookupEnv(e.Name); explicit {
 					continue
 				}
 				if prev, ok := env[e.Name]; ok && prev != e.Value {

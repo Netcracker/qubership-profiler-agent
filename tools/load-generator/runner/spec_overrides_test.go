@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -28,9 +29,51 @@ func TestMaxDurationCoversEveryHold(t *testing.T) {
 	s, err := LoadSpec(writeSpec(t, minimalSpec))
 	require.NoError(t, err)
 	// 3 levels and 2 pprof points at the defaults: confirm 3m, hold.max 15m,
-	// 3 profiles of 30 s.
-	want := 3*time.Minute + 3*18*time.Minute + 2*(18*time.Minute+90*time.Second) + 15*time.Minute
+	// a settle of hold.min capped at 5m, 3 profiles of 30 s.
+	settle := min(s.Ramp.Hold.Min.std(), 5*time.Minute)
+	want := 3*time.Minute + 3*18*time.Minute + 2*(3*time.Minute+settle+90*time.Second) + 15*time.Minute
 	assert.Equal(t, want, s.maxDuration())
+}
+
+// make svt-run gives the Job a deadline of SVT_HOURS (30 by default). Every
+// shipped spec must end on its own bound before that, with time left for the
+// 5-minute termination grace and the final sync.
+func TestShippedSpecsFitTheDefaultJobDeadline(t *testing.T) {
+	paths, err := filepath.Glob("../specs/*.yaml")
+	require.NoError(t, err)
+	require.NotEmpty(t, paths)
+	for _, path := range paths {
+		s, err := loadSpec(path, specOverrides{TestID: "t-x"})
+		require.NoError(t, err, path)
+		assert.LessOrEqual(t, s.maxDuration(), 30*time.Hour-15*time.Minute, path)
+	}
+}
+
+// A spec written for the Job names no endpoints; the Job's URLs are the only
+// source, and validation must accept them.
+func TestLoadSpecTakesEveryEndpointFromTheJob(t *testing.T) {
+	path := writeSpec(t, `
+run:
+  name: t2-bytes
+  testid: t2-bytes-test
+ramp:
+  levels: [10]
+  hold:
+    plateau:
+      series:
+        ingest-bytes: sum(rate(profiler_ingest_bytes_total[1m]))
+`)
+	_, err := LoadSpec(path)
+	require.Error(t, err, "without the Job's URLs the spec has no endpoints")
+
+	s, err := loadSpec(path, specOverrides{
+		K6: "http://k6:6565", VM: "http://vm:8429", Collector: "http://collector:8081", Toxiproxy: "http://toxi:8474",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "http://k6:6565", s.Endpoints.K6)
+	assert.Equal(t, "http://vm:8429", s.Endpoints.VM)
+	assert.Equal(t, "http://collector:8081", s.Endpoints.Collector)
+	assert.Equal(t, "http://toxi:8474", s.Endpoints.Toxiproxy)
 }
 
 func TestLoadSpecOverridesReplaceTheSpecsEndpoints(t *testing.T) {

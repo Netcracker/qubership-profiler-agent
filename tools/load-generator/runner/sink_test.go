@@ -80,3 +80,51 @@ func TestFetchRunRestoresTheRunDirectory(t *testing.T) {
 	_, err = fetchRun(context.Background(), store, "missing", out)
 	require.ErrorContains(t, err, "no artifacts under missing/")
 }
+
+func TestFetchRunKeepsDotsInsideNames(t *testing.T) {
+	store := newMapStore()
+	store.objects["t2-x/rate-1..10/result.json"] = []byte("{}")
+	store.objects["t2-x/rate-1..10/series/vus..max.json"] = []byte("[]")
+	out := t.TempDir()
+
+	dirs, err := fetchRun(context.Background(), store, "t2-x", out)
+	require.NoError(t, err)
+	assert.Equal(t, []string{filepath.Join(out, "rate-1..10")}, dirs)
+	assert.FileExists(t, filepath.Join(out, "rate-1..10", "result.json"))
+	assert.FileExists(t, filepath.Join(out, "rate-1..10", "series", "vus..max.json"))
+}
+
+func TestFetchRunRefusesAKeyOutsideTheRun(t *testing.T) {
+	for _, key := range []string{"t2-x/../escape.json", "t2-x/run/./x.json", "t2-x//x.json"} {
+		store := newMapStore()
+		store.objects[key] = []byte("{}")
+		_, err := fetchRun(context.Background(), store, "t2-x", t.TempDir())
+		require.ErrorContains(t, err, "leaves the run directory", key)
+	}
+}
+
+// The checker's S3_* sit next to the artifact store's ARTIFACTS_S3_* in the
+// Job; the artifact store must not read them.
+func TestArtifactsS3EnvIgnoresTheCheckersS3(t *testing.T) {
+	keys := t.TempDir()
+	access, secret := filepath.Join(keys, "access-key"), filepath.Join(keys, "secret-key")
+	require.NoError(t, os.WriteFile(access, []byte("artifacts-access\n"), 0o600))
+	require.NoError(t, os.WriteFile(secret, []byte("artifacts-secret\n"), 0o600))
+	t.Setenv("S3_ENDPOINT", "http://backend-s3:9000")
+	t.Setenv("S3_BUCKET", "profiler-data")
+	t.Setenv("S3_ACCESS_KEY", "checker-access")
+	t.Setenv("S3_SECRET_KEY", "checker-secret")
+	t.Setenv("ARTIFACTS_S3_ENDPOINT", "http://minio:9000")
+	t.Setenv("ARTIFACTS_S3_BUCKET", "load-runs")
+	t.Setenv("ARTIFACTS_S3_ACCESS_KEY_FILE", access)
+	t.Setenv("ARTIFACTS_S3_SECRET_KEY_FILE", secret)
+
+	env, err := artifactsS3Env()
+	require.NoError(t, err)
+	p, err := env.Params()
+	require.NoError(t, err)
+	assert.Equal(t, "load-runs", p.BucketName)
+	assert.Equal(t, "artifacts-access", p.AccessKeyID)
+	assert.Equal(t, "artifacts-secret", p.SecretAccessKey)
+	assert.Equal(t, "minio:9000", p.Endpoint)
+}

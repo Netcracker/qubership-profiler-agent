@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -178,4 +181,81 @@ func TestStandLockRenewMovesTheRenewTime(t *testing.T) {
 	after, err := st.client.CoordinationV1().Leases(st.namespace).Get(ctx, leaseName, metav1.GetOptions{})
 	require.NoError(t, err)
 	assert.True(t, after.Spec.RenewTime.After(before.Spec.RenewTime.Time))
+}
+
+// fakeLeaseClock replaces the lease clock for one test.
+func fakeLeaseClock(t *testing.T) *time.Time {
+	t.Helper()
+	clock := time.Now()
+	leaseNow = func() time.Time { return clock }
+	t.Cleanup(func() { leaseNow = time.Now })
+	return &clock
+}
+
+// A read that takes longer than the TTL must not leave a Lease stamped with
+// the time before the read: the next runner would see it expired at once.
+func TestStandLockStampsTheLeaseAfterASlowRead(t *testing.T) {
+	ctx := context.Background()
+	clock := fakeLeaseClock(t)
+	st := fakeStand()
+	slow := true
+	st.client.(*fake.Clientset).PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if slow {
+			*clock = clock.Add(91 * time.Second)
+			slow = false
+		}
+		return false, nil, nil
+	})
+
+	lock, err := acquireStandLock(ctx, st, "run-a")
+	require.NoError(t, err)
+	t.Cleanup(lock.release)
+	_, err = acquireStandLock(ctx, st, "run-b")
+	require.ErrorContains(t, err, "locked by run", "the first runner's Lease is live on the same clock")
+}
+
+func TestStandLockRefusesAWriteThatReturnsTooLate(t *testing.T) {
+	ctx := context.Background()
+	clock := fakeLeaseClock(t)
+	st := fakeStand()
+	st.client.(*fake.Clientset).PrependReactor("create", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		*clock = clock.Add(leaseRenewDeadline)
+		return false, nil, nil
+	})
+
+	_, err := acquireStandLock(ctx, st, "run-a")
+	require.ErrorContains(t, err, "too close to the")
+}
+
+// k6Recorder answers the k6 REST API and records the VU targets it gets.
+func k6Recorder(t *testing.T) (*k6Client, *[]string) {
+	t.Helper()
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		bodies = append(bodies, req.Method+" "+req.URL.Path+" "+string(body))
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(srv.Close)
+	return newK6Client(srv.URL), &bodies
+}
+
+func TestLeaveFleetScalesToZeroOnACancelledRun(t *testing.T) {
+	k6, requests := k6Recorder(t)
+	r := &runner{k6: k6}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // a run cut short by a signal or its bound
+
+	r.leaveFleet(ctx, &standLock{})
+	require.Len(t, *requests, 1)
+	assert.Contains(t, (*requests)[0], "PATCH /v1/status")
+	assert.Contains(t, (*requests)[0], `"vus":0`)
+}
+
+func TestLeaveFleetLeavesASuccessorsFleetAlone(t *testing.T) {
+	k6, requests := k6Recorder(t)
+	r := &runner{k6: k6}
+
+	r.leaveFleet(context.Background(), &standLock{lost: errLeaseTaken})
+	assert.Empty(t, *requests, "a run that lost the Lease does not touch the fleet")
 }

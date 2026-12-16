@@ -55,10 +55,19 @@ activeDeadlineSeconds: ""
 ttlSecondsAfterFinished: 604800
 terminationGracePeriodSeconds: 300
 
+# The backend's bucket as S3_* for a supervised checker with -s3, with the
+# credentials of the artifacts Secret. The runner itself reads only
+# ARTIFACTS_S3_*.
+checkerS3:
+  enabled: true
+  # Empty: the stand's MinIO, http://minio.<release namespace>.svc:9000.
+  endpoint: ""
+  bucket: profiler-data
+
 # Extra environment for the runner and the checker it supervises, for what
-# the runner does not take from the stand: the backend's S3_* for a checker
-# with -s3, for example. The PROFILER_RETENTION_* TTLs come from the stand's
-# pods.
+# neither the stand nor checkerS3 provides. An S3_* entry here replaces the
+# one checkerS3 sets. The PROFILER_RETENTION_* TTLs come from the stand's
+# running pods.
 checkerEnv: {}
 
 resources:

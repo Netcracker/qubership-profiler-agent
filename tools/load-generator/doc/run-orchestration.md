@@ -343,8 +343,10 @@ the spec and the backend release's values (`helm get values --all`, archived as 
 the Job until it ends. The Job's environment points the runner at the stand's services and replaces the spec's
 `endpoints:`, which name a laptop's port-forwards. `STAND_SET` carries stand values the run needs (`STAND_SET=
 profiler.collector.replicas=1` for a ceiling run on `cluster`), and `SVT_HOURS` (default 30) bounds the k6 fleet's
-`DURATION` and the Job deadline; raise it for a soak longer than a day. A finished run's release stays for its logs:
-`helm uninstall load-run-<test ID> -n profiler-load` after `make fetch-run` removes it.
+`DURATION` and the Job deadline; raise it for a soak longer than a day. The runner's log lives only in its pod, and
+the Job and its pod are deleted 7 days after the run ends (`ttlSecondsAfterFinished` of the chart), whatever happens
+to the release. Save the log before that with `kubectl -n profiler-load logs job/load-run-<test ID>`. After
+`make fetch-run`, `helm uninstall load-run-<test ID> -n profiler-load` removes the release.
 
 From a laptop, against port-forwards (`doc/ceiling-runs.md` lists them):
 
@@ -363,11 +365,12 @@ go run ./tools/load-generator/runner -spec t2-bytes.yaml -testid t2-bytes-202612
   the proxy as this runner reaches it, since the URL a dead runner recorded may be its own port-forward.
 - `runner fetch -testid <id>` copies a run's artifacts from S3 into `runs/`.
 
-The runner bounds itself: past the confirm timeout and `hold.max` of every level and profiling hold, plus 15
-minutes, it cancels the run, which still scales the fleet to 0, reverts faults, and releases the lease. Exit code 0
-means the run completed with a verdict (including `saturated` — finding the ceiling is the point); nonzero means the
-run aborted (`invalid` step, endpoint failure, spec error, a run cut short by its bound or a lost Lease) or its
-artifacts did not reach the bucket.
+The runner bounds itself. Its bound adds up preflight, the confirm timeout and `hold.max` of every level, the
+confirm timeout, settle (at most 5 minutes), and captures of every profiling hold, plus 15 minutes. Past it the runner
+cancels the run, which still scales the fleet to 0, reverts faults, and releases the lease. Exit code 0 means the
+run completed with a verdict (including `saturated` — finding the ceiling is the point); nonzero means the run
+aborted (`invalid` step, endpoint failure, spec error, a run cut short by its bound or a lost Lease) or its artifacts
+did not reach the bucket.
 
 **Checker.** A spec's `checker:` block is the argument list of `checker` (`doc/checker.md`); `$TESTID` and
 `$RUN_DIR` expand in it. The runner starts the checker after preflight and stops it with SIGINT as soon as the last
@@ -376,5 +379,5 @@ hold ends, before the profiling holds, so the checker never judges the drained s
 exited before the runner stopped it (`exitedEarly`: part of the hold went unchecked) makes the run `invalid`. The
 checker inherits the runner's environment plus the `PROFILER_RETENTION_*` values the stand's pods run with, so it
 judges marker TTLs by the stand's retention (an accelerated soak shrinks them to minutes); the runner's own
-environment wins. In the Job, `checkerEnv` of `charts/load-run` adds what the stand does not provide, such as the
-backend's `S3_*` for `-s3`.
+environment wins. In the Job, `checkerS3` of `charts/load-run` sets the backend's `S3_*` for `-s3`, with the
+credentials of the artifacts Secret, and `checkerEnv` adds what neither the stand nor `checkerS3` provides.

@@ -38,11 +38,44 @@ tests:
   - it: passes extra environment to the runner and its checker
     set:
       checkerEnv:
-        S3_BUCKET: profiler-data
+        S3_BUCKET: other-bucket
+        CHECKER_FLAG: "1"
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: S3_BUCKET, value: other-bucket}
+      - notContains:
+          path: spec.template.spec.containers[0].env
           content: {name: S3_BUCKET, value: profiler-data}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CHECKER_FLAG, value: "1"}
+
+  - it: gives the checker the backend's bucket with the mounted credentials
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_ENDPOINT, value: "http://minio.profiler-load.svc:9000"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_BUCKET, value: profiler-data}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_ACCESS_KEY_FILE, value: /etc/load-run/s3/access-key}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_SECRET_KEY_FILE, value: /etc/load-run/s3/secret-key}
+
+  - it: mounts the S3 Secret for the checker when artifacts are off
+    set:
+      artifacts.enabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: s3, mountPath: /etc/load-run/s3, readOnly: true}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ARTIFACTS_S3_BUCKET, value: load-runs}
 
   - it: takes a full image reference
     set:
@@ -81,6 +114,7 @@ tests:
   - it: keeps artifacts in the pod when the sync is off
     set:
       artifacts.enabled: false
+      checkerS3.enabled: false
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env

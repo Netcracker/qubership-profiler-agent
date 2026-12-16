@@ -6,10 +6,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
-	kenv "github.com/kelseyhightower/envconfig"
 	"github.com/minio/minio-go/v7"
 
 	appenv "github.com/Netcracker/qubership-profiler-backend/apps/profiler-backend/pkg/envconfig"
@@ -83,8 +83,8 @@ func fetchRun(ctx context.Context, store objectStore, testid, outputs string) ([
 	dirs := map[string]bool{}
 	for _, key := range keys {
 		rel := strings.TrimPrefix(key, testid+"/")
-		if rel == "" || strings.Contains(rel, "..") {
-			continue
+		if !safeRelPath(rel) {
+			return nil, fmt.Errorf("object %s: the key leaves the run directory", key)
 		}
 		dst := filepath.Join(outputs, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -102,6 +102,18 @@ func fetchRun(ctx context.Context, store objectStore, testid, outputs string) ([
 	return out, nil
 }
 
+// safeRelPath reports whether rel stays inside the directory it is joined
+// to. Dots inside a name, as in rate-1..10, are fine; a component that is
+// empty, "." or ".." is not.
+func safeRelPath(rel string) bool {
+	for _, part := range strings.Split(rel, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // minioStore keeps run artifacts in one bucket of the stand's object store.
 type minioStore struct {
 	client *minio.Client
@@ -112,17 +124,45 @@ type minioStore struct {
 // S3_* ones the supervised checker reads for the backend's own bucket.
 const artifactsEnvPrefix = "ARTIFACTS"
 
-// newMinioStoreFromEnv reads the backend's S3 settings under the ARTIFACTS_
-// prefix (ARTIFACTS_S3_ENDPOINT, ARTIFACTS_S3_BUCKET, and so on; the runner
-// Job mounts the backend's S3 Secret the way the backend does) and returns
-// nil when ARTIFACTS_S3_ENDPOINT is unset: a laptop run keeps its artifacts
-// locally only. The bucket is created when it is missing.
+// artifactsS3Env reads the backend's S3 settings under the ARTIFACTS_ prefix
+// only. envconfig would fall back to the unprefixed S3_* names, which belong
+// to the checker, and a checker's inline S3_ACCESS_KEY next to the mounted
+// ARTIFACTS_S3_ACCESS_KEY_FILE would then be two sources for one key.
+func artifactsS3Env() (appenv.S3, error) {
+	get := func(name string) string { return os.Getenv(artifactsEnvPrefix + "_" + name) }
+	env := appenv.S3{
+		Endpoint:      get("S3_ENDPOINT"),
+		Bucket:        get("S3_BUCKET"),
+		AccessKey:     get("S3_ACCESS_KEY"),
+		SecretKey:     get("S3_SECRET_KEY"),
+		AccessKeyFile: get("S3_ACCESS_KEY_FILE"),
+		SecretKeyFile: get("S3_SECRET_KEY_FILE"),
+		CAFile:        get("S3_CA_FILE"),
+	}
+	if env.Bucket == "" {
+		return env, fmt.Errorf("%s_S3_BUCKET is required when %s_S3_ENDPOINT is set", artifactsEnvPrefix, artifactsEnvPrefix)
+	}
+	if v := get("S3_INSECURE_SKIP_VERIFY"); v != "" {
+		insecure, err := strconv.ParseBool(v)
+		if err != nil {
+			return env, fmt.Errorf("%s_S3_INSECURE_SKIP_VERIFY: %w", artifactsEnvPrefix, err)
+		}
+		env.InsecureSSL = insecure
+	}
+	return env, nil
+}
+
+// newMinioStoreFromEnv opens the artifact store that artifactsS3Env
+// describes (the runner Job mounts the backend's S3 Secret the way the
+// backend does) and returns nil when ARTIFACTS_S3_ENDPOINT is unset: a laptop
+// run keeps its artifacts locally only. The bucket is created when it is
+// missing.
 func newMinioStoreFromEnv(ctx context.Context) (*minioStore, error) {
 	if os.Getenv(artifactsEnvPrefix+"_S3_ENDPOINT") == "" {
 		return nil, nil
 	}
-	var env appenv.S3
-	if err := kenv.Process(artifactsEnvPrefix, &env); err != nil {
+	env, err := artifactsS3Env()
+	if err != nil {
 		return nil, err
 	}
 	p, err := env.Params()

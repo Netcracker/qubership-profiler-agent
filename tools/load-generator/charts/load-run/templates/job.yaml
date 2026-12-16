@@ -72,6 +72,20 @@ spec:
             - name: ARTIFACTS_S3_SECRET_KEY_FILE
               value: /etc/load-run/s3/secret-key
             {{- end }}
+            {{- if .Values.checkerS3.enabled }}
+            # The supervised checker's -s3 reads the backend's bucket.
+            {{- $s3 := .Values.checkerS3 }}
+            {{- range $name, $value := dict
+                  "S3_ENDPOINT" ($s3.endpoint | default (printf "http://minio.%s.svc:9000" $ns))
+                  "S3_BUCKET" $s3.bucket
+                  "S3_ACCESS_KEY_FILE" "/etc/load-run/s3/access-key"
+                  "S3_SECRET_KEY_FILE" "/etc/load-run/s3/secret-key" }}
+            {{- if not (hasKey $.Values.checkerEnv $name) }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- range $name, $value := .Values.checkerEnv }}
             - name: {{ $name }}
               value: {{ $value | toString | quote }}
@@ -86,7 +100,7 @@ spec:
               readOnly: true
             - name: work
               mountPath: /work
-            {{- if .Values.artifacts.enabled }}
+            {{- if or .Values.artifacts.enabled .Values.checkerS3.enabled }}
             - name: s3
               mountPath: /etc/load-run/s3
               readOnly: true
@@ -98,7 +112,7 @@ spec:
         # The run directory; the sink copies it to S3 after every step.
         - name: work
           emptyDir: {}
-        {{- if .Values.artifacts.enabled }}
+        {{- if or .Values.artifacts.enabled .Values.checkerS3.enabled }}
         - name: s3
           secret:
             secretName: {{ .Values.artifacts.existingSecret | default (printf "%s-s3" $backend) }}

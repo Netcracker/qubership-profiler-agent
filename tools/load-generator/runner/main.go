@@ -106,16 +106,23 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: aborted: %v\n", err)
-		os.Exit(1)
+	} else {
+		fmt.Printf("runner: %s — verdict %s", spec.Run.Name, res.Verdict)
+		if res.Verdict == "saturated" {
+			fmt.Printf(", ceiling %d VUs (saturated at %d: %v)", res.CeilingLevel, res.SaturatedLevel, res.FiringDetectors)
+		}
+		fmt.Println()
 	}
-	fmt.Printf("runner: %s — verdict %s", spec.Run.Name, res.Verdict)
-	if res.Verdict == "saturated" {
-		fmt.Printf(", ceiling %d VUs (saturated at %d: %v)", res.CeilingLevel, res.SaturatedLevel, res.FiringDetectors)
+	os.Exit(runExitCode(res, err, syncErr))
+}
+
+// runExitCode is 0 only for a run that ended with a verdict other than
+// invalid and whose artifacts reached the store.
+func runExitCode(res runResult, runErr, syncErr error) int {
+	if runErr != nil || syncErr != nil || res.Verdict == "invalid" {
+		return 1
 	}
-	fmt.Println()
-	if res.Verdict == "invalid" || syncErr != nil {
-		os.Exit(1)
-	}
+	return 0
 }
 
 // runFlags are the flags of a run and of -revert-faults.

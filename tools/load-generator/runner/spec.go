@@ -329,8 +329,15 @@ func (s *Spec) maxDuration() time.Duration {
 	pprof := time.Duration(s.Pprof.Seconds) * time.Second
 	d := confirm // preflight waits for the fingerprint as long as a level
 	d += time.Duration(len(s.Ramp.Levels)) * (confirm + hold)
-	d += time.Duration(len(s.Pprof.Points)) * (confirm + hold + pprof*time.Duration(len(s.Pprof.Profiles)))
+	d += time.Duration(len(s.Pprof.Points)) * (confirm + s.profilingSettle() + pprof*time.Duration(len(s.Pprof.Profiles)))
 	return d + 15*time.Minute
+}
+
+// profilingSettle is the wait at a pprof point before the capture: hold.min,
+// capped at 5 minutes, since a fixed-hold soak sets hold.min to hours and the
+// capture level was just held that long anyway.
+func (s *Spec) profilingSettle() time.Duration {
+	return min(s.Ramp.Hold.Min.std(), 5*time.Minute)
 }
 
 // expandTestID replaces $TESTID in every PromQL query of the spec, so a spec

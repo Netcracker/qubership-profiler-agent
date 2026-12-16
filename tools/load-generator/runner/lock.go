@@ -34,6 +34,9 @@ const (
 	leaseCallTimeout   = 10 * time.Second
 )
 
+// leaseNow is the clock of the lease; tests replace it.
+var leaseNow = time.Now
+
 // errLeaseTaken is the renewal finding the lease held by someone else.
 var errLeaseTaken = errors.New("lease taken over")
 
@@ -89,7 +92,7 @@ func (s *stand) liveHolder(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("lease %s/%s: %w", s.namespace, leaseName, err)
 	}
-	return leaseHolder(l, time.Now()), nil
+	return leaseHolder(l, leaseNow()), nil
 }
 
 func leaseSpec(identity string, acquired, renewed time.Time) coordinationv1.LeaseSpec {
@@ -107,11 +110,17 @@ func leaseSpec(identity string, acquired, renewed time.Time) coordinationv1.Leas
 func acquireStandLock(ctx context.Context, st *stand, testid string) (*standLock, error) {
 	leases := st.client.CoordinationV1().Leases(st.namespace)
 	identity := leaseIdentity(testid)
-	now := time.Now()
-	cur, err := leases.Get(ctx, leaseName, metav1.GetOptions{})
+	callCtx, cancel := context.WithTimeout(ctx, leaseCallTimeout)
+	cur, err := leases.Get(callCtx, leaseName, metav1.GetOptions{})
+	cancel()
+	// The Lease is stamped after the read, not before it: a slow read must
+	// not leave a Lease that is already stale when it is written.
+	now := leaseNow()
+	callCtx, cancel = context.WithTimeout(ctx, leaseCallTimeout)
+	defer cancel()
 	switch {
 	case apierrors.IsNotFound(err):
-		_, err = leases.Create(ctx, &coordinationv1.Lease{
+		_, err = leases.Create(callCtx, &coordinationv1.Lease{
 			ObjectMeta: metav1.ObjectMeta{Name: leaseName, Namespace: st.namespace},
 			Spec:       leaseSpec(identity, now, now),
 		}, metav1.CreateOptions{})
@@ -124,7 +133,7 @@ func acquireStandLock(ctx context.Context, st *stand, testid string) (*standLock
 				holder, cur.Spec.RenewTime.Format(time.RFC3339), st.namespace, leaseName)
 		}
 		cur.Spec = leaseSpec(identity, now, now)
-		_, err = leases.Update(ctx, cur, metav1.UpdateOptions{})
+		_, err = leases.Update(callCtx, cur, metav1.UpdateOptions{})
 	}
 	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
 		return nil, fmt.Errorf("lease %s/%s changed while run %q took it: another run is starting; retry when it ends",
@@ -132,6 +141,12 @@ func acquireStandLock(ctx context.Context, st *stand, testid string) (*standLock
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lease %s/%s: %w", st.namespace, leaseName, err)
+	}
+	// A write that returned this late leaves too little of the TTL to renew
+	// in: another runner may already see the Lease as expired.
+	if took := leaseNow().Sub(now); took >= leaseRenewDeadline {
+		return nil, fmt.Errorf("lease %s/%s: the write took %s, too close to the %s TTL; retry",
+			st.namespace, leaseName, took.Round(time.Second), leaseTTL)
 	}
 
 	lockCtx, lose := context.WithCancelCause(ctx)
@@ -144,7 +159,7 @@ func acquireStandLock(ctx context.Context, st *stand, testid string) (*standLock
 			case <-l.stop:
 				return
 			case <-time.After(leaseRenewInterval):
-				l.tick(time.Now())
+				l.tick(leaseNow())
 			}
 		}
 	}()
@@ -204,7 +219,7 @@ func (l *standLock) renew(ctx context.Context) error {
 		return fmt.Errorf("lease %s/%s is held by %s, not %s: %w",
 			l.st.namespace, leaseName, holder, l.identity, errLeaseTaken)
 	}
-	cur.Spec = leaseSpec(l.identity, l.acquired, time.Now())
+	cur.Spec = leaseSpec(l.identity, l.acquired, leaseNow())
 	_, err = leases.Update(ctx, cur, metav1.UpdateOptions{})
 	if apierrors.IsConflict(err) {
 		return fmt.Errorf("lease %s/%s changed during renewal: %w", l.st.namespace, leaseName, errLeaseTaken)

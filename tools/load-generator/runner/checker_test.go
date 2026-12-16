@@ -115,30 +115,55 @@ func TestApplyCheckerSetsTheRunVerdict(t *testing.T) {
 	}
 }
 
+// unsetEnv removes key for one test and restores it afterwards, so the
+// shell's own value cannot leak into the test.
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	t.Setenv(key, "")
+	require.NoError(t, os.Unsetenv(key))
+}
+
+func createRetentionPod(t *testing.T, st *stand, name string, phase corev1.PodPhase, env map[string]string) {
+	t.Helper()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: st.namespace},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c"}}},
+		Status:     corev1.PodStatus{Phase: phase},
+	}
+	for _, k := range sortedKeys(env) {
+		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: k, Value: env[k]})
+	}
+	_, err := st.client.CoreV1().Pods(st.namespace).Create(context.Background(), pod, metav1.CreateOptions{})
+	require.NoError(t, err)
+}
+
 func TestSupervisedCheckerGetsTheStandsRetention(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "checker")
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\necho \"short=$PROFILER_RETENTION_SHORT_CLEAN_TTL normal=$PROFILER_RETENTION_NORMAL_CLEAN_TTL\"\n"), 0o755))
 	t.Setenv("RUNNER_CHECKER_BIN", bin)
+	unsetEnv(t, "PROFILER_RETENTION_SHORT_CLEAN_TTL")
 	t.Setenv("PROFILER_RETENTION_NORMAL_CLEAN_TTL", "1h") // the runner's own environment wins
 
 	st := fakeStand()
 	for _, name := range []string{"profiler-backend-maintain-0", "profiler-backend-query-0"} {
-		_, err := st.client.CoreV1().Pods(st.namespace).Create(context.Background(), &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: st.namespace},
-			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "backend", Env: []corev1.EnvVar{
-				{Name: "PROFILER_RETENTION_SHORT_CLEAN_TTL", Value: "15m"},
-				{Name: "PROFILER_RETENTION_NORMAL_CLEAN_TTL", Value: "30m"},
-				{Name: "PROFILER_TIME_BUCKET", Value: "1m"},
-			}}}},
-		}, metav1.CreateOptions{})
-		require.NoError(t, err)
+		createRetentionPod(t, st, name, corev1.PodRunning, map[string]string{
+			"PROFILER_RETENTION_SHORT_CLEAN_TTL":  "15m",
+			"PROFILER_RETENTION_NORMAL_CLEAN_TTL": "30m",
+			"PROFILER_TIME_BUCKET":                "1m",
+		})
 	}
+	// The runner's own pod carries the explicit value; it must not conflict
+	// with the backend's.
+	createRetentionPod(t, st, "load-run-t4", corev1.PodRunning, map[string]string{
+		"PROFILER_RETENTION_NORMAL_CLEAN_TTL": "1h",
+	})
+	// A finished pod of an older release is not the stand's retention.
+	createRetentionPod(t, st, "old-job", corev1.PodSucceeded, map[string]string{
+		"PROFILER_RETENTION_SHORT_CLEAN_TTL": "7d",
+	})
 	env, err := standRetentionEnv(context.Background(), st)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{
-		"PROFILER_RETENTION_SHORT_CLEAN_TTL":  "15m",
-		"PROFILER_RETENTION_NORMAL_CLEAN_TTL": "30m",
-	}, env)
+	assert.Equal(t, map[string]string{"PROFILER_RETENTION_SHORT_CLEAN_TTL": "15m"}, env)
 
 	dir := t.TempDir()
 	c, err := startChecker(nil, "t4", dir, env)
@@ -151,16 +176,10 @@ func TestSupervisedCheckerGetsTheStandsRetention(t *testing.T) {
 }
 
 func TestStandRetentionEnvRefusesConflictingPods(t *testing.T) {
+	unsetEnv(t, "PROFILER_RETENTION_SHORT_CLEAN_TTL")
 	st := fakeStand()
-	for name, ttl := range map[string]string{"a": "15m", "b": "2d"} {
-		_, err := st.client.CoreV1().Pods(st.namespace).Create(context.Background(), &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: st.namespace},
-			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Env: []corev1.EnvVar{
-				{Name: "PROFILER_RETENTION_SHORT_CLEAN_TTL", Value: ttl},
-			}}}},
-		}, metav1.CreateOptions{})
-		require.NoError(t, err)
-	}
+	createRetentionPod(t, st, "a", corev1.PodRunning, map[string]string{"PROFILER_RETENTION_SHORT_CLEAN_TTL": "15m"})
+	createRetentionPod(t, st, "b", corev1.PodRunning, map[string]string{"PROFILER_RETENTION_SHORT_CLEAN_TTL": "2d"})
 	_, err := standRetentionEnv(context.Background(), st)
 	require.ErrorContains(t, err, "PROFILER_RETENTION_SHORT_CLEAN_TTL")
 }

@@ -363,17 +363,11 @@ func (r *runner) capturePoint(ctx context.Context, ceiling int, point float64) (
 	now := time.Now()
 	rec.ConfirmedAt = &now
 
-	// Let the level settle before profiling — but cap the wait: a fixed-hold
-	// soak sets hold.min to hours, and the capture level was just held for
-	// that long anyway (doc/run-orchestration.md).
-	settle := r.spec.Ramp.Hold.Min.std()
-	if settle > 5*time.Minute {
-		settle = 5 * time.Minute
-	}
+	// Let the level settle before profiling (doc/run-orchestration.md).
 	select {
 	case <-ctx.Done():
 		return rec, ctx.Err()
-	case <-time.After(settle):
+	case <-time.After(r.spec.profilingSettle()):
 	}
 	for _, profile := range r.spec.Pprof.Profiles {
 		path, err := capturePprof(ctx, r.spec.Endpoints.Collector, r.art.pprofDir(),
@@ -425,6 +419,21 @@ func (r *runner) setupFaults(ctx context.Context) (func(), error) {
 	return func() { _ = log.Close() }, nil
 }
 
+// leaveFleet scales the fleet to 0 when the run ends, whatever happened and
+// even on a cancelled ctx, unless another run took the stand over: its fleet
+// is not ours to stop.
+func (r *runner) leaveFleet(ctx context.Context, lock *standLock) {
+	if err := lock.lostErr(); err != nil {
+		fmt.Fprintf(os.Stderr, "runner: leaving the fleet as it is: %v\n", err)
+		return
+	}
+	scaleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := r.k6.ScaleVUs(scaleCtx, 0); err != nil {
+		fmt.Fprintf(os.Stderr, "runner: scaling the fleet to 0: %v\n", err)
+	}
+}
+
 // Run executes the whole ramp; see doc/run-orchestration.md for the model.
 func (r *runner) Run(ctx context.Context) (runResult, error) {
 	r.startedAt = time.Now()
@@ -470,17 +479,7 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 	// On an error path the hold ends here: no fault fires after the run
 	// gave up, and every revert finishes before the lease is released.
 	defer r.endHold(&res)
-	// Leave the fleet at 0 when the run ends, whatever happened, unless
-	// another run took the stand over: its fleet is not ours to stop.
-	defer func() {
-		if err := lock.lostErr(); err != nil {
-			fmt.Fprintf(os.Stderr, "runner: leaving the fleet as it is: %v\n", err)
-			return
-		}
-		scaleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		_ = r.k6.ScaleVUs(scaleCtx, 0)
-	}()
+	defer r.leaveFleet(ctx, lock)
 
 	lastOK := 0
 	for i, level := range r.spec.Ramp.Levels {
