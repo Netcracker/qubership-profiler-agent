@@ -5,6 +5,9 @@
 # Usage: version-check.sh <qubership-otec ref>
 set -euo pipefail
 ref=$1
+# The distribution's builder and go line may need a newer Go than the
+# gateway's; go fetches that toolchain instead of failing on a local one.
+export GOTOOLCHAIN=auto
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 gateway=github.com/Netcracker/qubership-profiler-agent/apps/gateway
 wire=github.com/Netcracker/qubership-profiler-agent/libs/wire
