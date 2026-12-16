@@ -3,7 +3,7 @@
 # subchart disabled. The archive is not committed, so fetch it here, at the
 # version Chart.lock pins. The stage runs on the build host's platform: the
 # archive is the same for every target platform.
-FROM --platform=$BUILDPLATFORM alpine/helm:4.3.2@sha256:a3b9d617c0c30a6c488cebb429c4ba83995a26dc2184599af5fd408a361b2e67 AS chart-deps
+FROM --platform=$BUILDPLATFORM alpine/helm:4.3.3@sha256:7a67b35df96f2ebc295072d4748a82853224c8ea70eed5aaddc107482d0589ba AS chart-deps
 COPY deploy/charts/profiler-backend /charts/profiler-backend
 # `dependency build` resolves the URL in Chart.lock through a registered repository.
 RUN helm repo add seaweedfs https://seaweedfs.github.io/seaweedfs/helm \
