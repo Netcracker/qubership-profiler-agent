@@ -15,22 +15,35 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 otec=$work/otec
 mod=$otec/collector
-git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" https://github.com/Netcracker/qubership-open-telemetry-collector "$otec"
+# A fetch, not clone --branch, so the ref may also be a commit.
+git init -q "$otec"
+git -C "$otec" fetch -q --depth 1 https://github.com/Netcracker/qubership-open-telemetry-collector "$ref"
+git -C "$otec" -c advice.detachedHead=false checkout -q FETCH_HEAD
 
-# The distribution's Dockerfile pins the ocb version it builds with.
+# The distribution pins the ocb version it builds with: v1.4.0 in an ARG of
+# its Dockerfile, later releases in tools/go.mod.
 ocb_version=$(sed -n 's/^ARG OTEL_VERSION=//p' "$otec/Dockerfile")
+if [ -z "$ocb_version" ]; then
+  ocb_version=$(sed -n 's|^.*go.opentelemetry.io/collector/cmd/builder v\([^ ]*\).*$|\1|p' "$otec/tools/go.mod" | head -n 1)
+fi
+[ -n "$ocb_version" ] || { echo "no ocb version in qubership-otec $ref" >&2; exit 2; }
 GOBIN=$work/bin go install "go.opentelemetry.io/collector/cmd/builder@v$ocb_version"
 (cd "$otec" && "$work/bin/builder" --config=builder-config.yaml --skip-compilation >/dev/null)
 
-modules() { (cd "$mod" && go list -mod=mod -m -f '{{.Path}} {{.Version}}' all) | sort; }
+# The gateway and libs/wire themselves are left out: a release may pin a
+# commit of them, and the check compares everything else.
+modules() {
+  (cd "$mod" && go list -mod=mod -m -f '{{.Path}} {{.Version}}' all) | sort | grep -v -e "^$gateway " -e "^$wire " || true
+}
 go_lines() { grep -E '^(go|toolchain) ' "$mod/go.mod" || true; }
 
 # The gateway's extension packages, as builder-config.yaml imports them.
 extensions="profilerdumps profilertcp"
 
-# add_gateway adds an entry per extension to the distribution's
-# builder-config.yaml, replaces the gateway and libs/wire with the working
-# tree, and regenerates the module.
+# add_gateway drops the gateway and libs/wire entries a release already pins,
+# adds an entry per extension to the distribution's builder-config.yaml,
+# replaces the gateway and libs/wire with the working tree, and regenerates
+# the module.
 add_gateway() {
   local config=$otec/builder-config.yaml ext entries=""
   for ext in $extensions; do
@@ -41,7 +54,10 @@ add_gateway() {
   # POSIX awk and a temporary file, because BSD sed has no GNU one-line append.
   ENTRIES=$entries REPLACES="  - $gateway => $repo/apps/gateway
   - $wire => $repo/libs/wire
-" awk '{ print } /^extensions:/ { printf "%s", ENVIRON["ENTRIES"] } /^replaces:/ { printf "%s", ENVIRON["REPLACES"] }' \
+" awk -v gw="$gateway" -v wire="$wire" '
+    index($0, "gomod: " gw " ") || index($0, "import: " gw "/") { next }
+    /^  - / && (index($0, gw " ") || index($0, wire " ")) && index($0, "=>") { next }
+    { print } /^extensions:/ { printf "%s", ENVIRON["ENTRIES"] } /^replaces:/ { printf "%s", ENVIRON["REPLACES"] }' \
     "$config" >"$config.new"
   mv "$config.new" "$config"
   (cd "$otec" && "$work/bin/builder" --config=builder-config.yaml --skip-compilation >/dev/null)
@@ -50,7 +66,7 @@ add_gateway() {
 modules >"$work/before"
 go_lines >"$work/before-go"
 add_gateway
-modules | grep -v -e "^$gateway " -e "^$wire " >"$work/after"
+modules >"$work/after"
 go_lines >"$work/after-go"
 
 status=0
