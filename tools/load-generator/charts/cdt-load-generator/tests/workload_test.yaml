@@ -69,6 +69,15 @@ tests:
           value: ghcr.io/netcracker/qubership-profiler-load-generator:20261215
         template: templates/deployment.yaml
 
+  - it: prints a numeric env value as digits
+    set:
+      deployment.env.SEED: 20261215
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: SEED, value: "20261215" }
+        template: templates/deployment.yaml
+
   - it: keeps a string tag as written
     set:
       image.tag: "1.10"

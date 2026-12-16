@@ -55,6 +55,17 @@ turn the Deployment into a constant run that restarts after every DURATION. */ -
 {{- /* dig keeps an explicit 0, which the scenario then rejects. */ -}}
 {{- $_ := set $env "VUS" (toString (dig "vus" 1 (.Values.constant | default dict))) -}}
 {{- end -}}
+{{- /* Stringify the values before the YAML round trip: fromYaml would read
+--set SEED=20261215 back as a float and print 2.0261215e+07, which no longer
+matches the spec fingerprint. A whole number from a values file prints as
+digits too. */ -}}
+{{- range $key, $value := $env -}}
+{{- if and (or (kindIs "int64" $value) (kindIs "float64" $value) (kindIs "int" $value)) (eq (float64 $value) (float64 (int64 $value))) -}}
+{{- $_ := set $env $key (toString (int64 $value)) -}}
+{{- else if not (kindIs "invalid" $value) -}}
+{{- $_ := set $env $key (toString $value) -}}
+{{- end -}}
+{{- end -}}
 {{- toYaml $env -}}
 {{- end -}}
 
