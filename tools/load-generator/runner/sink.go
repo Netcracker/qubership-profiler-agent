@@ -108,17 +108,21 @@ type minioStore struct {
 	bucket string
 }
 
-// newMinioStoreFromEnv reads the backend's S3_* variables (the runner Job
-// mounts the backend's S3 Secret the way the backend does, with S3_BUCKET
-// naming the artifacts bucket) and returns nil when S3_ENDPOINT is unset: a
-// laptop run keeps its artifacts locally only. The bucket is created when it
-// is missing.
+// artifactsEnvPrefix keeps the artifact store's variables apart from the
+// S3_* ones the supervised checker reads for the backend's own bucket.
+const artifactsEnvPrefix = "ARTIFACTS"
+
+// newMinioStoreFromEnv reads the backend's S3 settings under the ARTIFACTS_
+// prefix (ARTIFACTS_S3_ENDPOINT, ARTIFACTS_S3_BUCKET, and so on; the runner
+// Job mounts the backend's S3 Secret the way the backend does) and returns
+// nil when ARTIFACTS_S3_ENDPOINT is unset: a laptop run keeps its artifacts
+// locally only. The bucket is created when it is missing.
 func newMinioStoreFromEnv(ctx context.Context) (*minioStore, error) {
-	if os.Getenv("S3_ENDPOINT") == "" {
+	if os.Getenv(artifactsEnvPrefix+"_S3_ENDPOINT") == "" {
 		return nil, nil
 	}
 	var env appenv.S3
-	if err := kenv.Process("", &env); err != nil {
+	if err := kenv.Process(artifactsEnvPrefix, &env); err != nil {
 		return nil, err
 	}
 	p, err := env.Params()

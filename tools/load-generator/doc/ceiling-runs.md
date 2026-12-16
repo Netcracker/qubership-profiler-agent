@@ -9,7 +9,8 @@ development and smoke runs — label anything measured there accordingly.
 ## Stand
 
 One collector replica is the point of a ceiling run. `local` already pins `collector.replicas: 1`; on `cluster`
-override it per run:
+override it per run, through `STAND_SET=profiler.collector.replicas=1` with `make svt-run`, which applies the stand
+itself, or for a laptop run:
 
 ```bash
 cd tools/load-generator/deploy
@@ -36,6 +37,7 @@ CLI"):
 cd tools/load-generator
 make svt-run SPEC=specs/t2-bytes.yaml ENV=local RUN_IMAGE=qubership-profiler-load-generator:dev
 make fetch-run TESTID=<the test ID svt-run printed>
+helm uninstall load-run-<the test ID> -n profiler-load   # the run's release, once the artifacts are copied
 ```
 
 From a laptop, the runner takes ready URLs and never manages port-forwards:
@@ -59,7 +61,8 @@ other axes from it by changing only the workload block:
 ```bash
 cd tools/load-generator
 cp specs/t2-bytes.yaml /tmp/run.yaml   # set images (digests), values snapshot, levels
-make svt-run SPEC=/tmp/run.yaml ENV=cluster        # or, from a laptop: go run ./runner -spec /tmp/run.yaml
+make svt-run SPEC=/tmp/run.yaml ENV=cluster STAND_SET=profiler.collector.replicas=1
+# or, from a laptop: go run ./runner -spec /tmp/run.yaml -namespace profiler-load
 ```
 
 The run directory (`runs/<ts>-t2-bytes/`) holds the frozen spec, `steps.jsonl`, the exported series, the CPU/heap/
@@ -100,6 +103,7 @@ the runner to dedicated nodes and size it with several CPUs before trusting any 
 1. Fresh `testid` (`make svt-run` generates one); the k6 deployment env matches the spec's workload block (`make
    svt-run` applies it from the spec).
 2. Images pinned by digest in the spec; Helm values snapshot saved next to it.
-3. `make svt-run SPEC=...`, or port-forwards up and `go run ./runner -spec ...`.
+3. `make svt-run SPEC=...` (`STAND_SET=profiler.collector.replicas=1` on `cluster`), or port-forwards up and
+   `go run ./runner -spec ... -namespace profiler-load`.
 4. After the run: `result.json` verdict, `steps.jsonl` sanity (confirmed timestamps, generator shares), dashboards
    (`k6-load-generator`, `profiler-ingest`, `profiler-backpressure`, `profiler-pipeline`) over the run window.

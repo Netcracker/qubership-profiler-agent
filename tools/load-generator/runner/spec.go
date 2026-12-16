@@ -279,12 +279,16 @@ var detectorKinds = map[string]bool{
 
 // LoadSpec reads and validates a run spec.
 // specOverrides are settings given next to the spec file. The runner Job
-// passes the generated test ID and the in-cluster endpoints this way, so one
-// spec serves a laptop run and an in-cluster run.
+// passes the generated test ID, the stand's values snapshot, and the
+// in-cluster endpoints this way, so one spec serves a laptop run and an
+// in-cluster run.
 type specOverrides struct {
 	// TestID replaces run.testid when set.
 	TestID string
-	// Endpoints fill the endpoints the spec leaves empty; the spec wins.
+	// HelmValues replaces helmValues when set.
+	HelmValues string
+	// Endpoints replace the spec's endpoints when set: a spec written for
+	// a laptop names port-forwards, which do not exist in the Job.
 	K6, VM, Collector, Toxiproxy string
 }
 
@@ -301,18 +305,16 @@ func loadSpec(path string, o specOverrides) (*Spec, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if o.TestID != "" {
-		s.Run.TestID = o.TestID
-	}
 	for _, e := range []struct {
-		field *string
-		def   string
+		field    *string
+		override string
 	}{
+		{&s.Run.TestID, o.TestID}, {&s.HelmValues, o.HelmValues},
 		{&s.Endpoints.K6, o.K6}, {&s.Endpoints.VM, o.VM},
 		{&s.Endpoints.Collector, o.Collector}, {&s.Endpoints.Toxiproxy, o.Toxiproxy},
 	} {
-		if *e.field == "" {
-			*e.field = e.def
+		if e.override != "" {
+			*e.field = e.override
 		}
 	}
 	return &s, s.validate()
@@ -351,12 +353,19 @@ func (s *Spec) expandTestID() {
 	}
 }
 
+// testIDPattern is what a ConfigMap key allows, minus the ".json" suffix the
+// fault registry adds.
+var testIDPattern = regexp.MustCompile(`^[-._a-zA-Z0-9]{1,200}$`)
+
 func (s *Spec) validate() error {
 	switch {
 	case s.Run.Name == "":
 		return fmt.Errorf("run.name is required")
 	case s.Run.TestID == "":
 		return fmt.Errorf("run.testid is required — the unique run label keeps VM series of different runs apart")
+	case !testIDPattern.MatchString(s.Run.TestID):
+		// The test ID names the run's key in the fault registry ConfigMap.
+		return fmt.Errorf("run.testid %q may hold only letters, digits, '-', '_', and '.'", s.Run.TestID)
 	case s.Endpoints.K6 == "" || s.Endpoints.VM == "" || s.Endpoints.Collector == "":
 		return fmt.Errorf("endpoints.k6, endpoints.vm, and endpoints.collector are all required " +
 			"(in the spec, or from the runner Job's RUNNER_*_URL environment)")

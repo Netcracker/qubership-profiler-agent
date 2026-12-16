@@ -17,7 +17,7 @@
 {{- with $workload }}
 {{- if hasKey . "profile" }}
 {{- $profile = .profile }}
-{{- $knobs = .overrides | default dict }}
+{{- $knobs = . | get "overrides" (dict) }}
 {{- else }}
 {{- $profile = "" }}
 {{- $knobs = . }}

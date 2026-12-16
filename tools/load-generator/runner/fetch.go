@@ -11,8 +11,8 @@ import (
 
 // runFetch is `runner fetch`: it copies the artifacts of one run from the
 // artifacts bucket into the local runs directory, where the reports expect
-// them. The S3_* variables name the bucket and its credentials, as for the
-// runner Job; make fetch-run sets them through a port-forward.
+// them. The ARTIFACTS_S3_* variables name the bucket and its credentials, as
+// for the runner Job; make fetch-run sets them through a port-forward.
 func runFetch(args []string) {
 	fs := flag.NewFlagSet("fetch", flag.ExitOnError)
 	testid := fs.String("testid", "", "test ID of the run to fetch (required)")
@@ -26,7 +26,7 @@ func runFetch(args []string) {
 	defer stop()
 	store, err := newMinioStoreFromEnv(ctx)
 	if err == nil && store == nil {
-		err = fmt.Errorf("S3_ENDPOINT is not set; point it at the stand's object store")
+		err = fmt.Errorf("ARTIFACTS_S3_ENDPOINT is not set; point it at the stand's object store")
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner fetch: %v\n", err)

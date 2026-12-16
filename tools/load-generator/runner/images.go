@@ -20,6 +20,10 @@ type runningImage struct {
 	Container string `json:"container"`
 	Image     string `json:"image"`
 	ImageID   string `json:"imageID"`
+	// Running is false for a container that has exited or not started yet,
+	// such as one of a finished Job's pod: it proves nothing about what the
+	// stand runs now.
+	Running bool `json:"running"`
 }
 
 // standImages lists the containers of every pod in the stand namespace,
@@ -32,7 +36,8 @@ func standImages(ctx context.Context, st *stand) ([]runningImage, error) {
 	var out []runningImage
 	for _, p := range pods.Items {
 		for _, c := range p.Status.ContainerStatuses {
-			out = append(out, runningImage{Pod: p.Name, Container: c.Name, Image: c.Image, ImageID: c.ImageID})
+			out = append(out, runningImage{Pod: p.Name, Container: c.Name, Image: c.Image, ImageID: c.ImageID,
+				Running: c.State.Running != nil})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -45,8 +50,8 @@ func standImages(ctx context.Context, st *stand) ([]runningImage, error) {
 }
 
 // checkPinnedImages refuses the run when a spec image pinned by digest
-// (name@sha256:...) does not run in the stand. Entries without a digest
-// are labels and are only archived.
+// (name@sha256:...) does not run in the stand: only running containers
+// count. Entries without a digest are labels and are only archived.
 func checkPinnedImages(pinned map[string]string, running []runningImage) error {
 	keys := make([]string, 0, len(pinned))
 	for k := range pinned {
@@ -60,13 +65,16 @@ func checkPinnedImages(pinned map[string]string, running []runningImage) error {
 		}
 		found := false
 		for _, r := range running {
+			if !r.Running {
+				continue
+			}
 			if strings.HasSuffix(r.ImageID, "@"+digest) || r.ImageID == digest {
 				found = true
 				break
 			}
 		}
 		if !found {
-			return fmt.Errorf("images.%s pins %s, but no pod in the stand runs it; see images.json in the run "+
+			return fmt.Errorf("images.%s pins %s, but no running container in the stand has it; see images.json in the run "+
 				"directory for what runs", key, pinned[key])
 		}
 	}

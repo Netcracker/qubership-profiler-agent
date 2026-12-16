@@ -26,35 +26,36 @@ func main() {
 		runFetch(os.Args[2:])
 		return
 	}
-	specPath := flag.String("spec", "", "run spec YAML (required)")
-	revertFaults := flag.Bool("revert-faults", false, "revert stale fault state left by dead runs (skips the run holding the stand lease), then exit")
-	testid := flag.String("testid", "", "replaces run.testid; make svt-run passes a generated one")
-	namespace := flag.String("namespace", "", "stand namespace holding the lease and the fault registry; default POD_NAMESPACE, then the kubeconfig namespace")
-	flag.Parse()
-	st, err := newStand(*namespace)
+	if len(os.Args) > 1 && os.Args[1] == "stand-free" {
+		runStandFree(os.Args[2:])
+		return
+	}
+	f, _ := parseRunFlags(flag.CommandLine, os.Args[1:]) // ExitOnError: a bad flag exits 2
+	st, err := newStand(f.namespace)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: %v\n", err)
 		os.Exit(2)
 	}
-	if *revertFaults {
+	if f.revertFaults {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
-		runRevertFaults(ctx, st)
+		runRevertFaults(ctx, st, f.toxiproxy)
 		return
 	}
-	if *specPath == "" {
+	if f.specPath == "" {
 		fmt.Fprintln(os.Stderr, "runner: -spec is required; see doc/run-orchestration.md")
 		os.Exit(2)
 	}
 
-	// The runner Job points the run at the stand's services; a spec that
-	// names an endpoint keeps it.
-	spec, err := loadSpec(*specPath, specOverrides{
-		TestID:    *testid,
-		K6:        os.Getenv("RUNNER_K6_URL"),
-		VM:        os.Getenv("RUNNER_VM_URL"),
-		Collector: os.Getenv("RUNNER_COLLECTOR_URL"),
-		Toxiproxy: os.Getenv("RUNNER_TOXIPROXY_URL"),
+	// The runner Job points the run at the stand's services, whatever
+	// endpoints the spec names for a laptop.
+	spec, err := loadSpec(f.specPath, specOverrides{
+		TestID:     f.testid,
+		HelmValues: f.helmValues,
+		K6:         os.Getenv("RUNNER_K6_URL"),
+		VM:         os.Getenv("RUNNER_VM_URL"),
+		Collector:  os.Getenv("RUNNER_COLLECTOR_URL"),
+		Toxiproxy:  os.Getenv("RUNNER_TOXIPROXY_URL"),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: %v\n", err)
@@ -71,7 +72,7 @@ func main() {
 	fmt.Printf("runner: run bound %s\n", spec.maxDuration())
 
 	startedAt := time.Now()
-	art, err := newArtifacts(spec, *specPath, startedAt)
+	art, err := newArtifacts(spec, f.specPath, startedAt)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: %v\n", err)
 		os.Exit(1)
@@ -96,9 +97,15 @@ func main() {
 		baselines: map[string]float64{},
 	}
 	res, err := r.Run(ctx)
+	// The final sync runs after the run has scaled the fleet down and
+	// released the stand. Nothing retries it, so a failure fails the runner.
+	syncErr := art.finalSync()
+	if syncErr != nil {
+		fmt.Fprintf(os.Stderr, "runner: %v; the complete run directory is %s, on storage that goes with the pod\n",
+			syncErr, art.dir)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: aborted: %v\n", err)
-		art.sync() // keep what the aborted run produced
 		os.Exit(1)
 	}
 	fmt.Printf("runner: %s — verdict %s", spec.Run.Name, res.Verdict)
@@ -106,7 +113,30 @@ func main() {
 		fmt.Printf(", ceiling %d VUs (saturated at %d: %v)", res.CeilingLevel, res.SaturatedLevel, res.FiringDetectors)
 	}
 	fmt.Println()
-	if res.Verdict == "invalid" {
+	if res.Verdict == "invalid" || syncErr != nil {
 		os.Exit(1)
 	}
+}
+
+// runFlags are the flags of a run and of -revert-faults.
+type runFlags struct {
+	specPath, testid, helmValues, namespace, toxiproxy string
+	revertFaults                                       bool
+}
+
+// parseRunFlags registers the run flags on fs and parses args. The runner
+// Job's command goes through the same parser in the tests.
+func parseRunFlags(fs *flag.FlagSet, args []string) (runFlags, error) {
+	var f runFlags
+	fs.StringVar(&f.specPath, "spec", "", "run spec YAML (required)")
+	fs.BoolVar(&f.revertFaults, "revert-faults", false,
+		"revert stale fault state left by dead runs, then exit; refuses while a run holds the stand lease")
+	fs.StringVar(&f.toxiproxy, "toxiproxy", os.Getenv("RUNNER_TOXIPROXY_URL"),
+		"toxiproxy API for -revert-faults; default RUNNER_TOXIPROXY_URL, then the URL each registry entry recorded")
+	fs.StringVar(&f.testid, "testid", "", "replaces run.testid; make svt-run passes a generated one")
+	fs.StringVar(&f.helmValues, "helm-values", "", "replaces helmValues; the runner Job passes the snapshot make svt-run took")
+	fs.StringVar(&f.namespace, "namespace", "",
+		"stand namespace holding the lease and the fault registry; default POD_NAMESPACE, then the kubeconfig namespace")
+	err := fs.Parse(args)
+	return f, err
 }

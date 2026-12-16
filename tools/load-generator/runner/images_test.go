@@ -23,6 +23,7 @@ func standWithCollector(t *testing.T) *stand {
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
 			Name: "collector", Image: "ghcr.io/netcracker/profiler-backend:main",
 			ImageID: "ghcr.io/netcracker/profiler-backend@" + collectorDigest,
+			State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 		}}},
 	}, metav1.CreateOptions{})
 	require.NoError(t, err)
@@ -47,4 +48,24 @@ func TestRecordImagesRefusesAPinThatDoesNotRun(t *testing.T) {
 	pinned := map[string]string{"backend": "profiler-backend@sha256:2222222222222222222222222222222222222222222222222222222222222222"}
 	err := recordImages(context.Background(), standWithCollector(t), pinned, t.TempDir())
 	require.ErrorContains(t, err, "images.backend pins")
+}
+
+func TestRecordImagesIgnoresAFinishedContainer(t *testing.T) {
+	st := fakeStand()
+	// A retained Job of an older release is the only pod with the digest.
+	_, err := st.client.CoreV1().Pods(st.namespace).Create(context.Background(), &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "old-job-x7k2p", Namespace: st.namespace},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "runner", ImageID: "ghcr.io/netcracker/profiler-backend@" + collectorDigest,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+		}}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	dir := t.TempDir()
+	err = recordImages(context.Background(), st, map[string]string{"backend": "profiler-backend@" + collectorDigest}, dir)
+	require.ErrorContains(t, err, "no running container")
+
+	raw, err := os.ReadFile(filepath.Join(dir, "images.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"running": false`, "images.json still lists the finished container")
 }

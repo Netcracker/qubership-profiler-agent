@@ -20,7 +20,29 @@ tests:
           value: Never
       - equal:
           path: spec.template.spec.containers[0].command
-          value: [runner, -spec, /etc/load-run/spec/spec.yaml, -testid, t2-bytes-20261215t120000z, -outputs, /work/runs]
+          value: [runner, -spec, /etc/load-run/spec/spec.yaml, -testid, t2-bytes-20261215t120000z, -helm-values, /etc/load-run/spec/values-snapshot.yaml]
+      - notExists:
+          path: spec.activeDeadlineSeconds
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 300
+
+  - it: takes a deadline when one is set
+    set:
+      activeDeadlineSeconds: 108000
+    asserts:
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 108000
+
+  - it: passes extra environment to the runner and its checker
+    set:
+      checkerEnv:
+        S3_BUCKET: profiler-data
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_BUCKET, value: profiler-data}
 
   - it: takes a full image reference
     set:
@@ -48,6 +70,9 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: ARTIFACTS_S3_BUCKET, value: load-runs}
+      - notContains:
+          path: spec.template.spec.containers[0].env
           content: {name: S3_BUCKET, value: load-runs}
       - contains:
           path: spec.template.spec.volumes
@@ -59,7 +84,7 @@ tests:
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env
-          content: {name: S3_BUCKET, value: load-runs}
+          content: {name: ARTIFACTS_S3_BUCKET, value: load-runs}
       - lengthEqual:
           path: spec.template.spec.volumes
           count: 2

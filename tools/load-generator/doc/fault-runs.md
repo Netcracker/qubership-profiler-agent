@@ -66,8 +66,9 @@ timers.
    windows.
 
 A crashed or SIGKILL-ed runner cannot leave the stand faulted: the next preflight (or a manual
-`go run ./runner -revert-faults -namespace profiler-load`) restores scaled-down replicas and deletes leftover toxics,
-skipping state owned by the run that holds the stand lease.
+`go run ./runner -revert-faults -namespace profiler-load`) restores scaled-down replicas and deletes leftover toxics.
+Recovery runs only under the stand Lease, so the manual command refuses while a run holds it. Give it `-toxiproxy`
+when the dead runner reached toxiproxy through a port-forward that is gone.
 
 ## What each spec probes
 

@@ -58,7 +58,10 @@ func newArtifacts(spec *Spec, specPath string, startedAt time.Time) (*artifacts,
 
 func (a *artifacts) pprofDir() string { return filepath.Join(a.dir, "pprof") }
 
-func (a *artifacts) appendStep(rec stepRecord) error {
+// appendStep records one step and syncs the run directory. The sync is
+// bounded by ctx, so a cancelled run stops uploading and scales the fleet
+// down first; a failed sync is retried by the next one.
+func (a *artifacts) appendStep(ctx context.Context, rec stepRecord) error {
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -69,23 +72,33 @@ func (a *artifacts) appendStep(rec stepRecord) error {
 	if err := a.steps.Sync(); err != nil {
 		return err
 	}
-	a.sync()
+	if err := a.sync(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "runner: artifact sync, retried at the next step: %v\n", err)
+	}
 	return nil
 }
 
 // sync copies the run directory to the object store when one is set. Syncing
-// after every step bounds what a lost pod loses to the current step. A failed
-// upload is reported and the run goes on: the local files are complete, and
-// the next sync retries what is missing.
-func (a *artifacts) sync() {
+// after every step bounds what a lost pod loses to the steps since the last
+// successful sync. A failed upload during the run is reported and the run
+// goes on: the local files are complete, and the next sync retries what is
+// missing.
+func (a *artifacts) sync(ctx context.Context) error {
 	if a.sink == nil {
-		return
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
-	if err := a.sink.sync(ctx, a.dir); err != nil {
-		fmt.Fprintf(os.Stderr, "runner: artifact sync: %v\n", err)
+	return a.sink.sync(ctx, a.dir)
+}
+
+// finalSync is the last sync, after the run has left the stand. Nothing
+// retries it, so its error is the caller's to report.
+func (a *artifacts) finalSync() error {
+	if err := a.sync(context.Background()); err != nil {
+		return fmt.Errorf("artifact sync: %w", err)
 	}
+	return nil
 }
 
 // exportSeries archives every named query over the whole run window.
@@ -104,6 +117,8 @@ func (a *artifacts) exportSeries(ctx context.Context, vm *vmClient, queries map[
 	return nil
 }
 
+// writeResult writes result.json and closes the step log. The final sync is
+// left to the caller, after the run has released the stand.
 func (a *artifacts) writeResult(res runResult) error {
 	raw, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
@@ -112,9 +127,7 @@ func (a *artifacts) writeResult(res runResult) error {
 	if err := os.WriteFile(filepath.Join(a.dir, "result.json"), raw, 0o644); err != nil {
 		return err
 	}
-	err = a.steps.Close()
-	a.sync()
-	return err
+	return a.steps.Close()
 }
 
 func copyFile(src, dst string) error {

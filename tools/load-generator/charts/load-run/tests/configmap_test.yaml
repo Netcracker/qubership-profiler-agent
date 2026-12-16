@@ -16,6 +16,19 @@ tests:
             run:
               name: t2-bytes
 
+  - it: carries the values snapshot
+    set:
+      spec: "run: {}"
+      valuesSnapshot: |
+        collector:
+          replicas: 1
+    asserts:
+      - equal:
+          path: data["values-snapshot.yaml"]
+          value: |
+            collector:
+              replicas: 1
+
   - it: requires the spec
     asserts:
       - failedTemplate:

@@ -10,6 +10,10 @@ testid: ""
 # Required: the run spec, as YAML text (--set-file spec=specs/t2-bytes.yaml).
 spec: ""
 
+# The backend release's values, archived with the run in place of the spec's
+# helmValues file; make svt-run passes helm get values --all.
+valuesSnapshot: ""
+
 image:
   repository: ghcr.io/netcracker/qubership-profiler-load-generator
   tag: main
@@ -45,9 +49,17 @@ artifacts:
   existingSecret: ""
 
 # A backstop for a runner that hangs outside its own run bound (the runner
-# cancels itself at the bound the spec implies).
-activeDeadlineSeconds: 86400
+# cancels itself at the bound the spec implies). make svt-run sets it from
+# SVT_HOURS; empty leaves the Job without a deadline.
+activeDeadlineSeconds: ""
 ttlSecondsAfterFinished: 604800
+terminationGracePeriodSeconds: 300
+
+# Extra environment for the runner and the checker it supervises, for what
+# the runner does not take from the stand: the backend's S3_* for a checker
+# with -s3, for example. The PROFILER_RETENTION_* TTLs come from the stand's
+# pods.
+checkerEnv: {}
 
 resources:
   requests: {cpu: 100m, memory: 128Mi}

@@ -7,3 +7,6 @@ metadata:
 data:
   spec.yaml: |
     {{- required "spec is required: --set-file spec=<path to the run spec>" .Values.spec | nindent 4 }}
+  # The runner archives it as the run's values-snapshot.yaml.
+  values-snapshot.yaml: |
+    {{- .Values.valuesSnapshot | default "# No snapshot: make svt-run passes helm get values of the backend release." | nindent 4 }}

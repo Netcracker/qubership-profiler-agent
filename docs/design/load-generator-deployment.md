@@ -243,37 +243,44 @@ securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
 ### 8.2 Runner Job
 
 - `command: [runner, -spec, /run/spec.yaml]`. The ConfigMap mounts at `/run`.
-- Endpoints default to in-cluster service DNS: the k6 Service, `vmsingle-k8s.<monitoring>`, and the collector's
-  internal port through the headless Service. The spec `endpoints:` block becomes optional and overrides the
-  defaults.
+- Endpoints come from in-cluster service DNS: the k6 Service, `vmsingle-k8s.<monitoring>`, and the collector's
+  internal port through the headless Service. They replace the spec's `endpoints:` block, which names a laptop's
+  port-forwards; the block stays for laptop runs.
+- `make svt-run` passes the backend release's values (`helm get values --all`) to the Job, which archives them as
+  `values-snapshot.yaml` in place of the spec's `helmValues` file.
 - The runner substitutes `$TESTID` in detector, context, and guard queries, so specs stop repeating the test ID.
 - `images:` becomes optional. The runner records the image digests from the running pods' `containerStatuses`
   `imageID` and refuses the run if the spec pins a digest that differs.
 - The checker, when the spec has a `checker:` block (an argument list), runs as a child process of the runner. The
   runner sends it SIGINT as soon as the hold ends, collects its verdict into `result.json`, and a checker violation
   fails the run. This replaces the manual "stop the checker when the runner exits" step and removes the post-run
-  false positives that step guards against. The Job mounts the backend's S3 Secret, so `-s3` reads the same
-  credentials the collector uses.
+  false positives that step guards against. The checker inherits the `PROFILER_RETENTION_*` values of the stand's
+  pods, so marker TTLs follow the stand's retention. The runner's artifact store reads `ARTIFACTS_S3_*`, so the
+  checker's `S3_*` stay free for the backend's bucket; the chart's `checkerEnv` sets them for `-s3`.
 - RBAC (namespaced Role): pods `get`/`list`/`watch`/`delete`; `deployments/scale` and
   `statefulsets/scale` `get`/`update`/`patch`; Leases and ConfigMaps `get`/`create`/`update`/`delete`.
   Nothing cluster-scoped.
 - The runner bounds itself by the spec (preflight, each level and profiling hold at its maximum, plus 15 minutes)
   and cancels the run past it, which still scales the fleet to 0, reverts faults, and releases the Lease. The Job's
-  `activeDeadlineSeconds` stays a backstop for a runner that hangs outside that bound.
+  `activeDeadlineSeconds` stays a backstop for a runner that hangs outside that bound; `make svt-run` sets it and the
+  k6 fleet's `DURATION` from `SVT_HOURS`.
 
 ### 8.3 State
 
 | State | Today | In-cluster |
 | --- | --- | --- |
-| Stand lock | `runs/.stand-lock` file, TTL 90 s | Lease `load-stand`, `holderIdentity = testid`, same TTL and renew cadence |
+| Stand lock | `runs/.stand-lock` file, TTL 90 s | Lease `load-stand`, `holderIdentity = <testid>/<attempt>`, same TTL and renew cadence |
 | Active faults | `runs/.active-faults/<testid>.json` | ConfigMap `load-active-faults`, one key per test ID |
 | Artifacts | `runs/<started>-<name>/` on the laptop | written to an `emptyDir`, synced to `s3://load-runs/<started>-<name>/` after every step and at exit |
 
 The Lease and the ConfigMap are the only backend: laptop mode reaches them through kubeconfig, so there is one
-implementation and one recovery path. `runner -revert-faults` keeps its semantics against the ConfigMap.
+implementation and one recovery path. Recovery runs only under the Lease: preflight reverts every entry, an earlier
+attempt of the same test ID included, and `runner -revert-faults` takes the Lease and refuses while a run holds it.
+A runner that cannot renew the Lease for 60 s stops the run before another runner can take the stand.
 
-Artifacts use the stand's S3 endpoint and the existing `libs/s3` client. Syncing after every step bounds what a lost
-pod loses to the current step. `make fetch-run TESTID=<id>` (`runner fetch`, port-forward to the S3 endpoint)
+Artifacts use the stand's S3 endpoint and the existing `libs/s3` client. The sync after every step is best effort and
+retried by the next one, so a lost pod loses the steps since the last successful sync; a failed final sync fails the
+runner. `make fetch-run TESTID=<id>` (`runner fetch`, port-forward to the S3 endpoint)
 copies a run back into `tools/load-generator/runs/`, where the report links expect it.
 
 ## 9. Entry points
