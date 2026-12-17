@@ -34,7 +34,7 @@
     "@testing-library/user-event": "14.6.15",
     "@types/d3-selection": "3.0.14",
     "@types/node": "26.6.12",
-    "@types/react": "19.3.3",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@types/vkbeautify": "0.99.4",
     "@vitejs/plugin-react": "6.3.1",
