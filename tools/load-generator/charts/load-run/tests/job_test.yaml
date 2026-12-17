@@ -66,6 +66,28 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: S3_SECRET_KEY_FILE, value: /etc/load-run/s3/secret-key}
 
+  - it: drops a default key file when checkerEnv sets the inline key
+    set:
+      checkerEnv:
+        S3_ACCESS_KEY: checker-access
+        S3_SECRET_KEY_FILE: /etc/checker/secret-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_ACCESS_KEY, value: checker-access}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_ACCESS_KEY_FILE, value: /etc/load-run/s3/access-key}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_SECRET_KEY_FILE, value: /etc/checker/secret-key}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_SECRET_KEY_FILE, value: /etc/load-run/s3/secret-key}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ARTIFACTS_S3_ACCESS_KEY_FILE, value: /etc/load-run/s3/access-key}
+
   - it: mounts the S3 Secret for the checker when artifacts are off
     set:
       artifacts.enabled: false

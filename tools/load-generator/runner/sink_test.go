@@ -118,6 +118,9 @@ func TestArtifactsS3EnvIgnoresTheCheckersS3(t *testing.T) {
 	t.Setenv("ARTIFACTS_S3_BUCKET", "load-runs")
 	t.Setenv("ARTIFACTS_S3_ACCESS_KEY_FILE", access)
 	t.Setenv("ARTIFACTS_S3_SECRET_KEY_FILE", secret)
+	// An inline key from the shell next to the file would fail Params.
+	unsetEnv(t, "ARTIFACTS_S3_ACCESS_KEY")
+	unsetEnv(t, "ARTIFACTS_S3_SECRET_KEY")
 
 	env, err := artifactsS3Env()
 	require.NoError(t, err)

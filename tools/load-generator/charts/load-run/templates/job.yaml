@@ -80,7 +80,10 @@ spec:
                   "S3_BUCKET" $s3.bucket
                   "S3_ACCESS_KEY_FILE" "/etc/load-run/s3/access-key"
                   "S3_SECRET_KEY_FILE" "/etc/load-run/s3/secret-key" }}
-            {{- if not (hasKey $.Values.checkerEnv $name) }}
+            {{- /* An inline S3_ACCESS_KEY in checkerEnv also replaces the
+                   default S3_ACCESS_KEY_FILE: the checker refuses both. */}}
+            {{- $inline := trimSuffix "_FILE" $name }}
+            {{- if not (or (hasKey $.Values.checkerEnv $name) (hasKey $.Values.checkerEnv $inline)) }}
             - name: {{ $name }}
               value: {{ $value | quote }}
             {{- end }}
