@@ -23,7 +23,7 @@ constant:
 # The image CI publishes. deployment.image, when set, replaces it.
 image:
   repository: ghcr.io/netcracker/qubership-profiler-load-generator
-  tag: main@sha256:41a23cb6fe77521c4729852f3f0eb0708c43b13771282ffcc56ba6983949288c
+  tag: main@sha256:6e7e226f4466789efb981dc40ea7176fc9b2ca5450af8a9778dce99638b82d92
   # Unset: Kubernetes picks it from the tag (Always for latest or no tag).
   pullPolicy: null
 
