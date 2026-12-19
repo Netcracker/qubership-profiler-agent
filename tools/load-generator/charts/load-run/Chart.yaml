@@ -1,0 +1,6 @@
+apiVersion: v2
+name: load-run
+description: One SVT run of the load-generator runner as a Kubernetes Job, with the RBAC it needs in the stand namespace
+type: application
+version: 0.1.0
+appVersion: "main"

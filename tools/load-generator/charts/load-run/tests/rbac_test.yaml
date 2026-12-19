@@ -1,0 +1,42 @@
+suite: runner RBAC
+templates:
+  - templates/role.yaml
+set:
+  testid: t2-x
+  spec: "run: {}"
+tests:
+  - it: grants the Lease, the fault registry, and the fault actions, namespaced
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: Role
+      - lengthEqual:
+          path: rules
+          count: 4
+      - contains:
+          path: rules
+          content:
+            apiGroups: [coordination.k8s.io]
+            resources: [leases]
+            verbs: [get, create, update, delete]
+      # The fault registry: read, create on the first fault, update after.
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [configmaps]
+            verbs: [get, create, update]
+      # Images and retention are read from the pods; pod-delete faults
+      # delete them and wait for READY.
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [pods]
+            verbs: [get, list, watch, delete]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [deployments/scale, statefulsets/scale]
+            verbs: [get, update, patch]

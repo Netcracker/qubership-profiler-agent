@@ -71,4 +71,11 @@ make gen-data NAMESPACE=profiler PODS_PER_VU=10           # a profile knob set o
 
 ### Load-testing runs
 
-See `doc/ceiling-runs.md` for the T2/T3 ceiling runbooks and `deploy/README.md` for bringing up the stand.
+```bash
+make stand-up ENV=local                                   # build, kind load, helmfile apply
+make svt-run SPEC=specs/t2-bytes.yaml ENV=local RUN_IMAGE=qubership-profiler-load-generator:dev
+make fetch-run TESTID=<the test ID svt-run printed>
+```
+
+`svt-run` runs the runner as a Job of `charts/load-run` in the stand namespace. See `doc/ceiling-runs.md` for the
+T2/T3 ceiling runbooks, `doc/run-orchestration.md` for the runner, and `deploy/README.md` for the stand.

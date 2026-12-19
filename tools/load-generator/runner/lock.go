@@ -1,116 +1,254 @@
 // Stand lock: one run per stand as a technical guarantee, not a convention
-// (doc/run-orchestration.md, "Stand lock"). A lease file under runs/ names
-// the running testid; a live foreign lease refuses the start, and the
-// preflight fault recovery never touches state owned by a live lease.
+// (doc/run-orchestration.md, "Stand lock"). The Lease load-stand in the stand
+// namespace names the attempt that holds the stand, as <testid>/<attempt>; any
+// live holder refuses the start, a retry under the same test ID included. Only
+// the holder reverts stale faults, so recovery never races a live run. The
+// Lease reads the same from a laptop through kubeconfig and from the runner
+// Job inside the cluster, so both share one lock.
 package main
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"strings"
+	"sync"
 	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
+	leaseName          = "load-stand"
 	leaseTTL           = 90 * time.Second
 	leaseRenewInterval = 30 * time.Second
+	// leaseRenewDeadline is how long the holder goes on without a successful
+	// renewal. Past it the lease may expire before the next try, so the run
+	// stops touching the stand: another runner can take the lease at the TTL.
+	leaseRenewDeadline = leaseTTL - leaseRenewInterval
+	leaseCallTimeout   = 10 * time.Second
 )
 
-type leaseFile struct {
-	TestID     string    `json:"testid"`
-	PID        int       `json:"pid"`
-	AcquiredAt time.Time `json:"acquiredAt"`
-	RenewedAt  time.Time `json:"renewedAt"`
-	TTLSec     float64   `json:"ttlSec"`
-}
+// leaseNow is the clock of the lease; tests replace it.
+var leaseNow = time.Now
 
-func (l leaseFile) live(now time.Time) bool {
-	return now.Before(l.RenewedAt.Add(time.Duration(l.TTLSec * float64(time.Second))))
-}
+// errLeaseTaken is the renewal finding the lease held by someone else.
+var errLeaseTaken = errors.New("lease taken over")
 
 type standLock struct {
-	path   string
-	testid string
-	cancel context.CancelFunc
+	st       *stand
+	identity string
+	acquired time.Time
+	// ctx ends when the run must stop driving the stand: the lease was taken
+	// over or went unrenewed past leaseRenewDeadline. context.Cause says which.
+	ctx  context.Context
+	lose context.CancelCauseFunc
+	stop chan struct{}
+	done chan struct{}
+
+	mu          sync.Mutex
+	lastRenewed time.Time
+	lost        error
 }
 
-func lockPath(outputs string) string { return filepath.Join(outputs, ".stand-lock") }
-
-// readLease returns the current lease, or nil when none exists.
-func readLease(outputs string) (*leaseFile, error) {
-	raw, err := os.ReadFile(lockPath(outputs))
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var l leaseFile
-	if err := json.Unmarshal(raw, &l); err != nil {
-		return nil, fmt.Errorf("%s: %w", lockPath(outputs), err)
-	}
-	return &l, nil
+// leaseIdentity names one attempt of a run: two runners started with the
+// same test ID still hold different identities.
+func leaseIdentity(testid string) string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return testid + "/" + hex.EncodeToString(b)
 }
 
-// acquireStandLock takes the lease and renews it in the background until
-// release. A live foreign lease is a refusal — the caller must not proceed
-// and must not run fault recovery.
-func acquireStandLock(ctx context.Context, outputs, testid string) (*standLock, error) {
-	if err := os.MkdirAll(outputs, 0o755); err != nil {
-		return nil, err
+// leaseTestID returns the test ID part of a holder identity.
+func leaseTestID(identity string) string {
+	id, _, _ := strings.Cut(identity, "/")
+	return id
+}
+
+// leaseHolder returns the holder of a live lease, or "" when the lease has
+// expired or names nobody.
+func leaseHolder(l *coordinationv1.Lease, now time.Time) string {
+	s := l.Spec
+	if s.HolderIdentity == nil || s.RenewTime == nil || s.LeaseDurationSeconds == nil {
+		return ""
 	}
-	cur, err := readLease(outputs)
+	if !now.Before(s.RenewTime.Add(time.Duration(*s.LeaseDurationSeconds) * time.Second)) {
+		return ""
+	}
+	return *s.HolderIdentity
+}
+
+// liveHolder returns the identity holding the stand, or "" when it is free.
+func (s *stand) liveHolder(ctx context.Context) (string, error) {
+	l, err := s.client.CoordinationV1().Leases(s.namespace).Get(ctx, leaseName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
 	if err != nil {
-		return nil, err
+		return "", fmt.Errorf("lease %s/%s: %w", s.namespace, leaseName, err)
 	}
-	now := time.Now()
-	if cur != nil && cur.live(now) && cur.TestID != testid {
-		return nil, fmt.Errorf("stand is locked by run %q (pid %d, renewed %s): one run per stand — wait for it or investigate its lease at %s",
-			cur.TestID, cur.PID, cur.RenewedAt.Format(time.RFC3339), lockPath(outputs))
+	return leaseHolder(l, leaseNow()), nil
+}
+
+func leaseSpec(identity string, acquired, renewed time.Time) coordinationv1.LeaseSpec {
+	ttl := int32(leaseTTL / time.Second)
+	acq, ren := metav1.NewMicroTime(acquired), metav1.NewMicroTime(renewed)
+	return coordinationv1.LeaseSpec{HolderIdentity: &identity, LeaseDurationSeconds: &ttl, AcquireTime: &acq, RenewTime: &ren}
+}
+
+// acquireStandLock takes the lease for a new attempt of testid and renews it
+// in the background until release. A live holder is a refusal: the caller
+// must not proceed and must not run fault recovery. The update carries the
+// resourceVersion it read, so of two runs starting at once only one gets the
+// lease. The returned lock's ctx derives from ctx and also ends when the
+// lease is lost.
+func acquireStandLock(ctx context.Context, st *stand, testid string) (*standLock, error) {
+	leases := st.client.CoordinationV1().Leases(st.namespace)
+	identity := leaseIdentity(testid)
+	callCtx, cancel := context.WithTimeout(ctx, leaseCallTimeout)
+	cur, err := leases.Get(callCtx, leaseName, metav1.GetOptions{})
+	cancel()
+	// The Lease is stamped after the read, not before it: a slow read must
+	// not leave a Lease that is already stale when it is written.
+	now := leaseNow()
+	callCtx, cancel = context.WithTimeout(ctx, leaseCallTimeout)
+	defer cancel()
+	switch {
+	case apierrors.IsNotFound(err):
+		_, err = leases.Create(callCtx, &coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Name: leaseName, Namespace: st.namespace},
+			Spec:       leaseSpec(identity, now, now),
+		}, metav1.CreateOptions{})
+	case err != nil:
+		return nil, fmt.Errorf("lease %s/%s: %w", st.namespace, leaseName, err)
+	default:
+		if holder := leaseHolder(cur, now); holder != "" {
+			return nil, fmt.Errorf("stand is locked by run %q (renewed %s): one run per stand; wait for it or "+
+				"inspect it with kubectl -n %s get lease %s -o yaml",
+				holder, cur.Spec.RenewTime.Format(time.RFC3339), st.namespace, leaseName)
+		}
+		cur.Spec = leaseSpec(identity, now, now)
+		_, err = leases.Update(callCtx, cur, metav1.UpdateOptions{})
 	}
-	l := &standLock{path: lockPath(outputs), testid: testid}
-	if err := l.write(now, now); err != nil {
-		return nil, err
+	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
+		return nil, fmt.Errorf("lease %s/%s changed while run %q took it: another run is starting; retry when it ends",
+			st.namespace, leaseName, testid)
 	}
-	renewCtx, cancel := context.WithCancel(ctx)
-	l.cancel = cancel
+	if err != nil {
+		return nil, fmt.Errorf("lease %s/%s: %w", st.namespace, leaseName, err)
+	}
+	// A write that returned this late leaves too little of the TTL to renew
+	// in: another runner may already see the Lease as expired.
+	if took := leaseNow().Sub(now); took >= leaseRenewDeadline {
+		return nil, fmt.Errorf("lease %s/%s: the write took %s, too close to the %s TTL; retry",
+			st.namespace, leaseName, took.Round(time.Second), leaseTTL)
+	}
+
+	lockCtx, lose := context.WithCancelCause(ctx)
+	l := &standLock{st: st, identity: identity, acquired: now, ctx: lockCtx, lose: lose,
+		stop: make(chan struct{}), done: make(chan struct{}), lastRenewed: now}
 	go func() {
-		acquired := now
+		defer close(l.done)
 		for {
 			select {
-			case <-renewCtx.Done():
+			case <-l.stop:
 				return
 			case <-time.After(leaseRenewInterval):
-				if err := l.write(acquired, time.Now()); err != nil {
-					fmt.Fprintf(os.Stderr, "runner: lease renewal: %v\n", err)
-				}
+				l.tick(leaseNow())
 			}
 		}
 	}()
 	return l, nil
 }
 
-func (l *standLock) write(acquired, renewed time.Time) error {
-	raw, err := json.MarshalIndent(leaseFile{
-		TestID: l.testid, PID: os.Getpid(),
-		AcquiredAt: acquired, RenewedAt: renewed, TTLSec: leaseTTL.Seconds(),
-	}, "", "  ")
+// tick renews the lease once and decides whether the run still owns the
+// stand. The renewal runs on its own context: a cancelled run keeps the
+// lease while it reverts its faults.
+func (l *standLock) tick(now time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), leaseCallTimeout)
+	defer cancel()
+	err := l.renew(ctx)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lost != nil {
+		return
+	}
+	switch {
+	case err == nil:
+		l.lastRenewed = now
+		return
+	case errors.Is(err, errLeaseTaken):
+		l.lost = err
+	case now.Sub(l.lastRenewed) >= leaseRenewDeadline:
+		l.lost = fmt.Errorf("lease %s/%s not renewed for %s: %w", l.st.namespace, leaseName,
+			now.Sub(l.lastRenewed).Round(time.Second), err)
+	default:
+		fmt.Fprintf(os.Stderr, "runner: lease renewal: %v\n", err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "runner: stopping the run: %v\n", l.lost)
+	l.lose(l.lost)
+}
+
+// lostErr returns why the run lost the stand, or nil while it holds it.
+func (l *standLock) lostErr() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lost
+}
+
+func (l *standLock) renew(ctx context.Context) error {
+	leases := l.st.client.CoordinationV1().Leases(l.st.namespace)
+	cur, err := leases.Get(ctx, leaseName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("lease %s/%s is gone: %w", l.st.namespace, leaseName, errLeaseTaken)
+	}
 	if err != nil {
 		return err
 	}
-	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
+	if h := cur.Spec.HolderIdentity; h == nil || *h != l.identity {
+		holder := "nobody"
+		if h != nil {
+			holder = *h
+		}
+		return fmt.Errorf("lease %s/%s is held by %s, not %s: %w",
+			l.st.namespace, leaseName, holder, l.identity, errLeaseTaken)
 	}
-	return os.Rename(tmp, l.path)
+	cur.Spec = leaseSpec(l.identity, l.acquired, leaseNow())
+	_, err = leases.Update(ctx, cur, metav1.UpdateOptions{})
+	if apierrors.IsConflict(err) {
+		return fmt.Errorf("lease %s/%s changed during renewal: %w", l.st.namespace, leaseName, errLeaseTaken)
+	}
+	return err
 }
 
-// release stops the renewal and removes the lease.
+// release stops the renewal and deletes the lease if this attempt still
+// holds it. It runs on the way out of a cancelled run, so it uses its own
+// context.
 func (l *standLock) release() {
-	if l.cancel != nil {
-		l.cancel()
+	select {
+	case <-l.stop:
+	default:
+		close(l.stop)
 	}
-	_ = os.Remove(l.path)
+	<-l.done
+	l.lose(context.Canceled)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	leases := l.st.client.CoordinationV1().Leases(l.st.namespace)
+	cur, err := leases.Get(ctx, leaseName, metav1.GetOptions{})
+	if err != nil || cur.Spec.HolderIdentity == nil || *cur.Spec.HolderIdentity != l.identity {
+		return
+	}
+	rv := cur.ResourceVersion
+	if err := leases.Delete(ctx, leaseName, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{ResourceVersion: &rv},
+	}); err != nil && !apierrors.IsNotFound(err) {
+		fmt.Fprintf(os.Stderr, "runner: lease release: %v\n", err)
+	}
 }

@@ -67,7 +67,7 @@ jobs:
 
       - name: helm unittest (load generator)
         # language=bash
-        run: helm unittest tools/load-generator/charts/cdt-load-generator
+        run: helm unittest tools/load-generator/charts/cdt-load-generator tools/load-generator/charts/load-run
 
       # kubeconform and promtool run via the docker fallbacks built into the
       # Make targets.

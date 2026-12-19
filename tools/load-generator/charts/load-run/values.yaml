@@ -1,0 +1,86 @@
+# One SVT run (docs/design/load-generator-deployment.md §8). make svt-run
+# installs a release per run with the spec and the generated test ID; the
+# runner takes the stand Lease, drives the k6 release, and syncs its
+# artifacts to S3.
+
+# Required: the test ID of the run. It names the Job and labels the k6
+# series; the k6 release must carry the same TESTID.
+testid: ""
+
+# Required: the run spec, as YAML text (--set-file spec=specs/t2-bytes.yaml).
+spec: ""
+
+# The backend release's values, archived with the run in place of the spec's
+# helmValues file; make svt-run passes helm get values --all.
+valuesSnapshot: ""
+
+image:
+  repository: ghcr.io/netcracker/qubership-profiler-load-generator
+  tag: main
+  pullPolicy: IfNotPresent
+  # A full reference that replaces repository and tag, e.g. a local build
+  # loaded into kind: qubership-profiler-load-generator:dev.
+  ref: ""
+
+# Endpoints the runner uses where the spec names none. Empty values point at
+# the stand's services in the release namespace.
+endpoints:
+  # k6 REST API of the write fleet (the k6 release, global.name cdt-loader).
+  k6: ""
+  # VictoriaMetrics HTTP API.
+  vm: ""
+  # The collector's internal port (/metrics, /debug/pprof) on replica 0.
+  collector: ""
+  # Toxiproxy API, for specs with toxics faults.
+  toxiproxy: ""
+monitoringNamespace: monitoring
+# Release name of profiler-backend, for the collector and S3 defaults.
+backendRelease: profiler-backend
+
+# Run artifacts go to this bucket of the stand's object store, with the
+# backend's S3 credentials. Disabled, they stay in the pod and are lost with it.
+artifacts:
+  enabled: true
+  # Empty: the stand's MinIO, http://minio.<release namespace>.svc:9000.
+  endpoint: ""
+  bucket: load-runs
+  # Secret with keys access-key and secret-key; empty: the backend's
+  # chart-managed <backendRelease>-s3.
+  existingSecret: ""
+
+# A backstop for a runner that hangs outside its own run bound (the runner
+# cancels itself at the bound the spec implies). make svt-run sets it from
+# SVT_HOURS; empty leaves the Job without a deadline.
+activeDeadlineSeconds: ""
+ttlSecondsAfterFinished: 604800
+terminationGracePeriodSeconds: 300
+
+# The backend's bucket as S3_* for a supervised checker with -s3, with the
+# credentials of the artifacts Secret. The runner itself reads only
+# ARTIFACTS_S3_*.
+checkerS3:
+  enabled: true
+  # Empty: the stand's MinIO, http://minio.<release namespace>.svc:9000.
+  endpoint: ""
+  bucket: profiler-data
+
+# Extra environment for the runner and the checker it supervises, for what
+# neither the stand nor checkerS3 provides. An S3_* entry here replaces the
+# one checkerS3 sets. The PROFILER_RETENTION_* TTLs come from the stand's
+# running pods.
+checkerEnv: {}
+
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: "1", memory: 512Mi}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile: {type: RuntimeDefault}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}

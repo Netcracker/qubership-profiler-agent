@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // fakeClock drives the scheduler deterministically: After() fires instantly
@@ -51,6 +60,8 @@ type fakeKube struct {
 	readyAfterPolls int
 	pendingPolls    int
 	deleteErr       error
+	// onSetScale runs before every SetScale takes effect.
+	onSetScale func()
 }
 
 func (k *fakeKube) key(ns, name string) string { return ns + "/" + name }
@@ -86,6 +97,9 @@ func (k *fakeKube) GetScale(ctx context.Context, ns, kind, name string) (int32, 
 }
 
 func (k *fakeKube) SetScale(ctx context.Context, ns, kind, name string, replicas int32) error {
+	if k.onSetScale != nil {
+		k.onSetScale()
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.replicas[k.key(ns, name)] = replicas
@@ -140,11 +154,24 @@ func testFaultRunner(t *testing.T, faults []FaultSpec, kube kubeFaults, toxi tox
 	log, err := newFaultLog(filepath.Join(dir, "faults.jsonl"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = log.Close() })
-	reg, err := openFaultRegistry(dir, "test-run")
+	reg, err := openFaultRegistry(context.Background(), fakeStand(), "test-run")
 	require.NoError(t, err)
 	clock := newFakeClock()
 	fr := newFaultRunner(faults, log, reg, kube, toxi, clock)
 	return fr, clock, dir
+}
+
+// fakeStand is a stand backed by an in-memory API server.
+func fakeStand() *stand {
+	return &stand{client: fake.NewClientset(), namespace: "load"}
+}
+
+// registryKeys lists the keys of the fault ConfigMap, nil when it is absent.
+func registryKeys(t *testing.T, st *stand) []string {
+	t.Helper()
+	ids, err := registeredRuns(context.Background(), st)
+	require.NoError(t, err)
+	return ids
 }
 
 func readEvents(t *testing.T, dir string) []faultEvent {
@@ -240,16 +267,34 @@ func TestScaleWritesRegistryBeforeActingAndRevertsAfter(t *testing.T) {
 		Expects:  []string{"refused-bytes"},
 	})
 	fr, clock, dir := testFaultRunner(t, []FaultSpec{f}, kube, nil)
+	// What the registry holds when the scale-down lands is what a runner
+	// killed right then leaves for recovery.
+	var atFirstScale []registryEntry
+	kube.onSetScale = func() {
+		if atFirstScale == nil {
+			reg, err := openFaultRegistry(context.Background(), fr.registry.st, "test-run")
+			require.NoError(t, err)
+			atFirstScale = reg.entries()
+		}
+	}
 	fr.start(context.Background(), clock.Now())
 	fr.wait()
 
 	require.NoError(t, fr.err())
 	assert.Equal(t, []string{"ns/minio=0", "ns/minio=1"}, kube.scaleLog, "scaled down, then reverted to the prior count")
+	require.Len(t, atFirstScale, 1, "the entry is persisted before the scale-down")
+	assert.Equal(t, int32(1), atFirstScale[0].PriorReplicas)
+	assert.Equal(t, FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"}, atFirstScale[0].Target)
+
+	// Recovery from that entry restores the prior count.
+	kube.scaleLog = nil
+	scaled, replicas := standWithScale(t, "ns", "minio", 0)
+	require.NoError(t, revertEntry(context.Background(), scaled, atFirstScale[0], ""))
+	assert.Equal(t, int32(1), *replicas, "recovery restores the prior replica count")
 	assert.Equal(t, []string{"scheduled", "started", "revert-started", "reverted"}, eventSeq(readEvents(t, dir), ""))
-	// The registry is empty again: the revert removed the entry (and the
-	// empty file disappears).
-	_, err := os.Stat(filepath.Join(activeFaultsDir(dir), "test-run.json"))
-	assert.True(t, os.IsNotExist(err), "a clean revert leaves no registry file")
+	// The registry is empty again: the revert removed the entry, and with it
+	// the run's key.
+	assert.Empty(t, registryKeys(t, fr.registry.st), "a clean revert leaves no registry key")
 }
 
 func TestToxicsCreatedAndRevertedByPrefix(t *testing.T) {
@@ -341,63 +386,97 @@ func TestExcludeFaultWindows(t *testing.T) {
 		"other signals keep every sample")
 }
 
-func TestRevertStaleFaultsSkipsLiveLease(t *testing.T) {
-	dir := t.TempDir()
-	// A dead run left a toxics entry; a live run holds the lease.
-	reg, err := openFaultRegistry(dir, "dead-run")
+// recordingProxy is a toxiproxy API that accepts every request and records
+// it as "<method> <path>".
+func recordingProxy(t *testing.T) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
+func addToxicsEntry(t *testing.T, st *stand, testid, faultID, proxy, url string) {
+	t.Helper()
+	reg, err := openFaultRegistry(context.Background(), st, testid)
 	require.NoError(t, err)
 	require.NoError(t, reg.add(registryEntry{
-		FaultID: "s3-slow", Action: "toxics",
-		Target: FaultTarget{Proxy: "s3"}, ToxicNames: []string{"s3-slow-0"},
-		ToxiproxyURL: "http://127.0.0.1:1", // unreachable: reverting it must FAIL, proving it was attempted
+		FaultID: faultID, Action: "toxics",
+		Target: FaultTarget{Proxy: proxy}, ToxicNames: []string{faultID + "-0"},
+		ToxiproxyURL: url,
 	}))
-	liveReg, err := openFaultRegistry(dir, "live-run")
-	require.NoError(t, err)
-	require.NoError(t, liveReg.add(registryEntry{
-		FaultID: "other", Action: "toxics",
-		Target: FaultTarget{Proxy: "agent"}, ToxicNames: []string{"other-0"},
-		ToxiproxyURL: "http://127.0.0.1:1",
-	}))
-
-	lock, err := acquireStandLock(context.Background(), dir, "live-run")
-	require.NoError(t, err)
-	defer lock.release()
-
-	// The dead run's entry is attempted (and fails on the unreachable
-	// endpoint); the live run's entry is never touched.
-	_, err = revertStaleFaults(context.Background(), dir)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "dead-run")
-	assert.NotContains(t, err.Error(), "live-run")
 }
 
-func TestStandLockRefusesForeignLiveLease(t *testing.T) {
-	dir := t.TempDir()
-	lock, err := acquireStandLock(context.Background(), dir, "run-a")
+func TestRevertFaultsRefusesWhileARunHoldsTheLease(t *testing.T) {
+	ctx := context.Background()
+	st := fakeStand()
+	proxy, seen := recordingProxy(t)
+	addToxicsEntry(t, st, "dead-run", "s3-slow", "s3", proxy.URL)
+	addToxicsEntry(t, st, "live-run", "agent-cut", "agent", proxy.URL)
+	live, err := acquireStandLock(ctx, st, "live-run")
 	require.NoError(t, err)
-	defer lock.release()
+	defer live.release()
 
-	_, err = acquireStandLock(context.Background(), dir, "run-b")
-	require.Error(t, err, "a live foreign lease refuses the start")
-	assert.Contains(t, err.Error(), "run-a")
-
-	// The same testid may re-acquire (a retried runner).
-	again, err := acquireStandLock(context.Background(), dir, "run-a")
-	require.NoError(t, err)
-	again.release()
+	_, err = revertFaultsUnderLease(ctx, st, "")
+	require.ErrorContains(t, err, "live-run", "recovery waits for the live run instead of racing it")
+	assert.Empty(t, seen(), "no toxic of the live run, or of anyone, is touched")
+	assert.Equal(t, []string{"dead-run", "live-run"}, registryKeys(t, st))
 }
 
-func TestStandLockExpiredLeaseIsTakeable(t *testing.T) {
-	dir := t.TempDir()
-	stale := leaseFile{TestID: "dead", PID: 1, AcquiredAt: time.Now().Add(-time.Hour),
-		RenewedAt: time.Now().Add(-time.Hour), TTLSec: 90}
-	raw, err := json.Marshal(stale)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(lockPath(dir), raw, 0o644))
+func TestRevertFaultsRevertsEveryEntryUnderTheLease(t *testing.T) {
+	ctx := context.Background()
+	st := fakeStand()
+	proxy, seen := recordingProxy(t)
+	addToxicsEntry(t, st, "dead-run", "s3-slow", "s3", proxy.URL)
+	addToxicsEntry(t, st, "other-run", "agent-cut", "agent", proxy.URL)
 
-	lock, err := acquireStandLock(context.Background(), dir, "run-b")
-	require.NoError(t, err, "an expired lease must not block the stand")
-	lock.release()
+	n, err := revertFaultsUnderLease(ctx, st, "")
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	assert.Equal(t, []string{"DELETE /proxies/s3/toxics/s3-slow-0", "DELETE /proxies/agent/toxics/agent-cut-0"}, seen())
+	assert.Empty(t, registryKeys(t, st), "the reverted runs' keys are gone")
+	holder, err := st.liveHolder(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, holder, "recovery releases the lease")
+}
+
+func TestPreflightRecoveryRevertsAnEarlierAttemptOfTheSameTestID(t *testing.T) {
+	ctx := context.Background()
+	st := fakeStand()
+	proxy, seen := recordingProxy(t)
+	// The first attempt of run-a died with a toxic in place.
+	addToxicsEntry(t, st, "run-a", "s3-slow", "s3", proxy.URL)
+
+	retry, err := acquireStandLock(ctx, st, "run-a")
+	require.NoError(t, err)
+	defer retry.release()
+	n, err := revertStaleFaults(retry.ctx, st, "")
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "a retry under the same test ID still reverts what the dead attempt left")
+	assert.Equal(t, []string{"DELETE /proxies/s3/toxics/s3-slow-0"}, seen())
+}
+
+func TestRevertUsesTheRecoveringRunnersToxiproxy(t *testing.T) {
+	ctx := context.Background()
+	st := fakeStand()
+	proxy, seen := recordingProxy(t)
+	// The dead runner reached toxiproxy through its own port-forward.
+	addToxicsEntry(t, st, "dead-run", "s3-slow", "s3", "http://127.0.0.1:1")
+
+	n, err := revertFaultsUnderLease(ctx, st, proxy.URL)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, []string{"DELETE /proxies/s3/toxics/s3-slow-0"}, seen())
 }
 
 func TestFaultLogLinesAreCompleteJSON(t *testing.T) {
@@ -455,4 +534,62 @@ func TestFaultSpecValidation(t *testing.T) {
 		Duration: duration(time.Minute)}
 	assert.Error(t, tox.validate(false), "toxics needs endpoints.toxiproxy")
 	assert.NoError(t, tox.validate(true))
+}
+
+var configMapsResource = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+
+func TestRegistryRetriesAConflictingUpdateAndKeepsTheOtherKey(t *testing.T) {
+	ctx := context.Background()
+	cs := fake.NewClientset()
+	st := &stand{client: cs, namespace: "load"}
+	_, err := cs.CoreV1().ConfigMaps("load").Create(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: faultsConfigMap, Namespace: "load"},
+		Data:       map[string]string{"run-a.json": "{}"},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	// Another run commits its key between our read and our first update.
+	conflicted := false
+	cs.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if conflicted {
+			return false, nil, nil
+		}
+		conflicted = true
+		cm, err := cs.Tracker().Get(configMapsResource, "load", faultsConfigMap)
+		require.NoError(t, err)
+		other := cm.(*corev1.ConfigMap).DeepCopy()
+		other.Data["run-b.json"] = "{}"
+		require.NoError(t, cs.Tracker().Update(configMapsResource, other, "load"))
+		return true, nil, apierrors.NewConflict(configMapsResource.GroupResource(), faultsConfigMap, nil)
+	})
+
+	reg, err := openFaultRegistry(ctx, st, "run-c")
+	require.NoError(t, err)
+	require.NoError(t, reg.add(registryEntry{FaultID: "s3-outage", Action: "scale"}))
+	assert.True(t, conflicted)
+	assert.Equal(t, []string{"run-a", "run-b", "run-c"}, registryKeys(t, st), "the retry keeps the key the other run wrote")
+}
+
+func TestRegistryRetriesALostCreate(t *testing.T) {
+	ctx := context.Background()
+	cs := fake.NewClientset()
+	st := &stand{client: cs, namespace: "load"}
+	// Another run creates the ConfigMap between our read and our create.
+	raced := false
+	cs.PrependReactor("create", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if raced {
+			return false, nil, nil
+		}
+		raced = true
+		require.NoError(t, cs.Tracker().Add(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: faultsConfigMap, Namespace: "load"},
+			Data:       map[string]string{"run-b.json": "{}"},
+		}))
+		return true, nil, apierrors.NewAlreadyExists(configMapsResource.GroupResource(), faultsConfigMap)
+	})
+
+	reg, err := openFaultRegistry(ctx, st, "run-c")
+	require.NoError(t, err)
+	require.NoError(t, reg.add(registryEntry{FaultID: "s3-outage", Action: "scale"}))
+	assert.True(t, raced)
+	assert.Equal(t, []string{"run-b", "run-c"}, registryKeys(t, st), "the retry updates the ConfigMap the other run created")
 }

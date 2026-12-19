@@ -38,6 +38,29 @@ The `k6` release comes up idle: the externally-controlled scenario starts at 0 V
 `cdt-loader-service`. To bring the stand up without the runner pod at all, set `k6.installed: false` in the
 environment file (or `--state-values-set k6.installed=false`).
 
+From `tools/load-generator/`, `make stand-up ENV=local` builds the generator image and, for the `local*`
+environments, the backend image `profiler-backend:dev` for the host, loads both into kind when the current context is
+a kind cluster, and runs the same `helmfile apply`. The `cluster` environment pulls the backend from its registry.
+
+An SVT run in the cluster passes the spec to the stand and starts the runner as a Job:
+
+```bash
+cd tools/load-generator
+make svt-run SPEC=specs/t2-bytes.yaml ENV=local RUN_IMAGE=qubership-profiler-load-generator:dev
+make fetch-run TESTID=<the test ID svt-run printed>   # artifacts into runs/
+helm uninstall load-run-<the test ID> -n profiler-load  # the run's Job, RBAC, and spec, once fetched
+```
+
+`svt-run` applies the stand with `--state-values-set spec=<path>,testid=<id>`: the k6 release takes its profile,
+overrides, and `TESTID` from the spec, so the environment file's `k6.workloadProfile` and `k6.workload` apply only
+to a stand applied without a spec. The Job (`../charts/load-run`) holds the stand Lease `load-stand`, writes the
+fault registry to the ConfigMap `load-active-faults`, and copies its artifacts to the `load-runs` bucket of the
+stand's MinIO. Without `RUN_IMAGE` it pulls the image CI publishes. `make svt-run` refuses while another run holds
+the Lease, and `STAND_SET` and `SVT_HOURS` carry the stand values and the time bound of the run
+(`../doc/run-orchestration.md`, "Runner CLI"). The Job and its pod, with the runner's log, are deleted 7 days after
+the run ends, even while the release stays. Save the log first:
+`kubectl -n profiler-load logs job/load-run-<test ID>`.
+
 Reaching the UIs from the local stand:
 
 ```bash
