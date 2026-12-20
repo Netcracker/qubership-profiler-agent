@@ -39,7 +39,7 @@
     "@types/vkbeautify": "0.99.4",
     "@vitejs/plugin-react": "6.3.1",
     "@vitest/coverage-v8": "5.1.2",
-    "fast-check": "4.11.0",
+    "fast-check": "5.0.0",
     "jsdom": "31.3.0",
     "msw": "3.0.11",
     "typescript": "7.0.2",
