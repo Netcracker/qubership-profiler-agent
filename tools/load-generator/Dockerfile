@@ -30,7 +30,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -trimpath -ldflags="-w -s" -o /workspace/bin/ \
         ./tools/load-generator/runner ./tools/load-generator/checker ./tools/load-generator/feeder
 
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS release
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS release
 
 COPY --from=builder /workspace/k6 /xk6/k6
 COPY --from=builder /workspace/bin/ /usr/local/bin/
