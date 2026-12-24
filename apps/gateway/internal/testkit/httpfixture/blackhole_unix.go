@@ -5,6 +5,7 @@ package httpfixture
 import (
 	"errors"
 	"net"
+	"runtime"
 	"strconv"
 	"syscall"
 	"testing"
@@ -15,6 +16,9 @@ import (
 // with a backlog of 1, never accepts, and fills the accept queue, after which
 // the kernel drops every new SYN. The backlog is not 0 because macOS then
 // queues up to kern.ipc.somaxconn connections.
+//
+// Blackhole skips the test where macOS resets a connection to the full queue
+// instead of leaving the dial pending, as macOS 27 does.
 func Blackhole(t testing.TB) string {
 	t.Helper()
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
@@ -37,6 +41,9 @@ func Blackhole(t testing.TB) string {
 		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 		if ne := (net.Error)(nil); errors.As(err, &ne) && ne.Timeout() {
 			return addr
+		}
+		if runtime.GOOS == "darwin" && errors.Is(err, syscall.ECONNRESET) {
+			t.Skipf("this macOS resets a connection to a full accept queue, so no dial hangs: %v", err)
 		}
 		if err != nil {
 			t.Fatalf("fill the accept queue: %v", err)
