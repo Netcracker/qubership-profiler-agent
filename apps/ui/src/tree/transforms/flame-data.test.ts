@@ -145,8 +145,8 @@ describe('toFlameData invariants', () => {
       .map(({ durationMs, children }) => node(0, durationMs, 0, children)),
   })).tree;
 
-  it('never gives the children of a frame more than the frame', () => {
-    fc.assert(
+  it('never gives the children of a frame more than the frame', async () => {
+    await fc.assert(
       fc.property(arbTree, (wire) => {
         const data = toFlameData(buildTreeModel({ v: 1, methods: ['m'], params: [], root: wire }).root, nameOf);
         walk(data, (d) => {
