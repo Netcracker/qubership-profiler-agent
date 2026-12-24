@@ -1,10 +1,18 @@
-# The qubership-otec tag whose builder-config.yaml is the version baseline of
-# the gateway. A bump updates the gateway's requirements in the same change.
-OTEC_REF := v1.4.0
+# The qubership-otec ref whose builder-config.yaml is the version baseline of
+# the gateway: a tag, or a commit of its main while the release the gateway
+# needs is not tagged. A bump updates the gateway's requirements in the same
+# change. 8cf0ab26 is main with the gateway components (#254) and
+# golang.org/x/sys v0.50.0; v1.4.0 pins v0.41.0, below the security update
+# libs/wire takes. Move to the next tag once it is released.
+OTEC_REF := 8cf0ab26ada8cbfcd2d0d39cc53fc5afab142e64
 
 .PHONY: gateway-version-check
 gateway-version-check:
 	bash test/version-check.sh $(OTEC_REF)
+
+.PHONY: gateway-version-check-test
+gateway-version-check-test:
+	bash test/version-check-test.sh
 
 # The test Collector of test/otelcol-builder.yaml, built natively into
 # $(OTELCOL_DIR) for `otelcol validate` on the host, and its image. The image
