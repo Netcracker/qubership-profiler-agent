@@ -14,7 +14,7 @@ import (
 
 // Blackhole returns a 127.0.0.1 address whose TCP dials hang. It listens
 // with a backlog of 1, never accepts, and fills the accept queue, after which
-// the kernel drops every new SYN. The backlog is not 0 because macOS then
+// Linux and older macOS drop every new SYN. The backlog is not 0 because macOS then
 // queues up to kern.ipc.somaxconn connections.
 //
 // Blackhole skips the test where macOS resets a connection to the full queue
