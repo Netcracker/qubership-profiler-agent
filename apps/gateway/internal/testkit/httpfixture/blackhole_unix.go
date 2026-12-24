@@ -1,3 +1,5 @@
+//go:build unix
+
 package httpfixture
 
 import (
@@ -10,8 +12,9 @@ import (
 )
 
 // Blackhole returns a 127.0.0.1 address whose TCP dials hang. It listens
-// with a backlog of 0, never accepts, and fills the accept queue, after which
-// the kernel drops every new SYN.
+// with a backlog of 1, never accepts, and fills the accept queue, after which
+// the kernel drops every new SYN. The backlog is not 0 because macOS then
+// queues up to kern.ipc.somaxconn connections.
 func Blackhole(t testing.TB) string {
 	t.Helper()
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
@@ -22,7 +25,7 @@ func Blackhole(t testing.TB) string {
 	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
 		t.Fatalf("bind: %v", err)
 	}
-	if err := syscall.Listen(fd, 0); err != nil {
+	if err := syscall.Listen(fd, 1); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	sa, err := syscall.Getsockname(fd)
