@@ -36,7 +36,7 @@ GOBIN=$work/bin go install "go.opentelemetry.io/collector/cmd/builder@v$ocb_vers
 # The gateway and libs/wire themselves are left out: a release may pin a
 # commit of them, and the check compares everything else.
 modules() {
-  (cd "$mod" && go list -mod=mod -m -f '{{.Path}} {{.Version}}' all) | sort | grep -v -e "^$gateway " -e "^$wire " || true
+  (cd "$mod" && go list -mod=mod -m -f '{{.Path}} {{.Version}}' all) | sort | grep -v -e "^$gateway " -e "^$wire "
 }
 go_lines() { grep -E '^(go|toolchain) ' "$mod/go.mod" || true; }
 

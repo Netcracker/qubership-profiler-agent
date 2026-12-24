@@ -10,6 +10,10 @@ OTEC_REF := 8cf0ab26ada8cbfcd2d0d39cc53fc5afab142e64
 gateway-version-check:
 	bash test/version-check.sh $(OTEC_REF)
 
+.PHONY: gateway-version-check-test
+gateway-version-check-test:
+	bash test/version-check-test.sh
+
 # The test Collector of test/otelcol-builder.yaml, built natively into
 # $(OTELCOL_DIR) for `otelcol validate` on the host, and its image. The image
 # gets its own Linux build for the Docker daemon's architecture in
