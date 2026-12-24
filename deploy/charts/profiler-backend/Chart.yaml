@@ -17,6 +17,6 @@ maintainers:
 dependencies:
   # In-cluster S3 store for dev and smoke runs; off unless seaweedfs.enabled.
   - name: seaweedfs
-    version: 4.57.0
+    version: 4.58.0
     repository: https://seaweedfs.github.io/seaweedfs/helm
     condition: seaweedfs.enabled
