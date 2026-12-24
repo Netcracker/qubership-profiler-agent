@@ -39,11 +39,14 @@ copy_tree "$work/wire"
 expect_failure "a module that libs/wire adds is reported" "$work/wire" "+rsc.io/quote v1.5.2"
 
 # Only the module listing of version-check.sh fails; the builder still works.
+# The listing prints a module first, so grep and sort succeed and only pipefail
+# reports the failure.
 copy_tree "$work/list"
 mkdir "$work/list/bin"
 cat >"$work/list/bin/go" <<EOF
 #!/usr/bin/env bash
 if [ "\$1 \$2" = "list -mod=mod" ]; then
+  echo "example.com/partial v1.0.0"
   echo "go list is broken" >&2
   exit 42
 fi
