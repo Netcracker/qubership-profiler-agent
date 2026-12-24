@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { FIELDS, fieldDef } from './catalog';
@@ -47,8 +47,8 @@ function conditionFor(def: FieldDef): fc.Arbitrary<Condition> {
 const anyCondition = fc.oneof(fc.constantFrom(...FIELDS), paramField).chain(conditionFor);
 
 describe('filter grammar', () => {
-  it('returns the condition after formatting and parsing it', () => {
-    fc.assert(
+  it('returns the condition after formatting and parsing it', async () => {
+    await fc.assert(
       fc.property(anyCondition, (c) => {
         expect(validateCondition(c)).toBeNull();
         expect(parsed(formatCondition(c))).toEqual(c);
@@ -165,8 +165,8 @@ describe('conditionEquals', () => {
 });
 
 describe('regexLiteral', () => {
-  it('returns the word a quoted pattern matches', () => {
-    fc.assert(fc.property(fc.string(), (word) => regexLiteral(escapeRegex(word)) === word));
+  it('returns the word a quoted pattern matches', async () => {
+    await fc.assert(fc.property(fc.string(), (word) => regexLiteral(escapeRegex(word)) === word));
   });
 
   it('rejects a pattern with regular-expression syntax', () => {
