@@ -338,6 +338,6 @@ func (f *family) record(opts []metric.AddOption) {
 	set := metric.NewAddConfig(opts).Attributes()
 	for it := set.Iter(); it.Next(); {
 		kv := it.Attribute()
-		f.labels[string(kv.Key)] = sorted(append(f.labels[string(kv.Key)], kv.Value.Emit()))
+		f.labels[string(kv.Key)] = sorted(append(f.labels[string(kv.Key)], kv.Value.String()))
 	}
 }
