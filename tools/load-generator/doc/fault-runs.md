@@ -34,7 +34,8 @@ kubectl -n profiler-load port-forward svc/toxiproxy 8474:8474 &
 ```
 
 The runner needs kube access for `pod-delete` and `scale` (kubeconfig or in-cluster, same resolution as the
-checker).
+checker). In the cluster, `make svt-run` needs none of these: the runner Job reaches toxiproxy and the pods directly,
+and its Role grants the pod deletes and the scale updates.
 
 ## Running
 
@@ -45,27 +46,29 @@ toxics even engaged. After any redeploy, wait until `pending_parquet_bytes` is b
 the WAL band is flat before starting the runner; the drain typically takes 5–15 minutes on the accelerated
 timers.
 
-1. Deploy the stand, set a fresh `k6.testid`, and start the checker with every source enabled plus the fault log
-   and the target-to-pod mapping (the scrape-gap allowance is scoped to mapped targets only, `checker.md`):
+1. Give the spec a `checker:` block with every source enabled plus the fault log and the target-to-pod mapping
+   (the scrape-gap allowance is scoped to mapped targets only, `checker.md`). The runner starts the checker after
+   preflight and stops it when the hold ends:
 
-   ```bash
-   go run ./checker ... \
-     -faults-log runs/<run-dir>/faults.jsonl \
-     -target-pods http://localhost:8081/metrics=profiler-backend-collector-0,http://localhost:8082/metrics=profiler-backend-collector-1,http://localhost:8083/metrics=profiler-backend-collector-2
+   ```yaml
+   checker:
+     - -faults-log=$RUN_DIR/faults.jsonl
+     - -target-pods=http://localhost:8081/metrics=profiler-backend-collector-0,http://localhost:8082/metrics=profiler-backend-collector-1
+     # ... the sources of checker.md
    ```
 
-   The run directory name is printed by the runner at start; start the checker right after (its warm-up covers
-   the gap — no fault fires before the first `at`).
+2. Start the run with the fault spec (`make svt-run SPEC=...`, or `go run ./runner` from a laptop). Preflight takes
+   the stand Lease, reverts anything a dead run left in the ConfigMap `load-active-faults`, and verifies the
+   workload fingerprint before the first scale.
 
-2. Start the runner with the fault spec. Preflight acquires the stand lock, reverts anything a dead run left
-   (`runs/.active-faults/`), and verifies the workload fingerprint before the first scale.
-
-3. After the run: `result.json` verdict, `faults.jsonl` timeline (per-injection `readyAt` for crashloops),
-   `steps.jsonl`, the checker's expected/unexpected report, dashboards over the fault windows.
+3. After the run: `result.json` verdict and checker exit code, `faults.jsonl` timeline (per-injection `readyAt`
+   for crashloops), `steps.jsonl`, the expected/unexpected report in `checker.log`, dashboards over the fault
+   windows.
 
 A crashed or SIGKILL-ed runner cannot leave the stand faulted: the next preflight (or a manual
-`go run ./runner -revert-faults`) restores scaled-down replicas and deletes leftover toxics, skipping state owned
-by a live stand lease.
+`go run ./runner -revert-faults -namespace profiler-load`) restores scaled-down replicas and deletes leftover toxics.
+Recovery runs only under the stand Lease, so the manual command refuses while a run holds it. Give it `-toxiproxy`
+when the dead runner reached toxiproxy through a port-forward that is gone.
 
 ## What each spec probes
 

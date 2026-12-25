@@ -2,6 +2,27 @@
 # scenario starts at 0 VUs; the run orchestrator scales it over the REST API
 # (:6565) and freezes the workload knobs in the run spec (plan §5.3), so the
 # stand only pins the fleet shape and the endpoints.
+#
+# make svt-run passes the spec (spec=<absolute path>) and the run's test ID
+# (testid=...): the spec's workload block then sets the profile and the
+# overrides, so the spec is the one place the workload is written. Without a
+# spec, k6.workloadProfile and k6.workload apply.
+{{- $spec := dict }}
+{{- with .Values | get "spec" "" }}
+{{- $spec = readFile . | fromYaml }}
+{{- end }}
+{{- $profile := .Values.k6.workloadProfile }}
+{{- $knobs := .Values.k6.workload }}
+{{- $workload := $spec | get "workload" (dict) }}
+{{- with $workload }}
+{{- if hasKey . "profile" }}
+{{- $profile = .profile }}
+{{- $knobs = . | get "overrides" (dict) }}
+{{- else }}
+{{- $profile = "" }}
+{{- $knobs = . }}
+{{- end }}
+{{- end }}
 
 global:
   name: cdt-loader
@@ -19,11 +40,11 @@ deployment:
     EMULATOR_SERVICE: load-svc
     MAX_VUS: {{ .Values.k6.maxVUs | quote }}
     DURATION: {{ .Values.k6.duration | quote }}
-    TESTID: {{ .Values.k6.testid | quote }}
+    TESTID: {{ .Values | get "testid" "" | default .Values.k6.testid | quote }}
     # The knobs that differ from the profile below; the pod resolves the
     # complete map and exports it as its fingerprint
     # (doc/run-orchestration.md, "Workload wiring").
-{{- range $key, $value := .Values.k6.workload }}
+{{- range $key, $value := $knobs }}
     {{ $key }}: {{ $value | quote }}
 {{- end }}
 
@@ -42,8 +63,12 @@ deployment:
 serviceMonitor:
   enabled: true
 
+{{- if not $workload }}
+{{- $profile = required "k6.workloadProfile must name a file in ../profiles" $profile }}
+{{- end }}
 workload:
-  profile: {{ required "k6.workloadProfile must name a file in ../profiles" .Values.k6.workloadProfile | quote }}
+  # Empty when the spec lists every knob itself.
+  profile: {{ $profile | quote }}
 
 # Plan §10: on the big cluster the runner gets dedicated nodes, so the
 # generator is never the bottleneck being measured.

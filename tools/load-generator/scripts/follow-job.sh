@@ -15,7 +15,14 @@ kq() { k --request-timeout=10s "$@"; }
 deadline=$(($(date +%s) + 300))
 phase=""
 while :; do
-    phase=$(kq get pods -l "job-name=${job}" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)
+    # An empty list is the Job controller not having created the pod yet; a
+    # failed lookup (no access, no API server) will not fix itself. kubectl
+    # writes its diagnostics, warnings included, to stderr, outside the list.
+    if ! phases=$(kq get pods -l "job-name=${job}" -o jsonpath='{.items[*].status.phase}'); then
+        echo "job/${job}: cannot list its pods" >&2
+        exit 1
+    fi
+    phase=${phases%% *}
     case "${phase}" in
     Running | Succeeded | Failed) break ;;
     esac

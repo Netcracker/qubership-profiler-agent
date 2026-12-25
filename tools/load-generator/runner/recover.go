@@ -1,48 +1,35 @@
 // Fault-state recovery: restore whatever a dead run left behind
 // (doc/run-orchestration.md, "Durable revert"). Runs standalone as
-// `runner -revert-faults` and automatically in every preflight.
+// `runner -revert-faults` and automatically in every preflight, in both cases
+// while holding the stand lease.
 package main
 
 import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
-	"time"
 )
 
-// revertStaleFaults sweeps runs/.active-faults and reverts every entry whose
-// run is not protected by a live lease. It returns the number of reverted
-// entries; any failure aborts — a stand with un-reverted faults must not
-// take a run.
-func revertStaleFaults(ctx context.Context, outputs string) (int, error) {
-	lease, err := readLease(outputs)
-	if err != nil {
-		return 0, err
-	}
-	liveTestID := ""
-	if lease != nil && lease.live(time.Now()) {
-		liveTestID = lease.TestID
-	}
-
-	dir := activeFaultsDir(outputs)
-	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+// revertStaleFaults sweeps the ConfigMap load-active-faults and reverts every
+// entry. The caller holds the stand lease, so no live run owns an entry: what
+// the registry holds was left by a dead attempt, an earlier attempt under the
+// same test ID included. toxiproxyURL is the proxy as the recovering runner
+// reaches it; empty falls back to the URL the entry recorded. It returns the
+// number of reverted entries; any failure aborts, because a stand with
+// un-reverted faults must not take a run.
+func revertStaleFaults(ctx context.Context, st *stand, toxiproxyURL string) (int, error) {
+	testids, err := registeredRuns(ctx, st)
 	if err != nil {
 		return 0, err
 	}
 	reverted := 0
-	for _, path := range files {
-		testid := strings.TrimSuffix(filepath.Base(path), ".json")
-		if testid == liveTestID {
-			continue // owned by the running run; reverting it would corrupt that run
-		}
-		reg, err := openFaultRegistry(outputs, testid)
+	for _, testid := range testids {
+		reg, err := openFaultRegistry(ctx, st, testid)
 		if err != nil {
 			return reverted, err
 		}
 		for _, e := range reg.entries() {
-			if err := revertEntry(ctx, e); err != nil {
+			if err := revertEntry(ctx, st, e, toxiproxyURL); err != nil {
 				return reverted, fmt.Errorf("revert %s (run %s): %w", e.FaultID, testid, err)
 			}
 			if err := reg.remove(e.FaultID); err != nil {
@@ -55,19 +42,22 @@ func revertStaleFaults(ctx context.Context, outputs string) (int, error) {
 	return reverted, nil
 }
 
-func revertEntry(ctx context.Context, e registryEntry) error {
+func revertEntry(ctx context.Context, st *stand, e registryEntry, toxiproxyURL string) error {
 	switch e.Action {
 	case "scale":
-		kube, err := newKubeClient()
-		if err != nil {
-			return err
-		}
+		kube := &kubeClient{client: st.client}
 		return kube.SetScale(ctx, e.Target.Namespace, e.Target.Kind, e.Target.Name, e.PriorReplicas)
 	case "toxics":
-		if e.ToxiproxyURL == "" {
-			return fmt.Errorf("registry entry carries no toxiproxy URL")
+		// The dead runner may have reached toxiproxy through a port-forward
+		// of its own, so its URL is only the fallback.
+		url := toxiproxyURL
+		if url == "" {
+			url = e.ToxiproxyURL
 		}
-		toxi := newToxiClient(e.ToxiproxyURL)
+		if url == "" {
+			return fmt.Errorf("no toxiproxy URL: pass -toxiproxy or set endpoints.toxiproxy")
+		}
+		toxi := newToxiClient(url)
 		for _, name := range e.ToxicNames {
 			if err := toxi.DeleteToxic(ctx, e.Target.Proxy, name); err != nil {
 				return err
@@ -79,9 +69,21 @@ func revertEntry(ctx context.Context, e registryEntry) error {
 	}
 }
 
+// revertFaultsUnderLease takes the stand lease like a run does and reverts
+// the registry while holding it, so it refuses while a run is live instead of
+// racing it.
+func revertFaultsUnderLease(ctx context.Context, st *stand, toxiproxyURL string) (int, error) {
+	lock, err := acquireStandLock(ctx, st, "revert-faults")
+	if err != nil {
+		return 0, err
+	}
+	defer lock.release()
+	return revertStaleFaults(lock.ctx, st, toxiproxyURL)
+}
+
 // runRevertFaults is the standalone CLI mode.
-func runRevertFaults(ctx context.Context, outputs string) {
-	n, err := revertStaleFaults(ctx, outputs)
+func runRevertFaults(ctx context.Context, st *stand, toxiproxyURL string) {
+	n, err := revertFaultsUnderLease(ctx, st, toxiproxyURL)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: revert-faults: %v\n", err)
 		os.Exit(1)

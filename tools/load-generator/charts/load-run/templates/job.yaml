@@ -1,0 +1,122 @@
+{{- $ns := .Release.Namespace -}}
+{{- $backend := .Values.backendRelease -}}
+{{- $e := .Values.endpoints -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "load-run.name" . }}
+  labels:
+    {{- include "load-run.labels" . | nindent 4 }}
+spec:
+  # A retried run would start a second ramp against a stand the first one
+  # left in an unknown state; a failed run is investigated, not repeated.
+  backoffLimit: 0
+  {{- with .Values.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ . }}
+  {{- end }}
+  {{- with .Values.ttlSecondsAfterFinished }}
+  ttlSecondsAfterFinished: {{ . }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        {{- include "load-run.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "load-run.name" . }}
+      restartPolicy: Never
+      # On SIGTERM the runner scales the fleet down, reverts its faults (up
+      # to 2 minutes each), and uploads the artifacts before it exits.
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: runner
+          image: {{ include "load-run.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The spec's relative outputs land under workingDir.
+          command: [runner, -spec, /etc/load-run/spec/spec.yaml, -testid, {{ .Values.testid | quote }}, -helm-values, /etc/load-run/spec/values-snapshot.yaml]
+          workingDir: /work
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            - name: RUNNER_K6_URL
+              value: {{ $e.k6 | default (printf "http://cdt-loader-service.%s.svc:6565" $ns) | quote }}
+            - name: RUNNER_VM_URL
+              value: {{ $e.vm | default (printf "http://vmsingle-k8s.%s.svc:8429" .Values.monitoringNamespace) | quote }}
+            - name: RUNNER_COLLECTOR_URL
+              value: {{ $e.collector | default (printf "http://%s-collector-0.%s-collector-headless.%s.svc:8081" $backend $backend $ns) | quote }}
+            - name: RUNNER_TOXIPROXY_URL
+              value: {{ $e.toxiproxy | default (printf "http://toxiproxy.%s.svc:8474" $ns) | quote }}
+            {{- if .Values.artifacts.enabled }}
+            # ARTIFACTS_-prefixed: the supervised checker inherits the
+            # environment and reads S3_* as the backend's own bucket.
+            - name: ARTIFACTS_S3_ENDPOINT
+              value: {{ .Values.artifacts.endpoint | default (printf "http://minio.%s.svc:9000" $ns) | quote }}
+            - name: ARTIFACTS_S3_BUCKET
+              value: {{ .Values.artifacts.bucket | quote }}
+            - name: ARTIFACTS_S3_ACCESS_KEY_FILE
+              value: /etc/load-run/s3/access-key
+            - name: ARTIFACTS_S3_SECRET_KEY_FILE
+              value: /etc/load-run/s3/secret-key
+            {{- end }}
+            {{- if .Values.checkerS3.enabled }}
+            # The supervised checker's -s3 reads the backend's bucket.
+            {{- $s3 := .Values.checkerS3 }}
+            {{- range $name, $value := dict
+                  "S3_ENDPOINT" ($s3.endpoint | default (printf "http://minio.%s.svc:9000" $ns))
+                  "S3_BUCKET" $s3.bucket
+                  "S3_ACCESS_KEY_FILE" "/etc/load-run/s3/access-key"
+                  "S3_SECRET_KEY_FILE" "/etc/load-run/s3/secret-key" }}
+            {{- /* An inline S3_ACCESS_KEY in checkerEnv also replaces the
+                   default S3_ACCESS_KEY_FILE: the checker refuses both. */}}
+            {{- $inline := trimSuffix "_FILE" $name }}
+            {{- if not (or (hasKey $.Values.checkerEnv $name) (hasKey $.Values.checkerEnv $inline)) }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- range $name, $value := .Values.checkerEnv }}
+            - name: {{ $name }}
+              value: {{ $value | toString | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: spec
+              mountPath: /etc/load-run/spec
+              readOnly: true
+            - name: work
+              mountPath: /work
+            {{- if or .Values.artifacts.enabled .Values.checkerS3.enabled }}
+            - name: s3
+              mountPath: /etc/load-run/s3
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: spec
+          configMap:
+            name: {{ include "load-run.name" . }}
+        # The run directory; the sink copies it to S3 after every step.
+        - name: work
+          emptyDir: {}
+        {{- if or .Values.artifacts.enabled .Values.checkerS3.enabled }}
+        - name: s3
+          secret:
+            secretName: {{ .Values.artifacts.existingSecret | default (printf "%s-s3" $backend) }}
+        {{- end }}

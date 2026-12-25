@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -66,6 +67,9 @@ type Spec struct {
 	Detectors []Detector        `yaml:"detectors"`
 	Context   map[string]string `yaml:"context"`
 	Faults    []FaultSpec       `yaml:"faults"`
+	// Checker is the argument list of the invariant checker (doc/checker.md)
+	// the runner supervises during the ramp; $TESTID and $RUN_DIR expand.
+	Checker []string `yaml:"checker"`
 
 	Guard struct {
 		GeneratorCPU struct {
@@ -274,7 +278,23 @@ var detectorKinds = map[string]bool{
 }
 
 // LoadSpec reads and validates a run spec.
-func LoadSpec(path string) (*Spec, error) {
+// specOverrides are settings given next to the spec file. The runner Job
+// passes the generated test ID, the stand's values snapshot, and the
+// in-cluster endpoints this way, so one spec serves a laptop run and an
+// in-cluster run.
+type specOverrides struct {
+	// TestID replaces run.testid when set.
+	TestID string
+	// HelmValues replaces helmValues when set.
+	HelmValues string
+	// Endpoints replace the spec's endpoints when set: a spec written for
+	// a laptop names port-forwards, which do not exist in the Job.
+	K6, VM, Collector, Toxiproxy string
+}
+
+func LoadSpec(path string) (*Spec, error) { return loadSpec(path, specOverrides{}) }
+
+func loadSpec(path string, o specOverrides) (*Spec, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -285,8 +305,64 @@ func LoadSpec(path string) (*Spec, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	for _, e := range []struct {
+		field    *string
+		override string
+	}{
+		{&s.Run.TestID, o.TestID}, {&s.HelmValues, o.HelmValues},
+		{&s.Endpoints.K6, o.K6}, {&s.Endpoints.VM, o.VM},
+		{&s.Endpoints.Collector, o.Collector}, {&s.Endpoints.Toxiproxy, o.Toxiproxy},
+	} {
+		if e.override != "" {
+			*e.field = e.override
+		}
+	}
 	return &s, s.validate()
 }
+
+// maxDuration bounds the whole run: preflight, every level held to its
+// maximum, the profiling holds at the pprof points, and a margin for the
+// series export and the reverts. The runner cancels itself past it, so a hung
+// run releases the stand and reverts its faults instead of holding the lock.
+func (s *Spec) maxDuration() time.Duration {
+	confirm, hold := s.Ramp.Confirm.Timeout.std(), s.Ramp.Hold.Max.std()
+	pprof := time.Duration(s.Pprof.Seconds) * time.Second
+	d := confirm // preflight waits for the fingerprint as long as a level
+	d += time.Duration(len(s.Ramp.Levels)) * (confirm + hold)
+	d += time.Duration(len(s.Pprof.Points)) * (confirm + s.profilingSettle() + pprof*time.Duration(len(s.Pprof.Profiles)))
+	return d + 15*time.Minute
+}
+
+// profilingSettle is the wait at a pprof point before the capture: hold.min,
+// capped at 5 minutes, since a fixed-hold soak sets hold.min to hours and the
+// capture level was just held that long anyway.
+func (s *Spec) profilingSettle() time.Duration {
+	return min(s.Ramp.Hold.Min.std(), 5*time.Minute)
+}
+
+// expandTestID replaces $TESTID in every PromQL query of the spec, so a spec
+// selects its own k6 series without repeating the test ID.
+func (s *Spec) expandTestID() {
+	x := func(q *string) { *q = strings.ReplaceAll(*q, "$TESTID", s.Run.TestID) }
+	x(&s.Ramp.Confirm.ConnectionsQuery)
+	x(&s.Ramp.Confirm.Ingest.Query)
+	x(&s.Guard.GeneratorCPU.Query)
+	for k, q := range s.Ramp.Hold.Plateau.Series {
+		x(&q)
+		s.Ramp.Hold.Plateau.Series[k] = q
+	}
+	for k, q := range s.Context {
+		x(&q)
+		s.Context[k] = q
+	}
+	for i := range s.Detectors {
+		x(&s.Detectors[i].Query)
+	}
+}
+
+// testIDPattern is what a ConfigMap key allows, minus the ".json" suffix the
+// fault registry adds.
+var testIDPattern = regexp.MustCompile(`^[-._a-zA-Z0-9]{1,200}$`)
 
 func (s *Spec) validate() error {
 	switch {
@@ -294,13 +370,18 @@ func (s *Spec) validate() error {
 		return fmt.Errorf("run.name is required")
 	case s.Run.TestID == "":
 		return fmt.Errorf("run.testid is required — the unique run label keeps VM series of different runs apart")
+	case !testIDPattern.MatchString(s.Run.TestID):
+		// The test ID names the run's key in the fault registry ConfigMap.
+		return fmt.Errorf("run.testid %q may hold only letters, digits, '-', '_', and '.'", s.Run.TestID)
 	case s.Endpoints.K6 == "" || s.Endpoints.VM == "" || s.Endpoints.Collector == "":
-		return fmt.Errorf("endpoints.k6, endpoints.vm, and endpoints.collector are all required")
+		return fmt.Errorf("endpoints.k6, endpoints.vm, and endpoints.collector are all required " +
+			"(in the spec, or from the runner Job's RUNNER_*_URL environment)")
 	case len(s.Ramp.Levels) == 0:
 		return fmt.Errorf("ramp.levels must list at least one VU step")
 	case len(s.Ramp.Hold.Plateau.Series) == 0:
 		return fmt.Errorf("ramp.hold.plateau.series must name at least one series (what would the hold wait for?)")
 	}
+	s.expandTestID()
 	prev := 0
 	for _, l := range s.Ramp.Levels {
 		if l <= prev {

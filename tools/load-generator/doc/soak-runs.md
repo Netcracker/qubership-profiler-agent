@@ -23,10 +23,15 @@ whole hold; `pprof.points: [1.0]` profiles the level itself without the pointles
 the run as `saturated` with the reason named.
 
 ```bash
-cd tools/load-generator/deploy
-helmfile -e cluster apply --state-values-set profiler.collector.replicas=3
-cd .. && go run ./runner -spec specs/t1-contract.yaml   # after the usual port-forwards (ceiling-runs.md)
+cd tools/load-generator
+make svt-run SPEC=specs/t1-contract.yaml ENV=cluster STAND_SET=profiler.collector.replicas=3
+# or, after the port-forwards: helmfile -e cluster apply --state-values-set profiler.collector.replicas=3, then
+# go run ./runner -spec specs/t1-contract.yaml -namespace profiler-load
 ```
+
+`svt-run` applies the stand itself, so stand values go through `STAND_SET`: a separate `helmfile apply` before it
+is undone by the one `svt-run` runs. For `specs/t4-soak.yaml` raise `SVT_HOURS` (default 30) above the hold, e.g.
+`SVT_HOURS=54` for 48 h: it bounds the k6 fleet and the Job.
 
 Local smoke: scale `ramp.levels` down (e.g. `[50]`) and the hold to 20–30 m; the result validates the spec
 mechanics, not the contract.
@@ -76,7 +81,7 @@ Run it:
 ```bash
 cd tools/load-generator/deploy && helmfile -e local-soak apply
 # port-forwards: ceiling-runs.md, plus the query service for the checker probe
-cd .. && go run ./runner -spec specs/t4-soak-accelerated.yaml &
+cd .. && go run ./runner -spec specs/t4-soak-accelerated.yaml -namespace profiler-load &
 go run ./checker \
   -targets http://localhost:8081/metrics,... \
   -warmup 5m -window 30m -max-hot-lag 7m \
@@ -88,12 +93,14 @@ go run ./checker \
 ```
 
 `PROFILER_RETENTION_*` must be exported to the checker's environment with the same values the overlay sets — the
-marker TTLs (§8.7) read them.
+marker TTLs (§8.7) read them. A checker the runner supervises gets them from the stand's pods.
 
-Stop the checker (SIGINT) as soon as the runner exits. Two invariants presuppose a live feed — §8.7 freshness and
-the §8.5 small-file trend — and turn meaningless once the generator scales to 0: a checker left running past the
-hold latches "no calls in the last N minutes" and drain-shaped share growth that are post-run artifacts, not
-findings. The phase-5 step-0 re-run demonstrated exactly that tail.
+The checker must stop as soon as the hold ends. Two invariants presuppose a live feed — §8.7 freshness and the §8.5
+small-file trend — and turn meaningless once the generator scales to 0: a checker left running past the hold latches
+"no calls in the last N minutes" and drain-shaped share growth that are post-run artifacts, not findings. The phase-5
+step-0 re-run demonstrated exactly that tail. Put the checker arguments above into the spec's `checker:` block, one
+per item, and the runner stops it with SIGINT at the end of the hold (`run-orchestration.md`, "Runner CLI"); a
+checker started by hand needs the same SIGINT when the runner exits.
 
 The accelerated run cannot see slow leaks (plan §10); the real-timer 24–48 h soak stays mandatory on the cluster.
 

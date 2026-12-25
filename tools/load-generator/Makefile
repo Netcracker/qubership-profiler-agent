@@ -97,4 +97,83 @@ ifeq ($(FOLLOW),1)
 	sh scripts/follow-job.sh $(NAMESPACE) $(GEN_RELEASE)-job
 endif
 
-.PHONY: image push docker-build build test clean archive gen-data
+# A stand on the current kube context: the images built for the host, loaded
+# into kind when the context is a kind cluster, and the helmfile releases. The
+# local environments also build the backend under test; the cluster
+# environment pulls it from the registry its values name.
+#   make stand-up ENV=local
+ENV             ?= local
+STAND_NAMESPACE ?= profiler-load
+BACKEND_IMAGE   ?= profiler-backend:dev
+STAND_IMAGES     = $(IMAGE) $(if $(filter local%,$(ENV)),$(BACKEND_IMAGE))
+
+stand-up: image
+ifneq ($(filter local%,$(ENV)),)
+	$(MAKE) -C ../../apps/profiler-backend docker-build DOCKER_IMAGE=$(BACKEND_IMAGE)
+endif
+	@ctx=$$(kubectl config current-context); case "$$ctx" in \
+		kind-*) kind load docker-image $(STAND_IMAGES) --name "$${ctx#kind-}" ;; \
+		*) echo "context $$ctx is not kind: the stand takes $(STAND_IMAGES) from the host or its registry" ;; \
+	esac
+	cd deploy && helmfile -e $(ENV) apply
+
+# One SVT run in the cluster (docs/design/load-generator-deployment.md §8):
+# helmfile applies the stand with the spec's workload and a fresh test ID,
+# then a Job of charts/load-run runs the runner and the log follows it.
+#   make svt-run SPEC=specs/t2-bytes.yaml ENV=local
+# RUN_IMAGE overrides the runner image, e.g. RUN_IMAGE=$(IMAGE) on kind.
+# STAND_SET adds stand values the run needs, as for helmfile
+# --state-values-set, e.g. STAND_SET=profiler.collector.replicas=1.
+# SVT_HOURS bounds the run: the k6 fleet's DURATION and the Job deadline. The
+# runner stops itself earlier, at the bound its spec implies; raise SVT_HOURS
+# for a soak longer than a day.
+SPEC      ?=
+RUN_IMAGE ?=
+STAND_SET ?=
+SVT_HOURS ?= 30
+BACKEND_RELEASE ?= profiler-backend
+# The test ID names Kubernetes objects, so it is a lowercase DNS label.
+SVT_TESTID := $(or $(TESTID),$(shell printf '%s' '$(basename $(notdir $(SPEC)))' | tr 'A-Z_.' 'a-z--')-$(shell date -u +%Y%m%dt%H%M%Sz))
+
+svt-run:
+	@test -n "$(SPEC)" || { echo "SPEC=specs/<name>.yaml is required" >&2; exit 2; }
+	@echo '$(SVT_TESTID)' | grep -Eq '^[a-z0-9]([-a-z0-9]{0,42}[a-z0-9])?$$' || { \
+		echo "test ID '$(SVT_TESTID)' must be a DNS label of at most 44 characters" \
+			"(the release is load-run-<test ID>); set TESTID=..." >&2; exit 2; }
+	@echo "svt-run: test ID $(SVT_TESTID)"
+	go run ./runner stand-free -namespace $(STAND_NAMESPACE)
+	cd deploy && helmfile -e $(ENV) apply \
+		--state-values-set 'spec=$(abspath $(SPEC)),testid=$(SVT_TESTID),k6.duration=$(SVT_HOURS)h' \
+		$(if $(STAND_SET),--state-values-set '$(STAND_SET)')
+	@set -e; snap=$$(mktemp "$${TMPDIR:-/tmp}/values-snapshot-XXXXXX"); trap 'rm -f "$$snap"' EXIT; set -x; \
+	helm get values $(BACKEND_RELEASE) --all --namespace $(STAND_NAMESPACE) -o yaml > "$$snap"; \
+	helm install load-run-$(SVT_TESTID) charts/load-run --namespace $(STAND_NAMESPACE) \
+		--set-string testid=$(SVT_TESTID) --set-file spec=$(SPEC) --set-file valuesSnapshot="$$snap" \
+		--set activeDeadlineSeconds=$$(( $(SVT_HOURS) * 3600 )) \
+		$(if $(RUN_IMAGE),--set-string image.ref=$(RUN_IMAGE))
+	sh scripts/follow-job.sh $(STAND_NAMESPACE) load-run-$(SVT_TESTID)
+
+# Copies a run's artifacts from the stand's object store into runs/,
+# through a port-forward to MinIO and the backend's S3 Secret.
+#   make fetch-run TESTID=t2-bytes-20261215t120000z
+# After the copy, helm uninstall load-run-<test ID> removes the run's release.
+S3_SECRET  ?= profiler-backend-s3
+FETCH_PORT ?= 19000
+
+fetch-run:
+	@test -n "$(TESTID)" || { echo "TESTID=<test ID> is required" >&2; exit 2; }
+	@set -e; pflog=$$(mktemp); \
+	kubectl --namespace $(STAND_NAMESPACE) port-forward svc/minio $(FETCH_PORT):9000 >"$$pflog" 2>&1 & pf=$$!; \
+	trap 'kill $$pf 2>/dev/null || true; rm -f "$$pflog"' EXIT; \
+	tries=0; until grep -q '^Forwarding from' "$$pflog"; do \
+		if ! kill -0 $$pf 2>/dev/null; then cat "$$pflog" >&2; echo "port-forward to svc/minio exited" >&2; exit 1; fi; \
+		tries=$$((tries + 1)); \
+		if [ $$tries -gt 60 ]; then echo "port-forward to svc/minio did not bind in 30 s" >&2; exit 1; fi; \
+		sleep 0.5; \
+	done; \
+	secret() { kubectl --namespace $(STAND_NAMESPACE) get secret $(S3_SECRET) -o "jsonpath={.data.$$1}" | base64 -d; }; \
+	ARTIFACTS_S3_ENDPOINT=http://127.0.0.1:$(FETCH_PORT) ARTIFACTS_S3_BUCKET=load-runs \
+	ARTIFACTS_S3_ACCESS_KEY="$$(secret access-key)" ARTIFACTS_S3_SECRET_KEY="$$(secret secret-key)" \
+		go run ./runner fetch -testid $(TESTID) -outputs runs
+
+.PHONY: image push docker-build build test clean archive gen-data stand-up svt-run fetch-run
