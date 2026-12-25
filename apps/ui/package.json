@@ -37,7 +37,7 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@types/vkbeautify": "0.99.4",
-    "@vitejs/plugin-react": "6.3.1",
+    "@vitejs/plugin-react": "6.4.0",
     "@vitest/coverage-v8": "5.1.2",
     "fast-check": "5.0.1",
     "jsdom": "31.3.0",
