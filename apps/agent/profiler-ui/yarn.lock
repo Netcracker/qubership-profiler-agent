@@ -331,9 +331,9 @@ rolldown@~1.5.1:
     "@rolldown/binding-win32-x64-msvc" "1.5.1"
 
 slickgrid@^6.0.0:
-  version "6.1.0"
-  resolved "https://registry.yarnpkg.com/slickgrid/-/slickgrid-6.1.0.tgz#d636ffd253a405adfe4f649b5c1c75c129ec29b6"
-  integrity sha512-3ufjekqQBxfLNLjaIWSqIjhI5i2Lyrn5x7OUIMkd64Qc8nYUtOIYPua0PI8aVf1tjaYgwfaInm6T4V+xSqu8ew==
+  version "6.1.1"
+  resolved "https://registry.yarnpkg.com/slickgrid/-/slickgrid-6.1.1.tgz#bba4ebcb2e0b3302aeef6127236b738cac859de9"
+  integrity sha512-y/dw5JgKf4n3wP1pqy1+cYFuYKFQVpOUa2YTKScjVpdo2iunlJ8oAEemekrLHxXZ16K/523tC5ovRrlK0is0VA==
 
 sortablejs@^1.15.6:
   version "1.15.7"
