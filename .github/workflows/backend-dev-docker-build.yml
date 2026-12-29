@@ -135,12 +135,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up JDK 21
+      - name: Set up JDK 25
         if: matrix.component.file == 'apps/dumps-collector/Dockerfile'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
-          java-version: 21
+          java-version: 25
 
       - name: Build agent installer
         if: matrix.component.file == 'apps/dumps-collector/Dockerfile'
