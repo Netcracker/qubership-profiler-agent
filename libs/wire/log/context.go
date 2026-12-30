@@ -14,12 +14,11 @@ const (
 	RequestId  = ctxKeyType("request_id") // requestId for ctx
 )
 
+// SetLevelString parses level and attaches the resulting [Level] to baseCtx
+// without changing the process default. An empty or unrecognized string maps
+// to [INFO].
 func SetLevelString(baseCtx context.Context, level string) (context.Context, error) {
 	logLevel, err := mapStringToLevel(level)
-	if err != nil {
-		logLevel = defaultLevel
-	}
-
 	return SetLevel(baseCtx, logLevel), err
 }
 

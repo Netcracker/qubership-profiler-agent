@@ -15,26 +15,14 @@ type Logger interface {
 }
 
 // Stdout is the Logger that writes to standard output with the level stored
-// in the context by SetLevel, the same way the package-level functions do.
+// in the context by [SetLevel], or the process default set by [SetDefaultLevel]
+// when the context carries none, the same way the package-level functions do.
 var Stdout Logger = stdoutLogger{}
 
 type stdoutLogger struct{}
 
 func (stdoutLogger) Enabled(ctx context.Context, level Level) bool {
-	switch level {
-	case ERROR:
-		return IsErrorEnabled(ctx)
-	case WARNING:
-		return IsWarningEnabled(ctx)
-	case INFO:
-		return IsInfoEnabled(ctx)
-	case DEBUG:
-		return IsDebugEnabled(ctx)
-	case TRACE:
-		return IsTraceEnabled(ctx)
-	default:
-		return IsExtraTraceEnabled(ctx)
-	}
+	return enabled(ctx, level)
 }
 
 // Log writes msg with the caller two frames above it as the source: the

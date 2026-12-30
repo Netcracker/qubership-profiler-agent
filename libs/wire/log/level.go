@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 )
 
 type (
@@ -20,9 +21,31 @@ const (
 	EXTRA   = Level("extra")
 )
 
-var (
-	defaultLevel = INFO
-)
+// levels lists the recognized levels from least to most verbose; index + 1 is
+// a level's verbosity rank, and 0 marks an unrecognized level.
+var levels = [...]Level{ERROR, WARNING, INFO, DEBUG, TRACE, EXTRA}
+
+// defaultLevel holds the 1-based verbosity rank of the process default level.
+var defaultLevel atomic.Int32
+
+func init() {
+	defaultLevel.Store(verbosity(INFO))
+}
+
+// SetDefaultLevel sets the fallback level that [GetLevel] returns when ctx is
+// nil or carries no recognized level, and returns the previous default. An
+// unrecognized level resets the default to [INFO]. Safe for concurrent use.
+func SetDefaultLevel(l Level) Level {
+	r := verbosity(l)
+	if r == 0 {
+		r = verbosity(INFO)
+	}
+	return levels[defaultLevel.Swap(r)-1]
+}
+
+func getDefaultLevel() Level {
+	return levels[defaultLevel.Load()-1]
+}
 
 func mapStringToLevel(logLevel string) (Level, error) {
 	switch strings.ToLower(logLevel) {
@@ -32,70 +55,46 @@ func mapStringToLevel(logLevel string) (Level, error) {
 		return DEBUG, nil
 	case "info":
 		return INFO, nil
-	case "warning":
+	case "warning", "warn":
 		return WARNING, nil
-	case "warn":
-		return WARNING, nil
-	case "error":
-		return ERROR, nil
-	case "off":
+	case "error", "off":
 		return ERROR, nil
 	case "":
-		return defaultLevel, nil
+		return INFO, nil
 	default:
-		return defaultLevel, fmt.Errorf("unknown log level: %s", logLevel)
+		return INFO, fmt.Errorf("unknown log level: %s", logLevel)
 	}
 }
 
-// GetLevel returns the level stored in ctx by [SetLevel], or the default level
-// [INFO] when ctx is nil or carries no recognized level.
+// GetLevel returns the level stored in ctx by [SetLevel], or the process
+// default level (initially [INFO], configurable with [SetDefaultLevel]) when
+// ctx is nil or carries no recognized level.
 func GetLevel(ctx context.Context) Level {
-	if ctx == nil {
-		return defaultLevel
+	if ctx != nil {
+		if l, ok := ctx.Value(LevelKey).(Level); ok && verbosity(l) > 0 {
+			return l
+		}
 	}
-
-	switch ctx.Value(LevelKey) {
-	case ERROR:
-		return ERROR
-	case WARNING:
-		return WARNING
-	case INFO:
-		return INFO
-	case DEBUG:
-		return DEBUG
-	case TRACE:
-		return TRACE
-	case EXTRA:
-		return EXTRA
-	default:
-		return defaultLevel
-	}
+	return getDefaultLevel()
 }
 
-// verbosity ranks l so that a more verbose level ranks higher; an unknown level
-// ranks 0.
-func verbosity(l Level) int {
-	switch l {
-	case ERROR:
-		return 1
-	case WARNING:
-		return 2
-	case INFO:
-		return 3
-	case DEBUG:
-		return 4
-	case TRACE:
-		return 5
-	case EXTRA:
-		return 6
-	default:
-		return 0
+// verbosity returns the 1-based verbosity rank of l in [levels], or 0 when l
+// is unrecognized.
+func verbosity(l Level) int32 {
+	for i, known := range levels {
+		if known == l {
+			return int32(i + 1)
+		}
 	}
+	return 0
 }
 
-// enabled reports whether ctx prints a record at level l, which holds when the
-// level [GetLevel] returns for ctx is at least as verbose as l. A context with
-// no level therefore prints records at the default level, [INFO], and below.
+// enabled reports whether ctx prints a record at level l. It returns true when
+// l is recognized and [GetLevel] returns a level at least as verbose as l. In a
+// process that leaves the default level at [INFO], a context with no level
+// prints ERROR, WARNING, and INFO records and suppresses DEBUG and more verbose
+// records; after [SetDefaultLevel], such a context uses that default instead.
 func enabled(ctx context.Context, l Level) bool {
-	return verbosity(GetLevel(ctx)) >= verbosity(l)
+	want := verbosity(l)
+	return want > 0 && verbosity(GetLevel(ctx)) >= want
 }

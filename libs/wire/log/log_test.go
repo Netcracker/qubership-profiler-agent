@@ -3,6 +3,7 @@ package log
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -250,20 +251,19 @@ func TestExtraTrace(t *testing.T) {
 	assert.False(t, IsExtraTraceEnabled(nil))
 }
 
-// A context prints records at its own level and at every less verbose one. A
-// context with no level, a nil context, and a context whose LevelKey holds a
-// value of another type all print at the default level, INFO.
-func TestIsEnabledMatrix(t *testing.T) {
+// Unset, nil, wrong-typed, and unrecognized LevelKey values fall back to the
+// process default level (INFO here).
+func TestContextPrintsItsOwnAndLessVerboseLevels(t *testing.T) {
 	predicates := []struct {
-		level     string
+		level     Level
 		isEnabled func(context.Context) bool
 	}{
-		{"ERROR", IsErrorEnabled},
-		{"WARNING", IsWarningEnabled},
-		{"INFO", IsInfoEnabled},
-		{"DEBUG", IsDebugEnabled},
-		{"TRACE", IsTraceEnabled},
-		{"extra", IsExtraTraceEnabled},
+		{ERROR, IsErrorEnabled},
+		{WARNING, IsWarningEnabled},
+		{INFO, IsInfoEnabled},
+		{DEBUG, IsDebugEnabled},
+		{TRACE, IsTraceEnabled},
+		{EXTRA, IsExtraTraceEnabled},
 	}
 	contexts := []struct {
 		name string
@@ -280,31 +280,96 @@ func TestIsEnabledMatrix(t *testing.T) {
 		{"no level", baseCtx, [6]bool{true, true, true, false, false, false}},
 		{"nil", nil, [6]bool{true, true, true, false, false, false}},
 		{"string DEBUG", context.WithValue(baseCtx, LevelKey, "DEBUG"), [6]bool{true, true, true, false, false, false}},
+		{"unknown level debug", SetLevel(baseCtx, "debug"), [6]bool{true, true, true, false, false, false}},
+		{"empty level", SetLevel(baseCtx, ""), [6]bool{true, true, true, false, false, false}},
 	}
 	for _, c := range contexts {
 		for i, p := range predicates {
-			t.Run(c.name+" context, "+p.level+" record", func(t *testing.T) {
+			t.Run(c.name+" context, "+string(p.level)+" record", func(t *testing.T) {
 				assert.Equal(t, c.want[i], p.isEnabled(c.ctx), "%s record enabled for %s context", p.level, c.name)
+				assert.Equal(t, c.want[i], Stdout.Enabled(c.ctx, p.level), "Stdout.Enabled(%s) for %s context", p.level, c.name)
 			})
 		}
 	}
 }
 
-// A library call made with context.Background() logs at the default level,
-// INFO. Its warnings and infos used to be dropped (issue #950).
-func TestBackgroundContextLogsAtDefaultLevel(t *testing.T) {
-	s := CaptureAsString(func() {
-		Warning(context.Background(), "dropped %d rows", 3)
-	})
-	assert.Equal(t, "[2006-01-02T01:02:03.004] [WARNING] [request_id=-] [tenant_id=--] [thread=-] [class=log/log_test.go:12] dropped 3 rows\n", s, "Warning")
+func TestStdoutEnabledRejectsUnrecognizedRecordLevel(t *testing.T) {
+	extraCtx := SetLevel(baseCtx, EXTRA)
+	assert.True(t, Stdout.Enabled(extraCtx, EXTRA), "Stdout.Enabled(EXTRA, EXTRA)")
+	assert.False(t, Stdout.Enabled(extraCtx, Level("unknown")), "Stdout.Enabled(EXTRA, unknown)")
+	assert.False(t, Stdout.Enabled(extraCtx, Level("")), "Stdout.Enabled(EXTRA, empty)")
+}
 
-	s = CaptureAsString(func() {
-		Info(context.Background(), "started %s", "collector")
-	})
-	assert.Equal(t, "[2006-01-02T01:02:03.004] [INFO] [request_id=-] [tenant_id=--] [thread=-] [class=log/log_test.go:12] started collector\n", s, "Info")
+func TestSetDefaultLevelControlsContextsWithoutLevel(t *testing.T) {
+	prev := SetDefaultLevel(ERROR)
+	t.Cleanup(func() { SetDefaultLevel(prev) })
 
-	s = CaptureAsString(func() {
-		Debug(context.Background(), "details")
-	})
-	assert.Equal(t, "", s, "Debug")
+	assert.Equal(t, INFO, prev, "initial default level")
+	assert.Equal(t, ERROR, GetLevel(baseCtx), "background context inherits ERROR default")
+	assert.Equal(t, ERROR, GetLevel(nil), "nil context inherits ERROR default")
+	assert.Equal(t, ERROR, GetLevel(SetLevel(baseCtx, "debug")), "unrecognized level falls back to ERROR default")
+	assert.Equal(t, ERROR, GetLevel(SetLevel(baseCtx, "")), "empty level falls back to ERROR default")
+
+	assert.False(t, IsWarningEnabled(baseCtx), "Warning disabled at ERROR default")
+	assert.False(t, Stdout.Enabled(baseCtx, WARNING), "Stdout.Enabled(WARNING) at ERROR default")
+	assert.True(t, Stdout.Enabled(baseCtx, ERROR), "Stdout.Enabled(ERROR) at ERROR default")
+	assert.Equal(t, "", CaptureAsString(func() { Warning(baseCtx, "dropped") }, true), "Warning suppressed at ERROR default")
+	assert.Equal(t, "", CaptureAsString(func() { Info(baseCtx, "started") }, true), "Info suppressed at ERROR default")
+	assert.NotEmpty(t, CaptureAsString(func() { Error(baseCtx, nil, "failed") }, true), "Error prints at ERROR default")
+
+	// An explicit level on a context overrides the process default.
+	warnCtx := SetLevel(baseCtx, WARNING)
+	assert.True(t, IsWarningEnabled(warnCtx), "explicit WARNING overrides ERROR default")
+	assert.NotEmpty(t, CaptureAsString(func() { Warning(warnCtx, "shown") }, true), "Warning prints with explicit WARNING")
+
+	// SetLevelString stays pure and parses empty or invalid strings to INFO
+	// regardless of the process default.
+	emptyCtx, err := SetLevelString(baseCtx, "")
+	assert.NoError(t, err)
+	assert.Equal(t, INFO, GetLevel(emptyCtx), "SetLevelString empty parses to INFO")
+	badCtx, err := SetLevelString(baseCtx, "bogus")
+	assert.Error(t, err)
+	assert.Equal(t, INFO, GetLevel(badCtx), "SetLevelString invalid parses to INFO")
+	assert.Equal(t, ERROR, GetLevel(baseCtx), "SetLevelString does not change process default")
+
+	// Widening the process default enables Debug on bare contexts while an
+	// explicit stricter context still suppresses it.
+	assert.Equal(t, ERROR, SetDefaultLevel(DEBUG))
+	assert.True(t, IsDebugEnabled(baseCtx), "Debug enabled at DEBUG default")
+	assert.True(t, Stdout.Enabled(baseCtx, DEBUG), "Stdout.Enabled(DEBUG) at DEBUG default")
+	assert.NotEmpty(t, CaptureAsString(func() { Debug(baseCtx, "details") }, true), "Debug prints at DEBUG default")
+	assert.False(t, IsDebugEnabled(SetLevel(baseCtx, ERROR)), "explicit ERROR overrides DEBUG default")
+
+	// Unrecognized values reset the process default to INFO.
+	assert.Equal(t, DEBUG, SetDefaultLevel(Level("debug")))
+	assert.Equal(t, INFO, GetLevel(baseCtx), "unrecognized SetDefaultLevel resets to INFO")
+	assert.Equal(t, INFO, SetDefaultLevel(ERROR))
+	assert.Equal(t, ERROR, SetDefaultLevel(Level("")))
+	assert.Equal(t, INFO, GetLevel(baseCtx), "empty SetDefaultLevel resets to INFO")
+}
+
+func TestSetDefaultLevelConcurrentReadsAndWrites(t *testing.T) {
+	prev := SetDefaultLevel(INFO)
+	t.Cleanup(func() { SetDefaultLevel(prev) })
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 1000 {
+			SetDefaultLevel(ERROR)
+			SetDefaultLevel(DEBUG)
+			SetDefaultLevel(INFO)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 1000 {
+			l := GetLevel(baseCtx)
+			assert.Positive(t, verbosity(l), "GetLevel always returns a recognized level")
+			_ = IsWarningEnabled(baseCtx)
+			_ = Stdout.Enabled(baseCtx, INFO)
+		}
+	}()
+	wg.Wait()
 }
