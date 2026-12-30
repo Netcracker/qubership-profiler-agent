@@ -246,7 +246,7 @@ describe('buildExportHtml', () => {
     expect(entryJs).not.toContain('./vendor.js');
   });
 
-  it('gives up on a font request that never answers, and aborts it', async () => {
+  it('rejects with the stalled font URL and aborts the request when a font never completes', async () => {
     let fontSignal: AbortSignal | undefined;
     vi.stubGlobal(
       'fetch',
@@ -260,21 +260,79 @@ describe('buildExportHtml', () => {
         return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
       }),
     );
-    await expect(buildExportHtml(payload(), 50)).rejects.toThrow(/did not arrive within 0\.05 s; try again/);
+    const err = await buildExportHtml(payload(), 50).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(/^cannot read .*\/slow\.woff2: no complete response within 0\.05 s; try again$/);
+    expect(msg).not.toContain('index.html');
+    expect(msg).not.toContain("the app's");
     expect(fontSignal?.aborted).toBe(true);
   });
 
-  it('gives up on a response body that stops arriving', async () => {
+  it('rejects with the stylesheet URL and aborts it when the response body never finishes', async () => {
+    let cssSignal: AbortSignal | undefined;
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string) => {
+      vi.fn(async (url: string, init?: RequestInit) => {
         const u = String(url);
+        if (u.endsWith('.css')) cssSignal = init?.signal ?? undefined;
         const text = u.endsWith('index.html')
           ? async () => INDEX
           : () => new Promise<string>(() => undefined); // headers arrived, the body never finishes
         return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text } as Response;
       }),
     );
-    await expect(buildExportHtml(payload(), 50)).rejects.toThrow(/did not arrive within/);
+    const err = await buildExportHtml(payload(), 50).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(/^cannot read .*\/app\.css: no complete response within 0\.05 s; try again$/);
+    expect(msg).not.toContain('index.html');
+    expect(cssSignal?.aborted).toBe(true);
+  });
+
+  it('names one stalled font and counts the other when two fonts time out together', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (u.endsWith('.woff2')) return new Promise<Response>(() => undefined);
+        const body = u.endsWith('index.html') ? INDEX : u.endsWith('.css') ? FONT_CSS : APP_JS;
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
+      }),
+    );
+    const err = await buildExportHtml(payload(), 50).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(
+      /^cannot read .*inter-latin-wght-normal-BBBB\.woff2 and 1 other file: no complete response within 0\.05 s; try again$/,
+    );
+    expect(msg).not.toContain('index.html');
+    expect(msg).not.toContain('app.css');
+  });
+
+  it('pluralizes the remaining stalled file count when three script chunks time out', async () => {
+    const THREE_CHUNK_INDEX = `<!doctype html><html><head>
+<script type="module" crossorigin src="/ui/assets/index.js"></script>
+<link rel="modulepreload" crossorigin href="/ui/assets/vendor-a.js">
+<link rel="modulepreload" crossorigin href="/ui/assets/vendor-b.js">
+<link rel="stylesheet" crossorigin href="/ui/assets/app.css">
+</head><body><div id="root"></div></body></html>`;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (u.endsWith('.js')) return new Promise<Response>(() => undefined);
+        const body = u.endsWith('index.html') ? THREE_CHUNK_INDEX : '.a{}';
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
+      }),
+    );
+    const err = await buildExportHtml(payload(), 50).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(
+      /^cannot read .*\/index\.js and 2 other files: no complete response within 0\.05 s; try again$/,
+    );
+    expect(msg).not.toContain('index.html');
+    expect(msg).not.toContain('app.css');
   });
 });
