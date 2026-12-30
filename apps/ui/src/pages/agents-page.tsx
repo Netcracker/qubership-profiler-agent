@@ -333,13 +333,15 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
       <Modal
         open={guard.state === 'blocked'}
         destroyOnHidden
-        title="Discard unsaved changes?"
-        okText="Discard changes"
-        cancelText="Keep editing"
+        title={editor.dirty ? 'Discard unsaved changes?' : 'Leave this page?'}
+        okText={editor.dirty ? 'Discard changes' : 'Leave'}
+        cancelText={editor.dirty ? 'Keep editing' : 'Stay'}
         onOk={() => guard.proceed?.()}
         onCancel={() => guard.reset?.()}
       >
-        The changes to {scopeLabel(scope)} are not applied. Leaving discards them.
+        {editor.dirty
+          ? `The changes to ${scopeLabel(scope)} are not applied. Leaving discards them.`
+          : `Your changes to ${scopeLabel(scope)} were saved or cleared. Leaving discards nothing.`}
       </Modal>
     </Layout.Content>
   );

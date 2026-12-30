@@ -822,21 +822,46 @@ describe('leaving with unsaved changes', () => {
     await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing%2Fbilling-core'));
   });
 
-  it('keeps the pending destination when a delete goes through while the leave dialog is open', async () => {
+  it('keeps the pending destination and switches to neutral wording when a delete clears edits while the leave dialog is open', async () => {
     const release = holdWrites('delete');
     const router = renderAgentsPage('/agents?scope=prod-orders%2Forder-processing');
     await toggleRecording();
     fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
     fireEvent.click(option(await openScopeList(), 'prod-billing'));
-    const dialog = await leaveDialog();
+    await leaveDialog();
 
     release();
     expect(await screen.findByText(/This scope has no config of its own/)).toBeInTheDocument();
     expect(router.state.location.search).toBe('?scope=prod-orders%2Forder-processing');
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }));
+    const neutral = await findDialog('Leave this page?');
+    expect(neutral).toHaveTextContent(
+      'Your changes to prod-orders / order-processing were saved or cleared. Leaving discards nothing.',
+    );
+    expect(within(neutral).getByRole('button', { name: 'Stay' })).toBeInTheDocument();
+    fireEvent.click(within(neutral).getByRole('button', { name: 'Leave' }));
     await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing'));
+  });
+
+  it('switches the leave dialog to neutral wording when an apply saves the last edit', async () => {
+    const release = holdWrites('put');
+    const router = renderAgentsPage('/agents?scope=prod-billing');
+    expect(await screen.findByText('4 applied')).toBeInTheDocument();
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+    fireEvent.click(option(await openScopeList(), 'billing-core'));
+    await leaveDialog();
+
+    release();
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(await screen.findByText('4 pending')).toBeInTheDocument();
+
+    const neutral = await findDialog('Leave this page?');
+    expect(neutral).toHaveTextContent('Your changes to prod-billing were saved or cleared. Leaving discards nothing.');
+    fireEvent.click(within(neutral).getByRole('button', { name: 'Stay' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(router.state.location.search).toBe('?scope=prod-billing');
   });
 
   it('stays on Calls when a delete finishes after the user leaves the page', async () => {
