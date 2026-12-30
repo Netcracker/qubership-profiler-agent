@@ -1,7 +1,6 @@
 package constants
 
 import (
-	"path/filepath"
 	"time"
 )
 
@@ -55,8 +54,4 @@ const (
 	TopDumpSuffix           = ".top.txt"
 	UserSecret              = "/etc/secret/username"
 	PswdSecret              = "/etc/secret/password"
-)
-
-var (
-	DefaultPodNameFilePath = filepath.Join(DefaultNcProfilerFolder, DefaultPodNameFile)
 )

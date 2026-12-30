@@ -89,15 +89,10 @@ func (config *Config) MoveEscConfigFile(ctx context.Context, filename string, ne
 	}
 
 	if lines >= 2 {
-		diagFolder, found := os.LookupEnv(constants.NcDiagnosticFolder)
-		if found {
-			newPath := filepath.Join(diagFolder, newFilename)
-			err = os.Rename(escConfigFile, newPath)
-			if err != nil {
-				log.Errorf(ctx, err, "failed to move file from %s to %s", escConfigFile, newPath)
-			}
-		} else {
-			log.Errorf(ctx, err, "env variable %s is to be set", constants.NcDiagnosticFolder)
+		newPath := filepath.Join(constants.DiagFolder(), newFilename)
+		err = os.Rename(escConfigFile, newPath)
+		if err != nil {
+			log.Errorf(ctx, err, "failed to move file from %s to %s", escConfigFile, newPath)
 		}
 	} else {
 		log.Infof(ctx, "configuration for %s is not set", escConfigFile)
