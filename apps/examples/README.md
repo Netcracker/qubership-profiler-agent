@@ -32,20 +32,43 @@ and [Quarkus](https://endoflife.date/quarkus-framework) frameworks.
 
 | Endpoint                      | Parameter             | Framework     | Slow? | Description                               |
 |-------------------------------|-----------------------|---------------|-------|-------------------------------------------|
-| GET `/custom/err`             |                       | Both          | Yes   | Update `response.size` metrics            |
-| GET `/custom/health`          |                       | Both          | Yes   |                                           |
-| POST `/custom/health?status=` | string (`UP`, `DOWN`) | Both          | No    |                                           |
+| GET `/custom/err`             |                       | Quarkus       | Yes   | Update `response.size` metrics            |
+| GET `/custom/health`          |                       | Quarkus       | Yes   |                                           |
+| POST `/custom/health?status=` | string (`UP`, `DOWN`) | Quarkus       | No    |                                           |
+| GET `/err`                    |                       | Spring        | Yes   | Update `response.size` metrics            |
+| GET `/health`                 |                       | Spring        | Yes   |                                           |
+| POST `/health?status=`        | string (`UP`, `DOWN`) | Spring        | No    |                                           |
 | GET `/custom/gauge/{number}`  | long                  | Quarkus       | No    |                                           |
 | GET `/custom/prime/{number}`  | long (should be >0)   | Quarkus       | Yes   | Check if number is prime                  |
-| GET `/memory/{mb}`            | int                   | Quarkus       | Yes   | Generate n-th Mb of data                  |
-| GET `/memory/oom`             |                       | Quarkus       | Yes   | OutOfMemory                               |
+| GET `/custom/memory/{mb}`     | int                   | Quarkus       | Yes   | Generate n-th Mb of data                  |
+| GET `/custom/memory/oom`      |                       | Quarkus       | Yes   | OutOfMemory                               |
 | GET `/q/metrics`              |                       | Quarkus       | No    | Prometheus endpoint                       |
 | GET `/metrics`                |                       | Spring        | No    | Prometheus endpoint                       |
 | GET `/demo/ping`              |                       | Spring Boot 4 | No    | Returns `pong`                            |
 | GET `/demo/db`                |                       | Spring Boot 4 | No    | Runs a query in PostgreSQL                |
 | GET `/demo/outgoing`          |                       | Spring Boot 4 | No    | Calls `/demo/ping` through `RestTemplate` |
 
-Also, a cron job (each `10s`) randomly calls one of these endpoints.
+`/demo/db` needs a PostgreSQL server. By default the application connects to
+`jdbc:postgresql://localhost:5432/postgres` as the user `postgres` with the password `postgres`. In a container,
+`localhost` is the container itself, so set `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and
+`SPRING_DATASOURCE_PASSWORD` to point the application at your server.
+
+A job picks one of the `err` and `health` endpoints at random, and in the Quarkus examples also
+`/custom/prime/{number}`. The Quarkus examples run it every 10 seconds and send the endpoint an HTTP request. The Spring
+examples wait 10 seconds between runs, skip some of them at random, and run the code of the endpoint in process, so the
+profiler shows no incoming request for it. The job never calls `/demo/*`.
+
+## Build script
+
+`build.sh` builds the listed examples, or all of them, with Maven, then builds and pushes their Docker images:
+
+```bash
+./build.sh spring-boot-4-tomcat
+```
+
+The images need the agent archive in `apps/examples/target` and base images from a private registry. To run a part of
+the script, set `MAVEN_BUILD`, `DOCKER_BUILD`, or `DOCKER_PUSH` to `false`. `make examples-build` runs only the Maven
+part, for the examples listed in `EXAMPLES` in the root `Makefile`.
 
 ## Spring Boot build
 

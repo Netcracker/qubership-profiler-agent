@@ -16,7 +16,7 @@ public class DemoController {
 
     private final JdbcTemplate jdbcTemplate;
     private final int serverPort;
-    // The agent hooks RestTemplate over HttpURLConnection only, so the factory is set explicitly.
+    // The agent also hooks HttpURLConnection, so the factory that uses it is set explicitly.
     private final RestTemplate restTemplate = new RestTemplate(new SimpleClientHttpRequestFactory());
 
     public DemoController(JdbcTemplate jdbcTemplate, @Value("${server.port:8080}") int serverPort) {

@@ -16,6 +16,8 @@ APPS_DIR := apps
 TOOLS_DIR := tools
 CHARTS_DIR := deploy/charts
 EXAMPLES_DIR := apps/examples
+# The examples that build; the others fail in Maven on dependencies that later versions dropped
+EXAMPLES ?= quarkus-3-vertx-resteasy spring-boot-3-undertow spring-boot-4-tomcat
 DELIVERY_DIR := delivery
 GRADLEW ?= ./gradlew
 
@@ -518,14 +520,16 @@ charts-clean:
 # EXAMPLES TARGETS
 # =============================================================================
 
-# Build example applications
+# Build example applications with Maven. Their images need the agent installer in
+# apps/examples/target and base images from a private registry, so run
+# apps/examples/build.sh to build those.
 examples: examples-build
 
 examples-build:
 	@echo "==> Building example applications..."
 	@if [ -f "$(EXAMPLES_DIR)/build.sh" ]; then \
 		chmod +x $(EXAMPLES_DIR)/build.sh; \
-		$(EXAMPLES_DIR)/build.sh; \
+		DOCKER_BUILD=false $(EXAMPLES_DIR)/build.sh $(EXAMPLES); \
 	else \
 		echo "No build script found for examples"; \
 	fi
