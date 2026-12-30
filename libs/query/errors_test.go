@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	"github.com/Netcracker/qubership-profiler-backend/libs/clock"
 	"github.com/Netcracker/qubership-profiler-backend/libs/httpproblem"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
@@ -185,4 +186,26 @@ func TestCursorRejectionCarriesItsOwnCode(t *testing.T) {
 			assert.NotEmpty(t, body.Detail)
 		})
 	}
+}
+
+func TestRequestLogsFollowProcessDefaultLevel(t *testing.T) {
+	handler := New(Options{}).Handler()
+
+	prev := log.SetDefaultLevel(log.INFO)
+	t.Cleanup(func() { log.SetDefaultLevel(prev) })
+
+	rec := httptest.NewRecorder()
+	out := log.CaptureAsString(func() {
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/calls", nil))
+	}, true)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Empty(t, out, "debug request log suppressed at INFO default")
+
+	log.SetDefaultLevel(log.DEBUG)
+	rec = httptest.NewRecorder()
+	out = log.CaptureAsString(func() {
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/calls", nil))
+	}, true)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, out, "request, path = /api/v1/calls, status = 400", "debug request log printed at DEBUG default")
 }

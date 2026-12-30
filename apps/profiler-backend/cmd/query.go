@@ -45,6 +45,7 @@ func runQuery(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	log.SetDefaultLevel(log.GetLevel(ctx))
 
 	// Bind both listeners and the gate before S3 (rather than after, as
 	// before): a probe must see LOADING instead of connection-refused while

@@ -84,6 +84,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	log.SetDefaultLevel(log.GetLevel(ctx))
 
 	stats := newAggStats()
 	if *report > 0 {
