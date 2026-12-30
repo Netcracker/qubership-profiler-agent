@@ -41,13 +41,38 @@ mechanics, not the contract.
 
 ### Real-timer soak (pending cluster)
 
-`specs/t4-soak.yaml`: the T1 shape held for 24 h (extendable to 48 h), plus two mandatory companions started before
-the runner:
+`specs/t4-soak.yaml` holds the T1 shape for 24 h (extendable to 48 h), with two mandatory companions:
 
-1. the checker with every source enabled (`checker.md`) — metrics targets, `-s3`, `-query-url`, `-kube-namespace`,
-   `-rss-limit-bytes` from the Helm values;
-2. the background query load (`k6-query` release, UI profile) — the soak measures ingest under realistic read
-   traffic, not in silence.
+1. the checker with every source enabled ([checker.md](checker.md)): metrics targets, `-s3`, `-query-url`,
+   `-kube-namespace`, and `-rss-limit-bytes` from the Helm values;
+2. the background query load (`k6-query` release, UI profile), so the soak measures ingest under realistic read
+   traffic instead of in silence.
+
+`specs/t4-soak.yaml` omits `checker:` because target URLs and `-rss-limit-bytes` depend on the stand. For an
+in-cluster run with `make svt-run`, copy the spec and add this `checker:` block (S3 lifecycle timer flags keep their
+real-timer defaults, and `-expect-ttl-deletion` stays off):
+
+```yaml
+checker:
+  - -targets=http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-1.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-2.profiler-backend-collector-headless.profiler-load.svc:8081/metrics
+  - -warmup=15m
+  - -window=2h
+  - -max-hot-lag=25m
+  - -s3
+  - -query-url=http://profiler-backend-query.profiler-load.svc:8080
+  - -kube-namespace=profiler-load
+  - -rss-limit-bytes=<collector memory limit in bytes, e.g. 4294967296 for 4Gi>
+```
+
+Merge the **T4 ui companion** block from [cluster-checklist.md](cluster-checklist.md) §4 into
+`deploy/environments/cluster.yaml` so `svt-run`'s `helmfile apply` installs `k6-query` with `INCIDENT_VUS: "0"` and
+the safe query scan limits, then start the run:
+
+```bash
+cd tools/load-generator
+make svt-run SPEC=/tmp/t4-soak.yaml ENV=cluster STAND_SET=profiler.collector.replicas=3
+# For a 48 h hold, raise SVT_HOURS=54.
+```
 
 ### Accelerated-timer soak (local)
 

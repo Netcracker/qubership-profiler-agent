@@ -157,7 +157,7 @@ svt-run:
 			"(the release is load-run-<test ID>); set TESTID=..." >&2; exit 2; }
 	@echo "svt-run: test ID $(SVT_TESTID)"
 	go run ./runner stand-free -namespace $(STAND_NS)
-	cd deploy && helmfile -e $(ENV) apply \
+	@cd deploy && helmfile -e $(ENV) apply \
 		--state-values-set 'spec=$(abspath $(SPEC)),k6.duration=$(SVT_HOURS)h' \
 		--state-values-set-string 'testid=$(SVT_TESTID)' \
 		$(if $(STAND_SET),--state-values-set '$(STAND_SET)') \

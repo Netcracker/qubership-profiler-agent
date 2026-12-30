@@ -286,3 +286,166 @@ func TestRunTimesOutStalledScrape(t *testing.T) {
 		}
 	})
 }
+
+type stalledPodLister struct{}
+
+func (stalledPodLister) list(ctx context.Context) ([]podInfo, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+type stalledObjectLister struct{}
+
+func (stalledObjectLister) List(ctx context.Context) ([]s3Object, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// truncatedOnTimeoutObjectLister mimics minio-go returning a partial listing
+// with a nil error when the list context expires at a page boundary.
+type truncatedOnTimeoutObjectLister struct{}
+
+func (truncatedOnTimeoutObjectLister) List(ctx context.Context) ([]s3Object, error) {
+	<-ctx.Done()
+	return []s3Object{{Key: "parquet/v1/short-clean/2026/12/30/18/c-0-20261230T180000Z-20261230T180500Z-0-0.parquet", Size: 1024}}, nil
+}
+
+func TestRunTimesOutStalledPodList(t *testing.T) {
+	origTimeout := podListTimeout
+	podListTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { podListTimeout = origTimeout })
+
+	t.Run("stalled pod list returns DeadlineExceeded while parent ctx stays active", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_, err := listPods(ctx, stalledPodLister{})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.NoError(t, ctx.Err(), "parent context must remain active when a pod list times out")
+	})
+
+	t.Run("stalled pod list latches target-available without blocking the poll loop", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var healthyCalls atomic.Int32
+		healthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if healthyCalls.Add(1) >= 2 {
+				cancel()
+				<-r.Context().Done()
+				return
+			}
+			_, _ = w.Write([]byte("up 1\n"))
+		}))
+		t.Cleanup(healthySrv.Close)
+
+		st := &state{metrics: newHistory(0, time.Minute), gaps: newGapTracker(0), pods: newPodState(0)}
+		invs := allInvariants(invariantConfig{maxScrapeGap: 0})
+		l := newLatch()
+
+		run(ctx, runConfig{
+			targets:  []string{healthySrv.URL},
+			interval: 5 * time.Millisecond,
+			pods:     stalledPodLister{},
+		}, st, invs, l)
+
+		assert.ErrorIs(t, ctx.Err(), context.Canceled, "run must end on explicit cancel, not the test safety deadline")
+		require.Equal(t, int32(2), healthyCalls.Load(), "stalled pod list must time out so subsequent ticks still run")
+		require.Equal(t, 1, l.unexpectedLen(), "stalled pod list must count as a missed poll instead of passing")
+		for _, rec := range l.recs {
+			assert.Equal(t, "target-available", rec.invariant)
+			assert.Equal(t, "kubernetes", rec.subject)
+		}
+	})
+}
+
+func TestRunTimesOutStalledS3List(t *testing.T) {
+	origTimeout := s3ListTimeout
+	s3ListTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { s3ListTimeout = origTimeout })
+
+	t.Run("stalled s3 list returns DeadlineExceeded while parent ctx stays active", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_, err := listS3(ctx, stalledObjectLister{})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.NoError(t, ctx.Err(), "parent context must remain active when an S3 list times out")
+	})
+
+	t.Run("stalled s3 list latches target-available without blocking the poll loop", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var healthyCalls atomic.Int32
+		healthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if healthyCalls.Add(1) >= 2 {
+				cancel()
+				<-r.Context().Done()
+				return
+			}
+			_, _ = w.Write([]byte("up 1\n"))
+		}))
+		t.Cleanup(healthySrv.Close)
+
+		st := &state{metrics: newHistory(0, time.Minute), gaps: newGapTracker(0), s3: newS3State(s3Timers{}, time.Minute)}
+		invs := allInvariants(invariantConfig{maxScrapeGap: 0})
+		l := newLatch()
+
+		run(ctx, runConfig{
+			targets:    []string{healthySrv.URL},
+			interval:   5 * time.Millisecond,
+			s3Interval: 0,
+			lister:     stalledObjectLister{},
+		}, st, invs, l)
+
+		assert.ErrorIs(t, ctx.Err(), context.Canceled, "run must end on explicit cancel, not the test safety deadline")
+		require.Equal(t, int32(2), healthyCalls.Load(), "stalled S3 list must time out so subsequent ticks still run")
+		require.Equal(t, 1, l.unexpectedLen(), "stalled S3 list must count as a missed poll instead of passing")
+		for _, rec := range l.recs {
+			assert.Equal(t, "target-available", rec.invariant)
+			assert.Equal(t, "s3", rec.subject)
+		}
+	})
+
+	t.Run("truncated s3 list with nil error on timeout counts as a missed poll", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		objects, err := listS3(ctx, truncatedOnTimeoutObjectLister{})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Nil(t, objects, "truncated listing must be discarded on timeout")
+		assert.NoError(t, ctx.Err(), "parent context must remain active when an S3 list times out")
+
+		var healthyCalls atomic.Int32
+		healthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if healthyCalls.Add(1) >= 2 {
+				cancel()
+				<-r.Context().Done()
+				return
+			}
+			_, _ = w.Write([]byte("up 1\n"))
+		}))
+		t.Cleanup(healthySrv.Close)
+
+		st := &state{metrics: newHistory(0, time.Minute), gaps: newGapTracker(0), s3: newS3State(s3Timers{}, time.Minute)}
+		invs := allInvariants(invariantConfig{maxScrapeGap: 0})
+		l := newLatch()
+
+		run(ctx, runConfig{
+			targets:    []string{healthySrv.URL},
+			interval:   5 * time.Millisecond,
+			s3Interval: 0,
+			lister:     truncatedOnTimeoutObjectLister{},
+		}, st, invs, l)
+
+		assert.ErrorIs(t, ctx.Err(), context.Canceled, "run must end on explicit cancel, not the test safety deadline")
+		require.Equal(t, int32(2), healthyCalls.Load(), "timed-out S3 list must not block subsequent ticks")
+		assert.Empty(t, st.s3.samples, "truncated listing must not be recorded as S3 evidence")
+		require.Equal(t, 1, l.unexpectedLen(), "truncated listing on timeout must latch target-available")
+		for _, rec := range l.recs {
+			assert.Equal(t, "target-available", rec.invariant)
+			assert.Equal(t, "s3", rec.subject)
+		}
+	})
+}

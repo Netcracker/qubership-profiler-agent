@@ -38,9 +38,27 @@ most state to drain.
 | 1 | T2 sweeps ×4: bytes/s, calls/s small, calls/s large, dictionary churn | `specs/t2-bytes.yaml` + the three derivations ([ceiling-runs.md](ceiling-runs.md)), `STAND_SET=profiler.collector.replicas=1`; scale `ramp.levels` up from the local smoke values | 1 | report §3 table, §11 | seal/upload limiting stage |
 | 2 | T3 connection ramp from 1,000 up | `specs/t3-connections.yaml` + the continuation rule (§3 below), `STAND_SET=profiler.collector.replicas=1` | 1 | report §4 table | **accept-side cap** (§3 below) |
 | 3 | T1 contract, 2 h fixed hold | `specs/t1-contract.yaml` (500 pods, ~6 MB/s), `STAND_SET=profiler.collector.replicas=3` | 3 | report §6 table — plan goal (a) | headroom statement |
-| 4 | T4 real-timer soak, 24–48 h, supervised checker + `k6-query` **ui companion only** | `specs/t4-soak.yaml` + the T6 companion block (§4 below), `STAND_SET=profiler.collector.replicas=3` (`SVT_HOURS=54` for a 48 h hold) | 3 | report §5, §7 (UI rows), §10 verdict — plan goal (b), slow leaks | — |
+| 4 | T4 real-timer soak, 24–48 h, supervised checker + `k6-query` **ui companion only** | copy of `specs/t4-soak.yaml` with the `checker:` block below + the T6 companion block (§4 below), `STAND_SET=profiler.collector.replicas=3` (`SVT_HOURS=54` for a 48 h hold) | 3 | report §5, §7 (UI rows), §10 verdict — plan goal (b), slow leaks | — |
 | 5 | T6 dedicated cold probe (safe profile) | frozen block in §4 below | 3 | report §7 (cold/pagination rows) | pagination cost model at scale |
 | 6 | T7 cluster-only faults: real ENOSPC, netem packet loss, PV IOPS throttle | §5 below (`STAND_SET=profiler.collector.replicas=3`) | 3 | report §9 pending items | — |
+
+### T4 supervised checker
+
+`specs/t4-soak.yaml` omits `checker:` because target URLs and `-rss-limit-bytes` depend on the stand. Running it
+unmodified skips the supervised checker. Copy the spec and add this block before `make svt-run` (S3 lifecycle timer
+flags keep their real-timer defaults, and `-expect-ttl-deletion` stays off; see [soak-runs.md](soak-runs.md)):
+
+```yaml
+checker:
+  - -targets=http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-1.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-2.profiler-backend-collector-headless.profiler-load.svc:8081/metrics
+  - -warmup=15m
+  - -window=2h
+  - -max-hot-lag=25m
+  - -s3
+  - -query-url=http://profiler-backend-query.profiler-load.svc:8080
+  - -kube-namespace=profiler-load
+  - -rss-limit-bytes=<collector memory limit in bytes, e.g. 4294967296 for 4Gi>
+```
 
 ## 3. T3: continuation rule and the accept-cap decision
 
