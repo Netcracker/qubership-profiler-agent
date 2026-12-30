@@ -45,3 +45,20 @@ func TestMoveEscConfigFile(t *testing.T) {
 		assert.Equal(t, content, string(got))
 	})
 }
+
+func mockExportAuth(t *testing.T) {
+	t.Helper()
+	prev := make(map[string]string, len(testMockMap))
+	for k, v := range testMockMap {
+		prev[k] = v
+	}
+	t.Cleanup(func() {
+		testMockMap = prev
+	})
+	testMockMap = map[string]string{
+		constants.UserSecret: "user",
+		constants.PswdSecret: "pass",
+		"m2mToken":           "token",
+		"aclToken":           "acl",
+	}
+}

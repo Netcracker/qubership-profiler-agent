@@ -113,7 +113,16 @@ func moveFile(from string, to string) error {
 	if err != nil {
 		return err
 	}
-	// The agent loads *.xml from the folder, so the temporary file has another extension
+	if err := writeFileAtomic(to, data); err != nil {
+		return err
+	}
+	return os.Remove(from)
+}
+
+// writeFileAtomic writes data to a sibling temporary file and renames it onto to, so a failed
+// write leaves any existing file at to intact and removes the temporary file.
+func writeFileAtomic(to string, data []byte) error {
+	// The agent loads every *.xml in its config folders, so the temporary file uses a .tmp suffix.
 	tmp, err := os.CreateTemp(filepath.Dir(to), filepath.Base(to)+".*.tmp")
 	if err != nil {
 		return err
@@ -125,7 +134,7 @@ func moveFile(from string, to string) error {
 	if err != nil {
 		return errors.Join(err, os.Remove(tmp.Name()))
 	}
-	return os.Remove(from)
+	return nil
 }
 
 func (config *Config) getServiceInfo(ctx context.Context) (err error) {
@@ -159,7 +168,7 @@ func (config *Config) saveFile(ctx context.Context, property string, val []byte)
 	log.Infof(ctx, "actual value for property '%s' : %v", property, string(val))
 
 	target := config.propFile(property)
-	err := os.WriteFile(target, val, 0644)
+	err := writeFileAtomic(target, val)
 	if err != nil {
 		log.Errorf(ctx, err, "failed to write property to file '%s/%s'", config.TargetFolder, property)
 	}

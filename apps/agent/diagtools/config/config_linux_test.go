@@ -38,6 +38,30 @@ func TestMoveEscConfigFileToAnotherFilesystem(t *testing.T) {
 	})
 }
 
+func TestSaveFile(t *testing.T) {
+	t.Run("a write that fails halfway leaves no truncated file", func(t *testing.T) {
+		folder := t.TempDir()
+		limitFileSize(t, 4096)
+
+		cfg := Config{TargetFolder: folder}
+		err := cfg.saveFile(context.Background(), "esc.config", []byte(strings.Repeat("<rule/>\n", 1000)))
+		assert.ErrorIs(t, err, syscall.EFBIG)
+
+		assertFolder(t, folder, map[string]string{})
+	})
+	t.Run("a write that fails halfway leaves the earlier file", func(t *testing.T) {
+		folder := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(folder, "esc.config"), []byte("earlier"), 0644))
+		limitFileSize(t, 4096)
+
+		cfg := Config{TargetFolder: folder}
+		err := cfg.saveFile(context.Background(), "esc.config", []byte(strings.Repeat("<rule/>\n", 1000)))
+		assert.ErrorIs(t, err, syscall.EFBIG)
+
+		assertFolder(t, folder, map[string]string{"esc.config": "earlier"})
+	})
+}
+
 // escConfigOnAnotherFilesystem writes esc.config with the content, and returns its path and a runtime folder that a
 // rename from it cannot reach.
 func escConfigOnAnotherFilesystem(t *testing.T, content string) (source string, folder string) {
