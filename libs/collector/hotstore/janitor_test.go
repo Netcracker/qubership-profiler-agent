@@ -664,3 +664,45 @@ func TestPartitionResurrectOnLateInsert(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, stats.PartitionsDropped)
 }
+
+// breakPartitionPaths makes the PartitionPaths query fail. On an empty store
+// that is the second query of refreshBackpressure, which is the last step of
+// JanitorPass, and every step before it still succeeds.
+func breakPartitionPaths(t *testing.T, store *Store) {
+	t.Helper()
+	require.NoError(t, store.db.meta.Exec(
+		`ALTER TABLE call_partitions RENAME COLUMN path TO path_gone`).Error)
+}
+
+// waitPastMs returns once the wall clock is past ms, so that a timestamp taken
+// afterwards differs from ms.
+func waitPastMs(ms int64) {
+	for time.Now().UnixMilli() <= ms {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestJanitorLastSuccessTimestamp pins that JanitorLastSuccessMs records the
+// wall clock of the last pass that completed every step, whatever nowMs the
+// pass was given, and keeps that value while later passes fail.
+func TestJanitorLastSuccessTimestamp(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(Config{DataDir: t.TempDir()})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	assert.EqualValues(t, 0, store.JanitorLastSuccessMs(), "JanitorLastSuccessMs() before the first pass")
+
+	before := time.Now().UnixMilli()
+	_, err = store.JanitorPass(ctx, time.Now().Add(2*time.Hour).UnixMilli())
+	require.NoError(t, err)
+	after := time.Now().UnixMilli()
+	succeeded := store.JanitorLastSuccessMs()
+	assert.GreaterOrEqual(t, succeeded, before, "JanitorLastSuccessMs() after a pass given nowMs = now + 2h")
+	require.LessOrEqual(t, succeeded, after, "JanitorLastSuccessMs() after a pass given nowMs = now + 2h")
+
+	breakPartitionPaths(t, store)
+	waitPastMs(succeeded)
+	_, err = store.JanitorPass(ctx, time.Now().UnixMilli())
+	require.ErrorContains(t, err, "no such column: path", "JanitorPass")
+	assert.Equal(t, succeeded, store.JanitorLastSuccessMs(), "JanitorLastSuccessMs() after a pass whose last step failed")
+}
