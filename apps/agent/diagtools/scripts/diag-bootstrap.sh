@@ -120,8 +120,8 @@ mkdir -p "${NC_DIAGNOSTIC_FOLDER}"
 # The runtime folder may be a volume that outlives a container restart. properties/ caches settings from consul, the
 # config server, or ZooKeeper, and a setting removed there has to stop applying. pod.name is the name that the previous
 # JVM reported to the collector. localdump/ stays: the agent prunes old dumps itself.
-# After a dev mode update, both folders hold the settings fetched earlier in the same start, so they are kept in case
-# the second fetch fails.
+# After a dev mode update, properties/ and config/ hold what was fetched earlier in the same start, so they are kept in
+# case the second fetch fails.
 if [[ "${ALREADY_UPDATED}" != "UPDATED" ]] && ! rm -rf "${NC_DIAGNOSTIC_FOLDER}/properties" "${NC_DIAGNOSTIC_FOLDER}/pod.name" 2>/dev/null; then
   write_esc_log "WARNING: failed to remove properties/ and pod.name of the previous run from ${NC_DIAGNOSTIC_FOLDER}"
 fi

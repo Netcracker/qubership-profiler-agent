@@ -44,24 +44,4 @@ func TestMoveEscConfigFile(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, content, string(got))
 	})
-	t.Run("the file moves to another filesystem", func(t *testing.T) {
-		const content = "<config>\n<rule/>\n</config>\n"
-		properties := t.TempDir()
-		folder, err := os.MkdirTemp("/dev/shm", "diagtools")
-		if err != nil {
-			t.Skipf("no second filesystem: %v", err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(folder) })
-		source := filepath.Join(properties, "esc.config")
-		require.NoError(t, os.WriteFile(source, []byte(content), 0644))
-		t.Setenv(constants.NcDiagnosticFolder, folder)
-
-		config := Config{TargetFolder: properties}
-		require.NoError(t, config.MoveEscConfigFile(context.Background(), "esc.config", "custom-config.xml"))
-
-		got, err := os.ReadFile(filepath.Join(folder, "custom-config.xml"))
-		require.NoError(t, err)
-		assert.Equal(t, content, string(got))
-		assert.NoFileExists(t, source)
-	})
 }

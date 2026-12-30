@@ -102,7 +102,8 @@ func (config *Config) MoveEscConfigFile(ctx context.Context, filename string, ne
 	return
 }
 
-// moveFile moves a file, also to another filesystem, such as a volume mounted at config/.
+// moveFile moves a file, also to another filesystem, such as a volume mounted at config/. When the
+// content cannot be written, the file at the destination stays as it was.
 func moveFile(from string, to string) error {
 	err := os.Rename(from, to)
 	if !errors.Is(err, syscall.EXDEV) {
@@ -112,8 +113,17 @@ func moveFile(from string, to string) error {
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(to, data, 0644); err != nil {
+	// The agent loads *.xml from the folder, so the temporary file has another extension
+	tmp, err := os.CreateTemp(filepath.Dir(to), filepath.Base(to)+".*.tmp")
+	if err != nil {
 		return err
+	}
+	_, err = tmp.Write(data)
+	if err = errors.Join(err, tmp.Chmod(0644), tmp.Close()); err == nil {
+		err = os.Rename(tmp.Name(), to)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
 	}
 	return os.Remove(from)
 }
