@@ -190,16 +190,17 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 	removed := 0
 	var firstErr error
 	for res := range resultCh {
-		if res.ObjectName != "" {
-			pending[res.ObjectName]--
-		}
 		if res.Err != nil {
+			if res.ObjectName != "" && pending[res.ObjectName] > 0 {
+				pending[res.ObjectName]--
+			}
 			log.Error(ctx, res.Err, "[%s] couldn't remove object [%s]", bucketName, res.ObjectName)
 			errs[res.ObjectName] = res.Err
 			if firstErr == nil {
 				firstErr = res.Err
 			}
-		} else {
+		} else if pending[res.ObjectName] > 0 {
+			pending[res.ObjectName]--
 			removed++
 		}
 	}

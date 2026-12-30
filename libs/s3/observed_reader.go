@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -26,9 +27,9 @@ type ObservedReaderAt struct {
 	r    io.ReaderAt
 	size int64
 
-	mu     sync.Mutex
+	rw     sync.RWMutex
 	closed bool
-	failed bool
+	failed atomic.Bool
 }
 
 // NewObservedReaderAt wraps r, an object of size bytes opened under ctx.
@@ -40,9 +41,16 @@ func NewObservedReaderAt(ctx context.Context, r io.ReaderAt, size int64) *Observ
 
 // ReadAt implements [io.ReaderAt].
 func (o *ObservedReaderAt) ReadAt(p []byte, off int64) (int, error) {
-	if off < 0 || off >= o.size || o.isStopped() {
+	if off < 0 || off >= o.size {
 		return o.r.ReadAt(p, off)
 	}
+	o.rw.RLock()
+	if o.closed || o.failed.Load() {
+		o.rw.RUnlock()
+		return o.r.ReadAt(p, off)
+	}
+	defer o.rw.RUnlock()
+
 	start := time.Now()
 	n, err := o.r.ReadAt(p, off)
 	if err == nil || errors.Is(err, io.EOF) {
@@ -50,35 +58,20 @@ func (o *ObservedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		ObserveResult(o.ctx, OperationGet, start, 0, nil)
 		return n, err
 	}
-	if o.markFailed() {
+	if o.failed.CompareAndSwap(false, true) {
 		ObserveResult(o.ctx, OperationGet, start, 0, err)
 	}
 	return n, err
 }
 
-// Close stops future reads from recording without suppressing the outcome of
-// an in-flight read that already started. It does not close the wrapped reader.
+// Close waits for any in-flight admitted reads to finish recording and then
+// stops future reads from recording. It does not close the wrapped reader, so
+// callers such as [OpenedObject.Close] can close the underlying object after
+// Close returns without an admitted read observing a closed-object error.
 func (o *ObservedReaderAt) Close() {
-	o.mu.Lock()
+	o.rw.Lock()
 	o.closed = true
-	o.mu.Unlock()
-}
-
-func (o *ObservedReaderAt) isStopped() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.closed || o.failed
-}
-
-// markFailed reports whether this call is the first failure on this reader, so
-// that of two concurrent reads failing with the same error only one records it
-// while a concurrent Close cannot suppress an in-flight failure.
-func (o *ObservedReaderAt) markFailed() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	first := !o.failed
-	o.failed = true
-	return first
+	o.rw.Unlock()
 }
 
 // OpenedObject is an S3 object opened for ranged reads through
