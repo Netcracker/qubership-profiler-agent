@@ -6,6 +6,8 @@ import (
 	"io"
 	"sync"
 	"time"
+
+	"github.com/minio/minio-go/v7"
 )
 
 // ObservedReaderAt wraps the ranged reads of one opened S3 object and records
@@ -72,4 +74,53 @@ func (o *ObservedReaderAt) stop() bool {
 	first := !o.stopped
 	o.stopped = true
 	return first
+}
+
+// OpenedObject is an S3 object opened for ranged reads through
+// [MinioClient.Open]. Each ReadAt that reaches S3 records under [OperationGet]
+// via [ObservedReaderAt], and Close stops recording before closing the
+// underlying minio object.
+type OpenedObject struct {
+	obj    *minio.Object
+	reader *ObservedReaderAt
+	size   int64
+}
+
+// ReadAt implements [io.ReaderAt].
+func (o *OpenedObject) ReadAt(p []byte, off int64) (int, error) { return o.reader.ReadAt(p, off) }
+
+// Size returns the object's size in bytes from the HEAD response at open time.
+func (o *OpenedObject) Size() int64 { return o.size }
+
+// Close implements [io.Closer].
+func (o *OpenedObject) Close() error {
+	o.reader.Close()
+	return o.obj.Close()
+}
+
+// Open opens key in the client's bucket for ranged reads and verifies its
+// existence and size with a Stat (HEAD) request. It records the HEAD outcome
+// under [OperationGet] (counting one object on success and zero on NoSuchKey)
+// and returns an [OpenedObject] whose ranged reads record under [OperationGet].
+func (m *MinioClient) Open(ctx context.Context, key string) (*OpenedObject, error) {
+	start := time.Now()
+	obj, err := m.Client.GetObject(ctx, m.Bucket(), key, minio.GetObjectOptions{})
+	if err != nil {
+		ObserveResult(ctx, OperationGet, start, 0, err)
+		return nil, err
+	}
+	// GetObject is lazy; Stat is the first round trip and surfaces a 404 of a
+	// concurrently deleted key here.
+	stat, err := obj.Stat()
+	if err != nil {
+		_ = obj.Close()
+		ObserveResult(ctx, OperationGet, start, 0, err)
+		return nil, err
+	}
+	ObserveResult(ctx, OperationGet, start, 1, nil)
+	return &OpenedObject{
+		obj:    obj,
+		reader: NewObservedReaderAt(ctx, obj, stat.Size),
+		size:   stat.Size,
+	}, nil
 }
