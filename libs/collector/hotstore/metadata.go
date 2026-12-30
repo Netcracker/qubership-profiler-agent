@@ -1133,7 +1133,8 @@ func (m *metaDb) InsertCall(bucket int64, row CallIndexRow) error {
 func (m *metaDb) MinTsMs(bucket int64) (*int64, error) {
 	var min *int64
 	err := m.withPartition(bucket, func(db *gorm.DB) error {
-		return db.Raw(`SELECT MIN(ts_ms) FROM call_index`).Scan(&min).Error
+		return errors.Wrapf(db.Raw(`SELECT MIN(ts_ms) FROM call_index`).Scan(&min).Error,
+			"read the oldest call in %s", m.partitionPath(bucket))
 	})
 	return min, err
 }
@@ -1380,7 +1381,7 @@ func (m *metaDb) PodWindows(bucket int64) (map[string][2]int64, error) {
 func (m *metaDb) Buckets() ([]int64, error) {
 	var buckets []int64
 	err := m.meta.Raw(`SELECT bucket FROM call_partitions WHERE dropped_at IS NULL ORDER BY bucket`).Scan(&buckets).Error
-	return buckets, err
+	return buckets, errors.Wrap(err, "list call partitions")
 }
 
 // UploadedCalls reads seal_state and parquet_local in one transaction, so

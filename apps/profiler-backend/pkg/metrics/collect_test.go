@@ -1,12 +1,16 @@
 package metrics
 
 import (
+	"context"
 	"testing"
+	"time"
 
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol/data"
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/hotstore"
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/ingest"
 	"github.com/Netcracker/qubership-profiler-backend/libs/maintain"
 	"github.com/Netcracker/qubership-profiler-backend/libs/s3"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -14,7 +18,7 @@ import (
 // TestRegisterCollectSeries pins the metric-name contract: dashboards and the
 // PrometheusRule alerts reference these names, so a rename must fail a test.
 func TestRegisterCollectSeries(t *testing.T) {
-	store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir()})
+	store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir(), JanitorCheckInterval: 30 * time.Second})
 	require.NoError(t, err)
 	defer func() { _ = store.Close() }()
 
@@ -76,9 +80,108 @@ func TestRegisterCollectSeries(t *testing.T) {
 		"profiler_janitor_orphan_parquet_removed_total",
 		// The near-empty fast-path purge (03 §3.9 step 18a).
 		"profiler_janitor_wals_fast_purged_total",
+		// Freshness of the gauges the janitor and the backpressure refresh
+		// measure (issue #952).
+		"profiler_janitor_last_success_timestamp_seconds",
+		"profiler_backpressure_last_refresh_timestamp_seconds",
 	} {
 		assert.True(t, names[want], "missing series %s", want)
 	}
+}
+
+// gaugeValues gathers reg and returns the value of each series of the named
+// gauge, or nil when the gauge is absent.
+func gaugeValues(t *testing.T, reg prometheus.Gatherer, name string) []float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	var values []float64
+	for _, mf := range families {
+		if mf.GetName() == name {
+			for _, m := range mf.GetMetric() {
+				values = append(values, m.GetGauge().GetValue())
+			}
+		}
+	}
+	return values
+}
+
+func TestFreshnessGaugesReportUnixSecondsOfTheirOwnProducer(t *testing.T) {
+	ctx := context.Background()
+	store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir(), JanitorCheckInterval: 30 * time.Second})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	reg := NewRegistry()
+	RegisterCollect(reg, store, nil)
+	const janitor = "profiler_janitor_last_success_timestamp_seconds"
+	const refresh = "profiler_backpressure_last_refresh_timestamp_seconds"
+	unixSeconds := func() float64 { return float64(time.Now().UnixMilli()) / 1000 }
+	assertBetween := func(name string, before, after float64) {
+		t.Helper()
+		values := gaugeValues(t, reg, name)
+		require.Len(t, values, 1, name)
+		assert.GreaterOrEqual(t, values[0], before, name)
+		assert.LessOrEqual(t, values[0], after, name)
+	}
+
+	// Recover refreshes backpressure and runs no janitor pass.
+	before := unixSeconds()
+	require.NoError(t, store.Recover(ctx))
+	assertBetween(refresh, before, unixSeconds())
+	assert.Equal(t, []float64{0}, gaugeValues(t, reg, janitor), "%s before the first pass", janitor)
+
+	before = unixSeconds()
+	_, err = store.JanitorPass(ctx, time.Now().UnixMilli())
+	require.NoError(t, err)
+	assertBetween(janitor, before, unixSeconds())
+}
+
+// A constant 0 would keep ProfilerJanitorStalled firing on a collector that
+// runs no janitor by configuration.
+func TestJanitorTimestampAbsentWhenTheLoopIsDisabled(t *testing.T) {
+	store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir(), JanitorCheckInterval: 0})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	reg := NewRegistry()
+	RegisterCollect(reg, store, nil)
+
+	assert.Empty(t, gaugeValues(t, reg, "profiler_janitor_last_success_timestamp_seconds"))
+}
+
+func TestHotWindowLagIsTheAgeOfTheOldestCallInSeconds(t *testing.T) {
+	store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir()})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	now := time.Now()
+	pr, err := store.OpenPodRestart(hotstore.PodRestartKey{
+		Namespace: "ns", Service: "svc", PodName: "pod", RestartTimeMs: now.Add(-2 * time.Hour).UnixMilli()})
+	require.NoError(t, err)
+	for i, age := range []time.Duration{time.Hour, time.Minute} {
+		require.NoError(t, pr.AppendCall(now.Add(-age).UnixMilli(), data.Call{TraceFileIndex: 1, RecordIndex: i}))
+	}
+	reg := NewRegistry()
+	RegisterCollect(reg, store, nil)
+
+	lag := gaugeValues(t, reg, "profiler_hotstore_hot_window_lag_seconds")
+	require.Len(t, lag, 1)
+	assert.InDelta(t, 3600, lag[0], 60, "lag with calls 1h and 1m old")
+}
+
+// TestHotWindowLagAbsentOnReadError pins that hot_window_lag_seconds reads 0
+// for an empty hot window and is absent when the hot index cannot be read, so
+// a failed read is not reported as an empty window.
+func TestHotWindowLagAbsentOnReadError(t *testing.T) {
+	store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir()})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+
+	reg := NewRegistry()
+	RegisterCollect(reg, store, nil)
+	const name = "profiler_hotstore_hot_window_lag_seconds"
+	assert.Equal(t, []float64{0}, gaugeValues(t, reg, name), "%s with an empty hot window", name)
+
+	require.NoError(t, store.Close())
+	assert.Empty(t, gaugeValues(t, reg, name), "%s after the hot index was closed", name)
 }
 
 // TestRegisterIngestSeries pins the ingest metric names, including the
