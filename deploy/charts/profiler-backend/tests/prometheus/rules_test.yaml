@@ -116,6 +116,117 @@ tests:
         alertname: ProfilerLoopErrors
         exp_alerts: []
 
+  # The ProfilerJanitorStalled series start at t=100m, so that time() is far
+  # past 0 as on a real clock. process_start_time_seconds is 6000, the start of
+  # the collector.
+  #
+  # A stalled janitor: its last pass completes at t=110m (6600). The age is
+  # exactly 900s at t=125m and first exceeds it at t=126m, so the alert goes
+  # pending then and fires at t=131m. A rule written with >= would already fire
+  # at t=130m.
+  - interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="collector", instance="a"}'
+        values: "_x100 6000x60"
+      - series: 'profiler_janitor_last_success_timestamp_seconds{job="collector", instance="a"}'
+        values: "_x100 0 6060+60x9 6600x40"
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: ProfilerJanitorStalled
+        exp_alerts: [] # 1200s old, but pending only since t=126m
+      - eval_time: 131m
+        alertname: ProfilerJanitorStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: collector
+              instance: a
+            exp_annotations:
+              summary: "The janitor has not completed a pass for 15 minutes"
+              description: "No janitor pass completed every step in the last 15 minutes. Retention and eviction may not be running, and segments_disk_bytes and inram_bytes may be stale, in which case ProfilerDiskBudgetNearFull may not fire. Check the collector log for \"janitor pass failed\"; if there is no such record, the pass is hanging or the janitor loop is not running."
+
+  # Instance a has failed every pass since startup, so its age counts from the
+  # process start and exceeds 900s from t=116m on. Instance b, which started at
+  # the same time and completes its passes, must not page.
+  - interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="collector", instance="a"}'
+        values: "_x100 6000x60"
+      - series: 'profiler_janitor_last_success_timestamp_seconds{job="collector", instance="a"}'
+        values: "_x100 0x60"
+      - series: 'process_start_time_seconds{job="collector", instance="b"}'
+        values: "_x100 6000x60"
+      - series: 'profiler_janitor_last_success_timestamp_seconds{job="collector", instance="b"}'
+        values: "_x100 0 6060+60x59"
+    alert_rule_test:
+      - eval_time: 120m
+        alertname: ProfilerJanitorStalled
+        exp_alerts: [] # 1200s since startup, but pending only since t=116m
+      - eval_time: 121m
+        alertname: ProfilerJanitorStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: collector
+              instance: a
+            exp_annotations:
+              summary: "The janitor has not completed a pass for 15 minutes"
+              description: "No janitor pass completed every step in the last 15 minutes. Retention and eviction may not be running, and segments_disk_bytes and inram_bytes may be stale, in which case ProfilerDiskBudgetNearFull may not fire. Check the collector log for \"janitor pass failed\"; if there is no such record, the pass is hanging or the janitor loop is not running."
+
+  # A 10-minute janitor interval with every pass succeeding must never page,
+  # neither before the first pass at t=110m nor between passes. A process that
+  # exports no janitor timestamp, such as a query replica or a collector with
+  # the janitor loop disabled, must not page however long it runs.
+  - interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="collector", instance="a"}'
+        values: "_x100 6000x60"
+      - series: 'profiler_janitor_last_success_timestamp_seconds{job="collector", instance="a"}'
+        values: "_x100 0x9 6600x9 7200x9 7800x9"
+      - series: 'process_start_time_seconds{job="query", instance="c"}'
+        values: "60x160"
+      - series: 'process_start_time_seconds{job="collector", instance="d"}'
+        values: "60x160"
+    alert_rule_test:
+      - eval_time: 109m
+        alertname: ProfilerJanitorStalled
+        exp_alerts: []
+      - eval_time: 119m
+        alertname: ProfilerJanitorStalled
+        exp_alerts: []
+      - eval_time: 139m
+        alertname: ProfilerJanitorStalled
+        exp_alerts: []
+
+  # Stale backpressure gauges: the refresh timestamp stops at 600 (t=10m), so
+  # its age first exceeds 900s at t=26m and the alert fires at t=31m.
+  - interval: 1m
+    input_series:
+      - series: "profiler_backpressure_last_refresh_timestamp_seconds"
+        values: "0+60x10 600x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ProfilerBackpressureStale
+        exp_alerts: [] # 1200s old, but pending only since t=26m
+      - eval_time: 31m
+        alertname: ProfilerBackpressureStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The pending-upload gauges have not been refreshed for 15 minutes"
+              description: "No backpressure refresh completed in the last 15 minutes. pending_parquet_bytes, partitions_disk_bytes, and wal_disk_bytes are stale, and the seal and ingest gates keep their last state: a collector that was refusing agent data keeps refusing it, and one that was accepting it keeps accepting it past PROFILER_PENDING_UPLOAD_MAX_BYTES. Check the collector log for failed janitor, seal, and upload passes."
+
+  # A refresh that keeps completing must never page.
+  - interval: 1m
+    input_series:
+      - series: "profiler_backpressure_last_refresh_timestamp_seconds"
+        values: "0+60x50"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: ProfilerBackpressureStale
+        exp_alerts: []
+
   # Ingest refusals: the gate starts refusing at t=10m and the counter climbs;
   # the alert fires once the 5m for-window closes, and a collector that never
   # refuses must never page.
