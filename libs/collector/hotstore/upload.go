@@ -20,7 +20,9 @@ type (
 	// PUTs at deterministic keys (01-write-contract.md §6.2, §6.6). Every
 	// implementation must wrap a rejection that retrying cannot fix in
 	// PermanentUploadError so the quarantine path (§8) can tell it apart from
-	// a transient 5xx/network failure.
+	// a transient 5xx/network failure, and wrap local pre-request failures
+	// (such as failing to open or stat a local file) in LocalUploadError so
+	// they do not count as S3 PUT failures.
 	ObjectStore interface {
 		PutFile(ctx context.Context, key, localPath string) error
 		PutBytes(ctx context.Context, key string, body []byte) error
@@ -30,6 +32,11 @@ type (
 	// file moves to upload-failed/ for human attention and its segment
 	// refcounts stay pinned (01-write-contract.md §8).
 	PermanentUploadError struct{ Err error }
+
+	// LocalUploadError marks a failure before any S3 request was sent, such as
+	// an unreadable local parquet file in PutFile or a pre-PUT manifest error.
+	// It does not increment FailedPuts or drive the upload outage state.
+	LocalUploadError struct{ Err error }
 
 	// Uploader drains parquet_local to S3 and upserts the per-day pods/v1
 	// identity manifests (01-write-contract.md §3.6, §6.2; 03-lifecycle.md
@@ -42,12 +49,14 @@ type (
 
 		mu       sync.Mutex
 		counters UploadStats
-		// failing and failingSinceMs hold the upload health that
-		// noteUploadHealth logs on transition: failing is set by the first
-		// pass whose files fail transiently and cleared by the pass that
-		// recovers. Guarded by mu.
-		failing        bool
-		failingSinceMs int64
+		// failing and failingSince hold the S3 upload health logged on
+		// transition: failing is set on the first transient PUT failure
+		// (retries exhausted) and cleared at the end of a pass with at least
+		// one accepted PUT and no transient or permanent PUT failures. While
+		// any file keeps failing transiently on every pass, failing stays true
+		// and per-file causes stay available at DEBUG. Guarded by mu.
+		failing      bool
+		failingSince time.Time
 
 		// loopErrors counts failed upload passes at the pass-failed log site
 		// (the upload_loop_errors_total seam). Per-file PUT failures are counted
@@ -103,6 +112,16 @@ func IsPermanentUploadError(err error) bool {
 	return errors.As(err, &p)
 }
 
+func (e *LocalUploadError) Error() string { return "local upload error: " + e.Err.Error() }
+func (e *LocalUploadError) Unwrap() error { return e.Err }
+
+// IsLocalUploadError reports whether an upload error happened locally before
+// any request reached S3.
+func IsLocalUploadError(err error) bool {
+	var l *LocalUploadError
+	return errors.As(err, &l)
+}
+
 // NewUploader binds the store to an object store. The seal pass records every
 // file's deterministic S3 key, so the uploader never derives keys itself.
 func NewUploader(store *Store, s3 ObjectStore) *Uploader {
@@ -120,41 +139,33 @@ func (u *Uploader) CountersSnapshot() UploadStats {
 // upload_loop_errors_total seam), distinct from the per-file FailedPuts.
 func (u *Uploader) LoopErrors() int64 { return u.loopErrors.Load() }
 
-// add merges another stats bundle in; used by the pass accumulator and by
-// the №25 upload workers merging their per-worker counts.
-func (s *UploadStats) add(o UploadStats) {
-	s.UploadedFiles += o.UploadedFiles
-	s.FailedPuts += o.FailedPuts
-	s.RetriedPuts += o.RetriedPuts
-	s.QuarantinedFiles += o.QuarantinedFiles
-	s.QuarantinedObjects += o.QuarantinedObjects
-	s.ManifestPuts += o.ManifestPuts
-	s.SegmentsDeleted += o.SegmentsDeleted
-	s.RequeuedFiles += o.RequeuedFiles
-}
-
-func (u *Uploader) accumulate(stats UploadStats) {
+// count updates both the current pass's stats and the process-lifetime
+// counters under u.mu so CountersSnapshot observes FailedPuts and other
+// progress while a long pass is still running.
+func (u *Uploader) count(pass *UploadStats, fn func(*UploadStats)) {
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.counters.add(stats)
+	fn(pass)
+	fn(&u.counters)
+	u.mu.Unlock()
 }
 
 // Pass runs one upload round: the quarantine re-test, pending parquet files,
-// then the refcount-0 segment sweep. Per-file failures are counted and left
-// for the next pass, and only the transitions into and out of failing
-// uploads are logged; a context or SQLite failure aborts the pass.
+// then the refcount-0 segment sweep. A per-file failure does not abort the
+// pass. A file whose S3 PUT fails transiently stays pending, and only the
+// transitions into and out of failing uploads are logged for it; a file that
+// S3 rejects permanently, that is missing on disk, or that fails locally before
+// any PUT gets its own record. A context or SQLite failure aborts the pass.
 func (u *Uploader) Pass(ctx context.Context) (UploadStats, error) {
 	var stats UploadStats
-	defer func() { u.accumulate(stats) }()
 
 	if err := u.requeueQuarantined(ctx, &stats); err != nil {
 		return stats, err
 	}
-	failures, pending, err := u.uploadPending(ctx, &stats)
+	health, err := u.uploadPending(ctx, &stats)
 	if err != nil {
 		return stats, err
 	}
-	u.noteUploadHealth(ctx, failures, pending, stats.UploadedFiles)
+	u.finishUploadHealth(ctx, health, stats.UploadedFiles)
 	if err := u.sweepSegments(ctx, &stats); err != nil {
 		return stats, err
 	}
@@ -173,8 +184,8 @@ func (u *Uploader) requeueQuarantined(ctx context.Context, stats *UploadStats) e
 	if err != nil {
 		return err
 	}
-	stats.RequeuedFiles += files
 	if files > 0 {
+		u.count(stats, func(s *UploadStats) { s.RequeuedFiles += files })
 		log.Info(ctx, "upload: re-testing %d quarantined files", files)
 	}
 	return nil
@@ -186,17 +197,14 @@ func (u *Uploader) requeueQuarantined(ctx context.Context, stats *UploadStats) e
 // refresh the day's pods manifest, and only then commit uploaded_at together
 // with the refcount release — any failure before the commit leaves the row
 // pending and the next pass redoes the idempotent PUTs.
-//
-// It returns the transient per-file failures of the pass and the number of
-// files pending when the pass started.
-func (u *Uploader) uploadPending(ctx context.Context, stats *UploadStats) (*passFailures, int, error) {
-	failures := &passFailures{}
+func (u *Uploader) uploadPending(ctx context.Context, stats *UploadStats) (*passHealth, error) {
 	files, err := u.store.db.PendingUploads()
 	if err != nil {
-		return failures, 0, err
+		return &passHealth{}, err
 	}
+	health := &passHealth{pending: len(files)}
 	if len(files) == 0 {
-		return failures, 0, nil
+		return health, nil
 	}
 	workers := u.store.cfg.UploadConcurrency
 	if workers > len(files) {
@@ -204,7 +212,7 @@ func (u *Uploader) uploadPending(ctx context.Context, stats *UploadStats) (*pass
 	}
 
 	var (
-		mu            sync.Mutex // guards firstErr, manifestsDone, and the merge into stats
+		mu            sync.Mutex // guards firstErr and manifestsDone
 		firstErr      error
 		manifestsDone = map[string]manifestOutcome{}
 	)
@@ -214,7 +222,6 @@ func (u *Uploader) uploadPending(ctx context.Context, stats *UploadStats) (*pass
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var local UploadStats
 			for f := range jobs {
 				mu.Lock()
 				stop := firstErr != nil
@@ -222,7 +229,7 @@ func (u *Uploader) uploadPending(ctx context.Context, stats *UploadStats) (*pass
 				if stop || ctx.Err() != nil {
 					continue // drain the channel; the pass is already failing
 				}
-				if err := u.uploadOne(ctx, f, &local, &mu, manifestsDone, failures); err != nil {
+				if err := u.uploadOne(ctx, f, stats, &mu, manifestsDone, health); err != nil {
 					mu.Lock()
 					if firstErr == nil {
 						firstErr = err
@@ -230,9 +237,6 @@ func (u *Uploader) uploadPending(ctx context.Context, stats *UploadStats) (*pass
 					mu.Unlock()
 				}
 			}
-			mu.Lock()
-			stats.add(local)
-			mu.Unlock()
 		}()
 	}
 	for _, f := range files {
@@ -240,59 +244,76 @@ func (u *Uploader) uploadPending(ctx context.Context, stats *UploadStats) (*pass
 	}
 	close(jobs)
 	wg.Wait()
-	return failures, len(files), firstErr
+	return health, firstErr
 }
 
-// passFailures collects the files of one upload pass that failed transiently
-// and stay pending: their PUT exhausted its retries, or their pods manifest
-// upsert failed. Safe for concurrent use by the upload workers.
-type passFailures struct {
-	mu    sync.Mutex
-	files int64
-	first error
+// passHealth tracks the S3 PUT outcomes of one upload pass so Uploader logs
+// outage entry on the first failed PUT and recovery only after a pass with an
+// accepted PUT and no failed or rejected PUTs. Its fields are guarded by
+// Uploader.mu.
+type passHealth struct {
+	pending               int
+	hadTransientFailure   bool
+	hadPermanentRejection bool
+	firstAcceptedAt       time.Time
 }
 
-func (p *passFailures) record(err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.files++
-	if p.first == nil {
-		p.first = err
-	}
-}
-
-// noteUploadHealth logs the transitions of the upload health, once each: the
-// first pass with transient failures enters the failing state, and the first
-// pass after it that has none and either uploads a file or starts with
-// nothing pending leaves it. Every other pass logs nothing, so the log volume
-// of an S3 outage does not grow with the backlog; the failures stay counted
-// on put_failures_total. A pass whose files all went to quarantine uploads
-// nothing and leaves the state as it was.
-func (u *Uploader) noteUploadHealth(ctx context.Context, failures *passFailures, pending int, uploaded int64) {
+func (u *Uploader) noteAcceptedPut(h *passHealth) {
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	switch {
-	case failures.files > 0 && !u.failing:
+	if h.firstAcceptedAt.IsZero() {
+		h.firstAcceptedAt = time.Now()
+	}
+	u.mu.Unlock()
+}
+
+func (u *Uploader) notePermanentRejection(h *passHealth) {
+	u.mu.Lock()
+	h.hadPermanentRejection = true
+	u.mu.Unlock()
+}
+
+func (u *Uploader) noteTransientPutFailure(ctx context.Context, h *passHealth, key string, cause error) {
+	u.mu.Lock()
+	h.hadTransientFailure = true
+	opened := !u.failing
+	if opened {
 		u.failing = true
-		u.failingSinceMs = time.Now().UnixMilli()
-		log.Error(ctx, failures.first,
-			"upload: %d of %d pending files failed to upload and stay pending; until uploads recover, "+
+		u.failingSince = time.Now()
+	}
+	u.mu.Unlock()
+	if opened {
+		log.Error(ctx, cause,
+			"upload: uploads are failing (%d pending files in pass); until uploads recover, "+
 				"later failures are counted on profiler_upload_put_failures_total and not logged, "+
-				"and the backlog shows on profiler_upload_backlog; first failure",
-			failures.files, pending)
-	case failures.files == 0 && u.failing && (uploaded > 0 || pending == 0):
-		u.failing = false
-		failedFor := time.Duration(time.Now().UnixMilli()-u.failingSinceMs) * time.Millisecond
-		log.Info(ctx, "upload: uploads recovered after failing for %v; this pass uploaded %d of %d pending files",
-			failedFor, uploaded, pending)
+				"and the backlog shows on profiler_upload_backlog; first failure on %s",
+			h.pending, key)
 	}
 }
 
-// uploadOne runs the §6.2 sequence for one file. A transient per-file
-// failure is recorded in failures and left for the next pass (nil); only a
-// context or SQLite failure comes back as an error and fails the pass.
+// finishUploadHealth closes an active outage once a pass completes without
+// transient or permanent PUT failures and S3 accepted at least one PUT. An
+// empty queue or a pass that only quarantined files does not prove S3 accepts
+// uploads and leaves the state unchanged.
+func (u *Uploader) finishUploadHealth(ctx context.Context, h *passHealth, uploaded int64) {
+	u.mu.Lock()
+	recovered := u.failing && !h.hadTransientFailure && !h.hadPermanentRejection && !h.firstAcceptedAt.IsZero()
+	var failedFor time.Duration
+	if recovered {
+		u.failing = false
+		failedFor = h.firstAcceptedAt.Sub(u.failingSince).Round(time.Millisecond)
+	}
+	u.mu.Unlock()
+	if recovered {
+		log.Info(ctx, "upload: uploads recovered after failing for %v; this pass uploaded %d of %d pending files",
+			failedFor, uploaded, h.pending)
+	}
+}
+
+// uploadOne runs the §6.2 sequence for one file. A per-file failure leaves the
+// file pending and returns nil; only a context or SQLite failure comes back as
+// an error and aborts the pass.
 func (u *Uploader) uploadOne(ctx context.Context, f ParquetLocalFile, stats *UploadStats,
-	manifestMu *sync.Mutex, manifestsDone map[string]manifestOutcome, failures *passFailures) error {
+	manifestMu *sync.Mutex, manifestsDone map[string]manifestOutcome, health *passHealth) error {
 
 	// A re-queued manifest-quarantined row already has its body in S3
 	// (body_durable_at set): skip the body PUT and re-test only the pending
@@ -306,18 +327,21 @@ func (u *Uploader) uploadOne(ctx context.Context, f ParquetLocalFile, stats *Upl
 			log.Warning(ctx, "upload: sealed parquet %s is missing on disk, skipping", f.Path)
 			return nil
 		}
-		err := u.putWithRetry(ctx, f.S3Key, func() error { return u.s3.PutFile(ctx, f.S3Key, f.Path) }, stats)
-		if IsPermanentUploadError(err) {
-			if qErr := u.quarantine(ctx, f, err, stats); qErr != nil {
-				log.Error(ctx, qErr, "upload: quarantine of %s failed; the file stays pending", f.Path)
-			}
-			return nil
-		}
+		err := u.putWithRetry(ctx, f.S3Key, func() error { return u.s3.PutFile(ctx, f.S3Key, f.Path) }, stats, health)
 		if err != nil {
 			if ctx.Err() != nil {
-				return err
+				return ctx.Err()
 			}
-			failures.record(err)
+			if IsPermanentUploadError(err) {
+				if qErr := u.quarantine(ctx, f, err, stats); qErr != nil {
+					log.Error(ctx, qErr, "upload: S3 rejected %s (%v), and moving it to upload-failed/ failed; the file stays pending", f.S3Key, err)
+				}
+				return nil
+			}
+			if IsLocalUploadError(err) {
+				log.Error(ctx, err, "upload: cannot read local parquet %s (%s); stays pending", f.Path, f.S3Key)
+				return nil
+			}
 			log.Debug(ctx, "upload: PUT %s failed after retries; will retry next pass: %v", f.S3Key, err)
 			return nil
 		}
@@ -331,16 +355,19 @@ func (u *Uploader) uploadOne(ctx context.Context, f ParquetLocalFile, stats *Upl
 	// per (pod-restart, day) and the PUT itself is idempotent, so coarse
 	// serialization is correct and manifests are rare next to parquet PUTs.
 	manifestMu.Lock()
-	outcome, mErr := u.upsertManifest(ctx, f, manifestsDone, stats)
+	outcome, mErr := u.upsertManifest(ctx, f, manifestsDone, stats, health)
 	manifestMu.Unlock()
 	if mErr != nil {
 		if ctx.Err() != nil {
-			return mErr
+			return ctx.Err()
+		}
+		if IsLocalUploadError(mErr) {
+			log.Error(ctx, mErr, "upload: pods manifest for %s failed locally; %s stays pending", f.PodRestart, f.S3Key)
+			return nil
 		}
 		// uploaded_at stays NULL, so the next pass re-runs the manifest PUT; the
 		// body is already durable (body_durable_at set above), so it is not
 		// re-PUT. Both are idempotent.
-		failures.record(mErr)
 		log.Debug(ctx, "upload: pods manifest for %s failed; %s stays pending: %v", f.PodRestart, f.S3Key, mErr)
 		return nil
 	}
@@ -357,36 +384,48 @@ func (u *Uploader) uploadOne(ctx context.Context, f ParquetLocalFile, stats *Upl
 		if qErr := u.store.db.QuarantineForManifest(f.Path, time.Now().UnixMilli()); qErr != nil {
 			return qErr
 		}
-		stats.QuarantinedFiles++
+		u.count(stats, func(s *UploadStats) { s.QuarantinedFiles++ })
 		log.Warning(ctx, "upload: quarantined %s until its pod manifest is durable; the pod-restart stays pending, not silently undiscoverable", f.S3Key)
 		return nil
 	}
 	if err := u.store.db.MarkUploaded(f.Path, time.Now().UnixMilli()); err != nil {
 		return err
 	}
-	stats.UploadedFiles++
+	u.count(stats, func(s *UploadStats) { s.UploadedFiles++ })
 	log.Debug(ctx, "uploaded %s (%d rows)", f.S3Key, f.RowCount)
 	return nil
 }
 
-// putWithRetry runs one PUT with the §6.2 exponential backoff. A permanent
-// rejection returns immediately; exhausting the in-pass attempts returns the
-// last error and the file stays pending for the next pass.
-func (u *Uploader) putWithRetry(ctx context.Context, key string, put func() error, stats *UploadStats) error {
+// putWithRetry runs one PUT with the §6.2 exponential backoff and feeds the
+// outcome into the live counters and passHealth. A local pre-PUT error or a
+// permanent rejection returns immediately; exhausting the in-pass attempts
+// enters the failing state on the first transient failure and leaves the file
+// pending for the next pass.
+func (u *Uploader) putWithRetry(ctx context.Context, key string, put func() error, stats *UploadStats, health *passHealth) error {
 	cfg := u.store.cfg
 	delay := cfg.UploadRetryBaseDelay
 	for attempt := 1; ; attempt++ {
 		err := put()
-		if err != nil {
-			stats.FailedPuts++
+		if err == nil {
+			u.noteAcceptedPut(health)
+			return nil
 		}
-		if err == nil || IsPermanentUploadError(err) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if IsLocalUploadError(err) {
+			return err
+		}
+		u.count(stats, func(s *UploadStats) { s.FailedPuts++ })
+		if IsPermanentUploadError(err) {
+			u.notePermanentRejection(health)
 			return err
 		}
 		if attempt >= cfg.UploadRetryAttempts {
+			u.noteTransientPutFailure(ctx, health, key, err)
 			return err
 		}
-		stats.RetriedPuts++
+		u.count(stats, func(s *UploadStats) { s.RetriedPuts++ })
 		log.Debug(ctx, "upload: PUT %s attempt %d/%d failed, retrying in %v: %v",
 			key, attempt, cfg.UploadRetryAttempts, delay, err)
 		select {
@@ -431,7 +470,7 @@ func (u *Uploader) quarantine(ctx context.Context, f ParquetLocalFile, cause err
 	if err := u.store.db.MarkUploadFailed(f.Path, dest, time.Now().UnixMilli()); err != nil {
 		return err
 	}
-	stats.QuarantinedFiles++
+	u.count(stats, func(s *UploadStats) { s.QuarantinedFiles++ })
 	log.Error(ctx, cause, "upload: S3 rejected %s; moved to %s, segment refcounts stay pinned", f.S3Key, dest)
 	return nil
 }
@@ -461,7 +500,7 @@ const (
 // stays pending for the next pass. The permanent rejection is NOT terminal —
 // the manifest body is kept under upload-failed/ for inspection, but the №2
 // slow re-test retries it, so a healed (operational) rejection recovers.
-func (u *Uploader) upsertManifest(ctx context.Context, f ParquetLocalFile, done map[string]manifestOutcome, stats *UploadStats) (manifestOutcome, error) {
+func (u *Uploader) upsertManifest(ctx context.Context, f ParquetLocalFile, done map[string]manifestOutcome, stats *UploadStats, health *passHealth) (manifestOutcome, error) {
 	dayStartMs := utcDayStartMs(f.TimeBucketMs)
 	doneKey := fmt.Sprintf("%s/%d", f.PodRestart, dayStartMs)
 	if outcome, ok := done[doneKey]; ok {
@@ -469,15 +508,15 @@ func (u *Uploader) upsertManifest(ctx context.Context, f ParquetLocalFile, done 
 	}
 	key, err := ParsePodRestartKey(f.PodRestart)
 	if err != nil {
-		return manifestRejected, err
+		return manifestRejected, &LocalUploadError{Err: err}
 	}
 	s3Key := path.Join("pods/v1", utcDayPath(dayStartMs), PodRestartHash(key)+".json")
 	timeMinMs, timeMaxMs, ok, err := u.store.db.ManifestBounds(f.PodRestart, dayStartMs, dayStartMs+dayMs)
 	if err != nil {
-		return manifestRejected, err
+		return manifestRejected, &LocalUploadError{Err: err}
 	}
 	if !ok {
-		return manifestRejected, errors.Errorf("no sealed files for %s on day %d despite pending upload", f.PodRestart, dayStartMs)
+		return manifestRejected, &LocalUploadError{Err: errors.Errorf("no sealed files for %s on day %d despite pending upload", f.PodRestart, dayStartMs)}
 	}
 	manifest := podsManifest{
 		Namespace:     key.Namespace,
@@ -491,18 +530,18 @@ func (u *Uploader) upsertManifest(ctx context.Context, f ParquetLocalFile, done 
 	}
 	body, err := json.Marshal(manifest)
 	if err != nil {
-		return manifestRejected, errors.Wrap(err, "encode pods manifest")
+		return manifestRejected, &LocalUploadError{Err: errors.Wrap(err, "encode pods manifest")}
 	}
-	if err := u.putWithRetry(ctx, s3Key, func() error { return u.s3.PutBytes(ctx, s3Key, body) }, stats); err != nil {
+	if err := u.putWithRetry(ctx, s3Key, func() error { return u.s3.PutBytes(ctx, s3Key, body) }, stats, health); err != nil {
 		if !IsPermanentUploadError(err) {
 			return manifestRejected, err
 		}
 		if qErr := u.quarantineObject(ctx, s3Key, body, err); qErr != nil {
-			return manifestRejected, qErr
+			return manifestRejected, &LocalUploadError{Err: errors.Wrapf(qErr, "S3 rejected manifest %s (%v), and saving it to upload-failed/ failed", s3Key, err)}
 		}
 		// Counts a quarantine ATTEMPT: the slow re-test lands here again on every
 		// interval a stuck manifest stays rejected (see the field doc).
-		stats.QuarantinedObjects++
+		u.count(stats, func(s *UploadStats) { s.QuarantinedObjects++ })
 		done[doneKey] = manifestRejected
 		return manifestRejected, nil
 	}
@@ -510,14 +549,14 @@ func (u *Uploader) upsertManifest(ctx context.Context, f ParquetLocalFile, done 
 	// reflects only what still needs a human.
 	u.clearQuarantinedObject(ctx, s3Key)
 	done[doneKey] = manifestDurable
-	stats.ManifestPuts++
+	u.count(stats, func(s *UploadStats) { s.ManifestPuts++ })
 	return manifestDurable, nil
 }
 
 // quarantineObject persists a permanently rejected snapshot or manifest body
-// under upload-failed/<s3 key>, mirroring the parquet quarantine (01 §8): the
-// bytes wait for a human instead of retrying forever. Idempotent — a repeat
-// overwrites the same file.
+// under upload-failed/<s3 key> for inspection, mirroring the parquet quarantine
+// (01 §8). The slow re-test still retries the manifest PUT every
+// PROFILER_QUARANTINE_RETEST_INTERVAL; a repeat rejection overwrites the file.
 func (u *Uploader) quarantineObject(ctx context.Context, s3Key string, body []byte, cause error) error {
 	dest := filepath.Join(u.store.cfg.DataDir, "upload-failed", filepath.FromSlash(s3Key))
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -577,7 +616,7 @@ func (u *Uploader) sweepSegments(ctx context.Context, stats *UploadStats) error 
 		if err := u.store.db.DeleteSegment(seg.PodRestart, seg.Stream, seg.RollingSeq); err != nil {
 			return err
 		}
-		stats.SegmentsDeleted++
+		u.count(stats, func(s *UploadStats) { s.SegmentsDeleted++ })
 		log.Debug(ctx, "deleted segment %s/%s/%d after upload", seg.PodRestart, seg.Stream, seg.RollingSeq)
 	}
 	return nil

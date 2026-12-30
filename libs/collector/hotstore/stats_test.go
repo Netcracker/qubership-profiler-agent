@@ -123,6 +123,7 @@ func TestPutWithRetryCountsFailures(t *testing.T) {
 	u := NewUploader(store, nil)
 
 	var stats UploadStats
+	health := &passHealth{pending: 1}
 	attempts := 0
 	err = u.putWithRetry(context.Background(), "k", func() error {
 		attempts++
@@ -130,7 +131,7 @@ func TestPutWithRetryCountsFailures(t *testing.T) {
 			return errors.New("transient")
 		}
 		return nil
-	}, &stats)
+	}, &stats, health)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, stats.FailedPuts)
 	assert.EqualValues(t, 2, stats.RetriedPuts)
@@ -138,8 +139,16 @@ func TestPutWithRetryCountsFailures(t *testing.T) {
 	stats = UploadStats{}
 	err = u.putWithRetry(context.Background(), "k", func() error {
 		return &PermanentUploadError{Err: errors.New("403")}
-	}, &stats)
+	}, &stats, health)
 	require.Error(t, err)
 	assert.EqualValues(t, 1, stats.FailedPuts, "a permanent rejection is still a failed PUT")
 	assert.Zero(t, stats.RetriedPuts, "no retry follows a permanent rejection")
+
+	stats = UploadStats{}
+	err = u.putWithRetry(context.Background(), "k", func() error {
+		return &LocalUploadError{Err: errors.New("open: permission denied")}
+	}, &stats, health)
+	require.Error(t, err)
+	assert.Zero(t, stats.FailedPuts, "a local pre-PUT error is not a failed S3 PUT")
+	assert.Zero(t, stats.RetriedPuts, "no retry follows a local pre-PUT error")
 }

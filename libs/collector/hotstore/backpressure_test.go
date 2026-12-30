@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -435,63 +436,613 @@ func outageUploader(t *testing.T) (*Store, *fakeObjectStore, *Uploader) {
 	return store, s3, NewUploader(store, s3)
 }
 
-// An S3 outage logs one ERROR when uploads start failing and one INFO when
-// they recover, however many files are pending and however many passes the
-// outage lasts. Every failed attempt is still counted on FailedPuts, and the
-// per-attempt and per-file records are DEBUG only.
+// An S3 outage logs one ERROR when uploads start failing (carrying the first
+// failing key and cause) and one INFO when they recover, however many files
+// are pending and however many passes the outage lasts. Healthy passes before
+// an outage or after recovery log nothing, a second outage logs its own ERROR,
+// and a pass where only one file keeps failing stays quiet after the first
+// ERROR. Every failed attempt is counted on FailedPuts.
 func TestUploadOutageLogsOnlyTransitions(t *testing.T) {
 	ctx := log.SetLevel(context.Background(), log.INFO)
-	_, s3, uploader := outageUploader(t)
-	pass := func() string {
-		return log.CaptureAsString(func() {
+
+	t.Run("always healthy passes log nothing", func(t *testing.T) {
+		store, s3, uploader := outageUploader(t)
+		s3.failTransient.Store(false)
+		pass := func() string {
+			return log.CaptureAsString(func() {
+				_, err := uploader.Pass(ctx)
+				require.NoError(t, err)
+			}, true)
+		}
+		assert.Empty(t, pass())
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-o", RestartTimeMs: janitorCallTs}
+		seedPendingParquet(t, store, key, 9, 100)
+		assert.Empty(t, pass())
+	})
+
+	t.Run("outage recovery quiet pass and second outage", func(t *testing.T) {
+		store, s3, uploader := outageUploader(t)
+		pass := func() string {
+			return log.CaptureAsString(func() {
+				_, err := uploader.Pass(ctx)
+				require.NoError(t, err)
+			}, true)
+		}
+
+		out := pass()
+		errLines := logLines(out, "ERROR", "")
+		if assert.Len(t, errLines, 1, "pass 1 output:\n%s", out) {
+			assert.Contains(t, errLines[0], "uploads are failing (5 pending files in pass)")
+			assert.Contains(t, errLines[0], "first failure on parquet/v1/short_clean/x/pending-")
+			assert.Contains(t, errLines[0], "503 slow down")
+		}
+		assert.Empty(t, logLines(out, "WARNING", ""), "pass 1 output:\n%s", out)
+		assert.NotContains(t, out, "attempt")
+		assert.NotContains(t, out, "failed after retries")
+
+		out = pass()
+		assert.Empty(t, logLines(out, "ERROR", ""), "pass 2 output:\n%s", out)
+		assert.Empty(t, logLines(out, "WARNING", ""), "pass 2 output:\n%s", out)
+		assert.EqualValues(t, 30, uploader.CountersSnapshot().FailedPuts, "5 files, 3 attempts each, 2 passes")
+
+		s3.failTransient.Store(false)
+		out = pass()
+		assert.Equal(t, logLines(out, "INFO", "uploads recovered"), logLines(out, "INFO", ""),
+			"pass 3 output:\n%s", out)
+		assert.Len(t, logLines(out, "INFO", "this pass uploaded 5 of 5 pending files"), 1, "pass 3 output:\n%s", out)
+		assert.Empty(t, logLines(out, "ERROR", ""), "pass 3 output:\n%s", out)
+		assert.Empty(t, logLines(out, "WARNING", ""), "pass 3 output:\n%s", out)
+		assert.NotContains(t, out, "uploaded parquet/")
+
+		// A subsequent healthy pass logs nothing, and a new outage logs its own ERROR.
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-o", RestartTimeMs: janitorCallTs}
+		seedPendingParquet(t, store, key, 10, 100)
+		assert.Empty(t, pass(), "healthy pass after recovery")
+
+		s3.failTransient.Store(true)
+		seedPendingParquet(t, store, key, 11, 100)
+		out = pass()
+		errLines = logLines(out, "ERROR", "uploads are failing (1 pending files in pass)")
+		if assert.Len(t, errLines, 1, "second outage output:\n%s", out) {
+			assert.Contains(t, errLines[0], "parquet/v1/short_clean/x/pending-11.parquet")
+			assert.Contains(t, errLines[0], "503 slow down")
+		}
+	})
+
+	t.Run("one file failing while others upload logs once and does not recover", func(t *testing.T) {
+		store, _, _ := outageUploader(t)
+		s3 := funcObjectStore{
+			putFile: func(_ context.Context, key, _ string) error {
+				if strings.HasSuffix(key, "pending-0.parquet") {
+					return errors.New("503 stuck key")
+				}
+				return nil
+			},
+		}
+		uploader := NewUploader(store, s3)
+		pass := func() string {
+			return log.CaptureAsString(func() {
+				_, err := uploader.Pass(ctx)
+				require.NoError(t, err)
+			}, true)
+		}
+
+		out := pass()
+		errLines := logLines(out, "ERROR", "uploads are failing")
+		if assert.Len(t, errLines, 1, "pass 1 output:\n%s", out) {
+			assert.Contains(t, errLines[0], "parquet/v1/short_clean/x/pending-0.parquet")
+			assert.Contains(t, errLines[0], "503 stuck key")
+		}
+		assert.Empty(t, logLines(out, "INFO", "uploads recovered"), "pass 1 output:\n%s", out)
+
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-o", RestartTimeMs: janitorCallTs}
+		seedPendingParquet(t, store, key, 9, 100)
+		assert.Empty(t, pass(), "pass 2 with pending-0 still failing and pending-9 uploading")
+	})
+
+	t.Run("alternating successes and transient failures in one pass log at most one ERROR", func(t *testing.T) {
+		store, _, _ := outageUploader(t)
+		s3 := funcObjectStore{
+			putFile: func(_ context.Context, key, _ string) error {
+				if strings.HasSuffix(key, "pending-0.parquet") ||
+					strings.HasSuffix(key, "pending-2.parquet") ||
+					strings.HasSuffix(key, "pending-4.parquet") {
+					return errors.New("503 flapping")
+				}
+				return nil
+			},
+		}
+		uploader := NewUploader(store, s3)
+		out := log.CaptureAsString(func() {
 			_, err := uploader.Pass(ctx)
 			require.NoError(t, err)
 		}, true)
-	}
-
-	out := pass()
-	assert.Len(t, logLines(out, "ERROR", ""), 1, "pass 1 output:\n%s", out)
-	assert.Len(t, logLines(out, "ERROR", "5 of 5 pending files failed to upload"), 1, "pass 1 output:\n%s", out)
-	assert.Empty(t, logLines(out, "WARNING", ""), "pass 1 output:\n%s", out)
-	assert.NotContains(t, out, "attempt")
-	assert.NotContains(t, out, "failed after retries")
-
-	out = pass()
-	assert.Empty(t, logLines(out, "ERROR", ""), "pass 2 output:\n%s", out)
-	assert.Empty(t, logLines(out, "WARNING", ""), "pass 2 output:\n%s", out)
-	assert.EqualValues(t, 30, uploader.CountersSnapshot().FailedPuts, "5 files, 3 attempts each, 2 passes")
-
-	s3.failTransient.Store(false)
-	out = pass()
-	assert.Equal(t, logLines(out, "INFO", "uploads recovered"), logLines(out, "INFO", ""),
-		"pass 3 output:\n%s", out)
-	assert.Len(t, logLines(out, "INFO", "this pass uploaded 5 of 5 pending files"), 1, "pass 3 output:\n%s", out)
-	assert.Empty(t, logLines(out, "ERROR", ""), "pass 3 output:\n%s", out)
-	assert.Empty(t, logLines(out, "WARNING", ""), "pass 3 output:\n%s", out)
-	assert.NotContains(t, out, "uploaded parquet/")
+		assert.Len(t, logLines(out, "ERROR", "uploads are failing"), 1, "output:\n%s", out)
+		assert.Empty(t, logLines(out, "INFO", "uploads recovered"), "output:\n%s", out)
+	})
 }
 
-// A pass that moves every pending file to quarantine uploads nothing, so it
-// does not log a recovery: S3 is rejecting the files, not taking them. The
-// next pass, with nothing pending, logs the recovery once.
+// funcObjectStore is a lightweight ObjectStore test double with per-call hooks.
+type funcObjectStore struct {
+	putFile  func(ctx context.Context, key, localPath string) error
+	putBytes func(ctx context.Context, key string, body []byte) error
+}
+
+func (f funcObjectStore) PutFile(ctx context.Context, key, localPath string) error {
+	if f.putFile != nil {
+		return f.putFile(ctx, key, localPath)
+	}
+	return nil
+}
+
+func (f funcObjectStore) PutBytes(ctx context.Context, key string, body []byte) error {
+	if f.putBytes != nil {
+		return f.putBytes(ctx, key, body)
+	}
+	return nil
+}
+
+// A pass that quarantines every pending file, followed by empty-queue passes,
+// does not log recovery because S3 has not accepted a PUT. Recovery logs only
+// once a later pass completes with an accepted PUT and no rejections; a pass
+// mixing accepted and rejected PUTs does not log recovery either.
 func TestUploadAllQuarantinedDoesNotLogRecovery(t *testing.T) {
 	ctx := log.SetLevel(context.Background(), log.INFO)
-	_, s3, uploader := outageUploader(t)
+
+	t.Run("all quarantined then empty queue waits for accepted PUT", func(t *testing.T) {
+		store, s3, uploader := outageUploader(t)
+		pass := func() string {
+			return log.CaptureAsString(func() {
+				_, err := uploader.Pass(ctx)
+				require.NoError(t, err)
+			}, true)
+		}
+		out := pass()
+		require.Len(t, logLines(out, "ERROR", "uploads are failing"), 1, "pass 1 output:\n%s", out)
+
+		s3.failTransient.Store(false)
+		s3.failPermanent.Store(true)
+		out = pass()
+		assert.Len(t, logLines(out, "ERROR", "S3 rejected"), 5, "pass 2 output:\n%s", out)
+		assert.Empty(t, logLines(out, "INFO", "uploads recovered"), "pass 2 output:\n%s", out)
+
+		// Empty-queue passes do not prove S3 accepts uploads.
+		assert.Empty(t, pass(), "empty queue pass 3")
+		assert.Empty(t, pass(), "empty queue pass 4")
+
+		// Once S3 accepts a real PUT, recovery logs once.
+		s3.failPermanent.Store(false)
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-o", RestartTimeMs: janitorCallTs}
+		seedPendingParquet(t, store, key, 10, 100)
+		out = pass()
+		assert.Len(t, logLines(out, "INFO", "uploads recovered"), 1, "pass 5 output:\n%s", out)
+		assert.Len(t, logLines(out, "INFO", "this pass uploaded 1 of 1 pending files"), 1, "pass 5 output:\n%s", out)
+	})
+
+	t.Run("mixed accepted and rejected PUTs in one pass do not log recovery", func(t *testing.T) {
+		store, err := Open(Config{
+			DataDir:              t.TempDir(),
+			UploadConcurrency:    1,
+			UploadRetryAttempts:  1,
+			UploadRetryBaseDelay: time.Millisecond,
+		})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-mix", RestartTimeMs: janitorCallTs})
+		require.NoError(t, err)
+		for seq := 0; seq < 5; seq++ {
+			seedPendingParquet(t, store, pr.Key, seq, 100)
+		}
+		var phase atomic.Int32 // 0: 503 all; 1: accept first, 403 rest
+		s3 := funcObjectStore{
+			putFile: func(_ context.Context, key, _ string) error {
+				if phase.Load() == 0 {
+					return errors.New("503 outage")
+				}
+				if strings.HasSuffix(key, "pending-0.parquet") {
+					return nil
+				}
+				return &PermanentUploadError{Err: errors.New("403 forbidden")}
+			},
+		}
+		uploader := NewUploader(store, s3)
+		pass := func() string {
+			return log.CaptureAsString(func() {
+				_, err := uploader.Pass(ctx)
+				require.NoError(t, err)
+			}, true)
+		}
+		require.Len(t, logLines(pass(), "ERROR", "uploads are failing"), 1)
+		phase.Store(1)
+		out := pass()
+		assert.Len(t, logLines(out, "ERROR", "S3 rejected"), 4, "output:\n%s", out)
+		assert.Empty(t, logLines(out, "INFO", "uploads recovered"), "output:\n%s", out)
+	})
+}
+
+// The outage ERROR and live FailedPuts counters appear as soon as the first
+// file exhausts its retries, even when the pass is cancelled before finishing
+// the rest of the backlog.
+func TestUploadOutageLogsImmediatelyAndUpdatesCountersLive(t *testing.T) {
+	ctx, cancel := context.WithCancel(log.SetLevel(context.Background(), log.INFO))
+	defer cancel()
+
+	store, err := Open(Config{
+		DataDir:              t.TempDir(),
+		UploadConcurrency:    1,
+		UploadRetryAttempts:  2,
+		UploadRetryBaseDelay: time.Millisecond,
+	})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-live", RestartTimeMs: janitorCallTs})
+	require.NoError(t, err)
+	for seq := 0; seq < 3; seq++ {
+		seedPendingParquet(t, store, pr.Key, seq, 100)
+	}
+
+	var uploader *Uploader
+	var liveFailedPuts int64
+	var calls atomic.Int32
+	s3 := funcObjectStore{
+		putFile: func(_ context.Context, _ string, _ string) error {
+			n := calls.Add(1)
+			if n == 3 {
+				// File 1 exhausted its 2 attempts and file 2 just started:
+				// CountersSnapshot must already see file 1's failed attempts.
+				liveFailedPuts = uploader.CountersSnapshot().FailedPuts
+				cancel()
+			}
+			return errors.New("503 slow down")
+		},
+	}
+	uploader = NewUploader(store, s3)
+
+	var passErr error
+	out := log.CaptureAsString(func() {
+		_, passErr = uploader.Pass(ctx)
+	}, true)
+	assert.ErrorIs(t, passErr, context.Canceled)
+	assert.EqualValues(t, 2, liveFailedPuts, "FailedPuts must update live before Pass returns")
+	errLines := logLines(out, "ERROR", "uploads are failing (3 pending files in pass)")
+	if assert.Len(t, errLines, 1, "output:\n%s", out) {
+		assert.Contains(t, errLines[0], "parquet/v1/short_clean/x/pending-0.parquet")
+		assert.Contains(t, errLines[0], "503 slow down")
+	}
+}
+
+// Cancelling the context during the first failing PUT aborts Pass with
+// context.Canceled and logs neither an outage ERROR nor a recovery.
+func TestUploadCancelledPassAbortsWithoutTransition(t *testing.T) {
+	ctx, cancel := context.WithCancel(log.SetLevel(context.Background(), log.INFO))
+	defer cancel()
+
+	store, _, _ := outageUploader(t)
+	s3 := funcObjectStore{
+		putFile: func(_ context.Context, _ string, _ string) error {
+			cancel()
+			return errors.New("503")
+		},
+	}
+	uploader := NewUploader(store, s3)
+
+	var passErr error
+	out := log.CaptureAsString(func() {
+		_, passErr = uploader.Pass(ctx)
+	}, true)
+	assert.ErrorIs(t, passErr, context.Canceled)
+	assert.NotContains(t, out, "uploads are failing")
+	assert.NotContains(t, out, "uploads recovered")
+}
+
+// parseRecoveryDuration extracts the duration from "uploads recovered after failing for <d>;".
+func parseRecoveryDuration(t *testing.T, out string) time.Duration {
+	t.Helper()
+	lines := logLines(out, "INFO", "uploads recovered after failing for ")
+	require.Len(t, lines, 1, "output:\n%s", out)
+	_, rest, ok := strings.Cut(lines[0], "uploads recovered after failing for ")
+	require.True(t, ok, "line: %s", lines[0])
+	raw, _, ok := strings.Cut(rest, ";")
+	require.True(t, ok, "line: %s", lines[0])
+	d, err := time.ParseDuration(raw)
+	require.NoError(t, err, "duration %q in %s", raw, lines[0])
+	return d
+}
+
+// Outage duration counts from the first failed file (including the rest of the
+// first failing pass) to the first accepted PUT (excluding the remaining drain
+// of the recovering pass).
+func TestUploadRecoveryDurationBounds(t *testing.T) {
+	ctx := log.SetLevel(context.Background(), log.INFO)
+
+	t.Run("includes time spent in the first failing pass after the first failure", func(t *testing.T) {
+		store, err := Open(Config{
+			DataDir:              t.TempDir(),
+			UploadConcurrency:    1,
+			UploadRetryAttempts:  1,
+			UploadRetryBaseDelay: time.Millisecond,
+		})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-d1", RestartTimeMs: janitorCallTs})
+		require.NoError(t, err)
+		for seq := 0; seq < 3; seq++ {
+			seedPendingParquet(t, store, pr.Key, seq, 100)
+		}
+		var failing atomic.Bool
+		failing.Store(true)
+		s3 := funcObjectStore{
+			putFile: func(_ context.Context, key, _ string) error {
+				if failing.Load() {
+					if !strings.HasSuffix(key, "pending-0.parquet") {
+						time.Sleep(40 * time.Millisecond)
+					}
+					return errors.New("503 down")
+				}
+				return nil
+			},
+		}
+		uploader := NewUploader(store, s3)
+		_, err = uploader.Pass(ctx)
+		require.NoError(t, err)
+
+		failing.Store(false)
+		out := log.CaptureAsString(func() {
+			_, err = uploader.Pass(ctx)
+			require.NoError(t, err)
+		}, true)
+		dur := parseRecoveryDuration(t, out)
+		assert.GreaterOrEqual(t, dur, 70*time.Millisecond,
+			"duration must include the ~80ms spent failing files 2 and 3 after file 1 failed")
+	})
+
+	t.Run("excludes draining remaining files after the first accepted PUT", func(t *testing.T) {
+		store, err := Open(Config{
+			DataDir:              t.TempDir(),
+			UploadConcurrency:    1,
+			UploadRetryAttempts:  1,
+			UploadRetryBaseDelay: time.Millisecond,
+		})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-d2", RestartTimeMs: janitorCallTs})
+		require.NoError(t, err)
+		for seq := 0; seq < 5; seq++ {
+			seedPendingParquet(t, store, pr.Key, seq, 100)
+		}
+		var failing atomic.Bool
+		failing.Store(true)
+		s3 := funcObjectStore{
+			putFile: func(_ context.Context, key, _ string) error {
+				if failing.Load() {
+					return errors.New("503 down")
+				}
+				if !strings.HasSuffix(key, "pending-0.parquet") {
+					time.Sleep(60 * time.Millisecond)
+				}
+				return nil
+			},
+		}
+		uploader := NewUploader(store, s3)
+		_, err = uploader.Pass(ctx)
+		require.NoError(t, err)
+
+		failing.Store(false)
+		out := log.CaptureAsString(func() {
+			_, err = uploader.Pass(ctx)
+			require.NoError(t, err)
+		}, true)
+		dur := parseRecoveryDuration(t, out)
+		assert.Less(t, dur, 150*time.Millisecond,
+			"duration must stop at the first accepted PUT, excluding the ~240ms drain of files 2..5")
+	})
+}
+
+// A transient failure on the pods-manifest PUT (with body PUTs succeeding)
+// enters the failing state once with the manifest key and cause, and stays
+// silent on the second failing pass.
+func TestUploadManifestTransientFailureLogsTransition(t *testing.T) {
+	ctx := log.SetLevel(context.Background(), log.INFO)
+	store, _, _ := outageUploader(t)
+	s3 := funcObjectStore{
+		putBytes: func(context.Context, string, []byte) error {
+			return errors.New("503 manifest")
+		},
+	}
+	uploader := NewUploader(store, s3)
 	pass := func() string {
 		return log.CaptureAsString(func() {
 			_, err := uploader.Pass(ctx)
 			require.NoError(t, err)
 		}, true)
 	}
+
 	out := pass()
-	require.Len(t, logLines(out, "ERROR", "failed to upload"), 1, "pass 1 output:\n%s", out)
+	errLines := logLines(out, "ERROR", "uploads are failing")
+	if assert.Len(t, errLines, 1, "pass 1 output:\n%s", out) {
+		assert.Contains(t, errLines[0], "pods/v1/")
+		assert.Contains(t, errLines[0], "503 manifest")
+	}
+	assert.Empty(t, pass(), "pass 2 while manifest PUT still fails")
+}
 
-	s3.failTransient.Store(false)
-	s3.failPermanent.Store(true)
-	out = pass()
-	assert.Len(t, logLines(out, "ERROR", "S3 rejected"), 5, "pass 2 output:\n%s", out)
-	assert.Empty(t, logLines(out, "INFO", "uploads recovered"), "pass 2 output:\n%s", out)
+// Local and pre-PUT failures (LocalUploadError from PutFile, unparseable
+// pod_restart before manifest PUT) do not increment FailedPuts or open the S3
+// outage state, stay visible at ERROR on each pass, and do not block healthy
+// sibling files.
+func TestUploadLocalErrorsDoNotCountAsS3Outage(t *testing.T) {
+	ctx := log.SetLevel(context.Background(), log.INFO)
 
-	out = pass()
-	assert.Len(t, logLines(out, "INFO", "uploads recovered"), 1, "pass 3 output:\n%s", out)
+	t.Run("LocalUploadError from PutFile", func(t *testing.T) {
+		store, _, _ := outageUploader(t)
+		s3 := funcObjectStore{
+			putFile: func(_ context.Context, key, _ string) error {
+				if strings.HasSuffix(key, "pending-0.parquet") {
+					return &LocalUploadError{Err: errors.New("open sealed parquet: permission denied")}
+				}
+				return nil
+			},
+		}
+		uploader := NewUploader(store, s3)
+		var stats UploadStats
+		out := log.CaptureAsString(func() {
+			var err error
+			stats, err = uploader.Pass(ctx)
+			require.NoError(t, err)
+		}, true)
+		assert.EqualValues(t, 4, stats.UploadedFiles)
+		assert.Zero(t, uploader.CountersSnapshot().FailedPuts, "local error never reached S3")
+		assert.Empty(t, logLines(out, "ERROR", "uploads are failing"), "output:\n%s", out)
+		assert.Len(t, logLines(out, "ERROR", "cannot read local parquet"), 1, "output:\n%s", out)
+		assert.Contains(t, out, "permission denied")
+	})
+
+	t.Run("pre-PUT manifest failure stays visible and leaves FailedPuts at zero", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir()})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		goodKey := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-good", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(goodKey, janitorCallTs))
+		seedPendingParquet(t, store, goodKey, 0, 100)
+
+		badPath := filepath.Join(store.cfg.DataDir, "bad-key.parquet")
+		require.NoError(t, os.WriteFile(badPath, []byte("parquet"), 0o644))
+		require.NoError(t, store.db.RecordSealedFile(parquetLocalRow{
+			Path: badPath, PodRestart: "unparseable-key", TimeBucketMs: 0,
+			RetentionClass: RetentionShortClean, Seq: 1, RowCount: 1,
+			TimeMinMs: 1, TimeMaxMs: 2, FileSize: 100, SealedAtMs: janitorCallTs,
+			S3Key: "parquet/v1/short_clean/x/bad-key.parquet",
+		}, nil))
+
+		uploader := NewUploader(store, funcObjectStore{})
+		for passNum := 1; passNum <= 2; passNum++ {
+			var stats UploadStats
+			out := log.CaptureAsString(func() {
+				var err error
+				stats, err = uploader.Pass(ctx)
+				require.NoError(t, err)
+			}, true)
+			if passNum == 1 {
+				assert.EqualValues(t, 1, stats.UploadedFiles, "good file uploads past unparseable sibling")
+			}
+			assert.Zero(t, uploader.CountersSnapshot().FailedPuts)
+			assert.Empty(t, logLines(out, "ERROR", "uploads are failing"), "pass %d output:\n%s", passNum, out)
+			assert.Len(t, logLines(out, "ERROR", "failed locally"), 1, "pass %d output:\n%s", passNum, out)
+		}
+	})
+}
+
+// When moving a rejected parquet or saving a rejected manifest under
+// upload-failed/ fails, the ERROR carries both the S3 rejection cause and the
+// local filesystem error without claiming S3 uploads are failing.
+func TestUploadQuarantineSaveFailurePreservesS3Cause(t *testing.T) {
+	ctx := log.SetLevel(context.Background(), log.INFO)
+
+	t.Run("rejected parquet with unusable upload-failed path", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), UploadRetryAttempts: 1, UploadRetryBaseDelay: time.Millisecond})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-qf", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		seedPendingParquet(t, store, key, 0, 100)
+		// Block directory creation by putting a regular file at upload-failed.
+		require.NoError(t, os.WriteFile(filepath.Join(store.cfg.DataDir, "upload-failed"), []byte("x"), 0o644))
+
+		s3 := funcObjectStore{
+			putFile: func(context.Context, string, string) error {
+				return &PermanentUploadError{Err: errors.New("403 forbidden")}
+			},
+		}
+		uploader := NewUploader(store, s3)
+		out := log.CaptureAsString(func() {
+			_, err := uploader.Pass(ctx)
+			require.NoError(t, err)
+		}, true)
+		errLines := logLines(out, "ERROR", "moving it to upload-failed/ failed")
+		if assert.Len(t, errLines, 1, "output:\n%s", out) {
+			assert.Contains(t, errLines[0], "403 forbidden")
+			assert.Contains(t, errLines[0], "upload-failed")
+		}
+	})
+
+	t.Run("rejected manifest with unusable upload-failed path", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), UploadRetryAttempts: 1, UploadRetryBaseDelay: time.Millisecond})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-qmf", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		seedPendingParquet(t, store, key, 0, 100)
+		require.NoError(t, os.WriteFile(filepath.Join(store.cfg.DataDir, "upload-failed"), []byte("x"), 0o644))
+
+		s3 := funcObjectStore{
+			putBytes: func(context.Context, string, []byte) error {
+				return &PermanentUploadError{Err: errors.New("403 forbidden")}
+			},
+		}
+		uploader := NewUploader(store, s3)
+		for passNum := 1; passNum <= 2; passNum++ {
+			out := log.CaptureAsString(func() {
+				_, err := uploader.Pass(ctx)
+				require.NoError(t, err)
+			}, true)
+			assert.Empty(t, logLines(out, "ERROR", "uploads are failing"), "pass %d output:\n%s", passNum, out)
+			errLines := logLines(out, "ERROR", "S3 rejected manifest")
+			if assert.Len(t, errLines, 1, "pass %d output:\n%s", passNum, out) {
+				assert.Contains(t, errLines[0], "403 forbidden")
+				assert.Contains(t, errLines[0], "upload-failed")
+			}
+		}
+	})
+}
+
+// Per-file upload and segment-sweep records stay quiet at INFO, and a
+// permanently rejected manifest logs at WARNING naming
+// PROFILER_QUARANTINE_RETEST_INTERVAL rather than ERROR.
+func TestUploadPerFileAndManifestLogLevels(t *testing.T) {
+	ctx := log.SetLevel(context.Background(), log.INFO)
+
+	t.Run("deleted segment after upload is DEBUG only", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir()})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-sw", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		require.NoError(t, store.db.ClosePodRestart(key, janitorCallTs))
+		segPath := filepath.Join(store.cfg.DataDir, "seg-000001.gz")
+		require.NoError(t, os.WriteFile(segPath, []byte("seg"), 0o644))
+		require.NoError(t, store.db.UpsertSegment(key.String(), StreamTrace, 1, segPath, janitorCallTs))
+		require.NoError(t, store.db.FinalizeSegment(key.String(), StreamTrace, 1, 3, nil, nil))
+
+		uploader := NewUploader(store, funcObjectStore{})
+		var stats UploadStats
+		out := log.CaptureAsString(func() {
+			var err error
+			stats, err = uploader.Pass(ctx)
+			require.NoError(t, err)
+		}, true)
+		assert.EqualValues(t, 1, stats.SegmentsDeleted)
+		assert.NotContains(t, out, "deleted segment")
+	})
+
+	t.Run("rejected manifest logs WARNING naming retest setting and no ERROR", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), UploadRetryAttempts: 1, UploadRetryBaseDelay: time.Millisecond})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-mr", RestartTimeMs: janitorCallTs})
+		require.NoError(t, err)
+		seedPendingParquet(t, store, pr.Key, 0, 100)
+
+		s3 := funcObjectStore{
+			putBytes: func(context.Context, string, []byte) error {
+				return &PermanentUploadError{Err: errors.New("403 forbidden")}
+			},
+		}
+		uploader := NewUploader(store, s3)
+		out := log.CaptureAsString(func() {
+			_, err := uploader.Pass(ctx)
+			require.NoError(t, err)
+		}, true)
+		assert.Empty(t, logLines(out, "ERROR", ""), "output:\n%s", out)
+		assert.Len(t, logLines(out, "WARNING", "PROFILER_QUARANTINE_RETEST_INTERVAL"), 1, "output:\n%s", out)
+	})
 }

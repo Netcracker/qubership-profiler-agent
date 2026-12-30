@@ -33,12 +33,12 @@ func NewS3ObjectStore(mc *s3.MinioClient, pathPrefix string) *S3ObjectStore {
 func (o *S3ObjectStore) PutFile(ctx context.Context, key, localPath string) error {
 	f, err := os.Open(localPath)
 	if err != nil {
-		return errors.Wrap(err, "open sealed parquet")
+		return &hotstore.LocalUploadError{Err: errors.Wrap(err, "open sealed parquet")}
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return errors.Wrap(err, "stat sealed parquet")
+		return &hotstore.LocalUploadError{Err: errors.Wrap(err, "stat sealed parquet")}
 	}
 	return o.put(ctx, key, f, info.Size(), "application/octet-stream")
 }
