@@ -91,14 +91,23 @@ The CDT agent uses several directories to store diagnostic information.
 Almost all of these directories can be overridden during deployment.
 
 The agent itself (`lib/agent.jar`, `diagtools`, `diag-bootstrap.sh`, `diag-lib.sh`, and the default `config/`) lives in
-`NC_DIAGNOSTIC_HOME`, which the bootstrap script defaults to its own folder: `/app/diag` in the cloud core image. Only
-the `dev` mode writes there: it unpacks agent updates into that folder, and falls back to `prod` when it cannot. In
-other modes the folder can stay on a read-only root filesystem. Do not mount an `emptyDir` over it: the mount hides the
-agent.
+`NC_DIAGNOSTIC_HOME`, which the bootstrap script defaults to its own folder: `/app/diag` in the cloud core image. That
+folder can stay on a read-only root filesystem as long as `NC_DIAGNOSTIC_FOLDER` is another, writable folder. The `dev`
+mode unpacks agent updates into `NC_DIAGNOSTIC_HOME`, and falls back to `prod` when the folder is not writable. Do not
+mount an `emptyDir` over it: the mount hides the agent.
 
-If `NC_DIAGNOSTIC_FOLDER` is unset and `/app/ncdiag` does not exist or is not writable, the agent writes its runtime
-data into `NC_DIAGNOSTIC_HOME`. It does the same when the agent in `NC_DIAGNOSTIC_HOME` predates `NC_DIAGNOSTIC_HOME`,
-and after a `dev` mode update.
+If `NC_DIAGNOSTIC_FOLDER` or the legacy `PROFILER_FOLDER` names a folder with an installed agent (`diag-lib.sh` and
+`lib/agent.jar`), and `NC_DIAGNOSTIC_HOME` is unset, the bootstrap script uses that agent, and the folder also holds the
+runtime data.
+
+If both `NC_DIAGNOSTIC_FOLDER` and `PROFILER_FOLDER` are unset, and `/app/ncdiag` does not exist or is not writable, the
+agent writes its runtime data into `NC_DIAGNOSTIC_HOME`. It does the same when the agent in `NC_DIAGNOSTIC_HOME` was
+released before that variable existed.
+
+When the two folders differ, the agent reads its configuration from `NC_DIAGNOSTIC_FOLDER/config`, a copy that the
+bootstrap script makes from `NC_DIAGNOSTIC_HOME/config` on every start. A script that adds or edits agent configuration
+after the bootstrap has to write to the copy. The bootstrap also removes `properties/` and `pod.name` of the previous run
+from `NC_DIAGNOSTIC_FOLDER`.
 
 The directories in the table below require read-write access. If your pod runs with a read-only root filesystem, mount
 ephemeral storage (such as `emptyDir`) at each of them.
@@ -130,11 +139,13 @@ Examples of the information and files that can be stored in these directories:
     /app/ncdiag/config/                                 # copy of the agent configuration, rebuilt on every start
     /app/ncdiag/localdump                               # cdt agent calls dump
     /app/ncdiag/pod.name                                # pod name which cdt agent can read instead of hostname
-    /app/ncdiag/start_time.txt                          # contains a start time of pod
+    /app/ncdiag/diagtools                               # link to diagtools in NC_DIAGNOSTIC_HOME
     /app/ncdiag/.diagnostic.exclusivelock               # use for generate lock files to avoid some calls for top or thread dumps
-    /app/ncdiag/zkproperties/{zookeeper_property_name}  # store name and value from zookeeper to apply in local cdt agent
-    /app/ncdiag/zkproperties/cdt.config                 # special case of zookeeper property name, can contains the custom cdt agent config
-    /app/ncdiag/config/default/zookeeper.xml            # custom config from /app/ncdiag/zkproperties/cdt.config will move in this file
+    /app/ncdiag/properties/{property_name}              # value of a setting from consul, the config server, or zookeeper
+    /app/ncdiag/properties/esc.config                   # custom cdt agent config from the same source, before it moves to config/default/
+    /app/ncdiag/config/default/00-custom-config.xml     # custom cdt agent config from consul or the config server
+    /app/ncdiag/config/default/zookeeper.xml            # custom cdt agent config from zookeeper
+    /app/ncdiag/config/default/custom-config.xml        # custom cdt agent config from NC_DIAGNOSTIC_CUSTOM_CONFIG
     ```
 
 * `DIAGNOSTIC_PV_DUMPS_FOLDER` = `/diagnostic-pv-storage`
@@ -221,8 +232,8 @@ used and custom bash scripts are provided:
 <!-- markdownlint-disable line-length -->
 | Name                            | Default                | Description                                                                                                                                                                                                                                         |
 |---------------------------------|------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| NC_DIAGNOSTIC_HOME              | folder of `diag-bootstrap.sh` | Folder where the diagnostic agent is installed: `lib/agent.jar`, `diagtools`, `diag-lib.sh`, and `config/`. Only the `dev` mode writes there, to unpack agent updates. If the folder of `diag-bootstrap.sh` does not hold both `diag-lib.sh` and `lib/agent.jar`, the default is `NC_DIAGNOSTIC_FOLDER`, or legacy `PROFILER_FOLDER` |
-| NC_DIAGNOSTIC_FOLDER            | /app/ncdiag            | Folder where the diagnostic agent writes at runtime. It must be writable; mount an `emptyDir` there when the root filesystem is read-only. Do not modify it when the application uses the cloud core image as a base image |
+| NC_DIAGNOSTIC_HOME              | folder of `diag-bootstrap.sh` | Folder where the diagnostic agent is installed: `lib/agent.jar`, `diagtools`, `diag-lib.sh`, and `config/`. The `dev` mode unpacks agent updates there. The agent also writes its runtime data there when `NC_DIAGNOSTIC_FOLDER` falls back to this folder. If `NC_DIAGNOSTIC_FOLDER`, or legacy `PROFILER_FOLDER`, names a folder with an installed agent, or the folder of `diag-bootstrap.sh` holds no agent, that variable is the default |
+| NC_DIAGNOSTIC_FOLDER            | /app/ncdiag            | Folder where the diagnostic agent writes at runtime. If it and legacy `PROFILER_FOLDER` are unset, and `/app/ncdiag` is missing or not writable, the default is `NC_DIAGNOSTIC_HOME`; see [Using directories](#using-directories). It must be writable; mount an `emptyDir` there when the root filesystem is read-only. Do not modify it when the application uses the cloud core image as a base image |
 | PROFILER_ENABLED                | false                  | Deprecated! Use NC_DIAGNOSTIC_MODE                                                                                                                                                                                                                  |
 | REMOTE_DUMP_HOST                | empty                  | Deprecated! Use NC_DIAGNOSTIC_AGENT_SERVICE                                                                                                                                                                                                         |
 | REMOTE_STATIC_HOST              | ?                      | Deprecated!                                                                                                                                                                                                                                         |

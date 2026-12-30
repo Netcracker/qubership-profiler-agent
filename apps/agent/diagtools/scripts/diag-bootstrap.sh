@@ -5,8 +5,8 @@
 # 2. Source it in local entry_point
 # 3. Append X_JAVA_ARGS variable that it produces to java startup parameters
 # 4. After java process finishes, call function send_crash_dump
-# 5. Variable NC_DIAGNOSTIC_HOME has to be initialized with a path to folder where diagnostic agent is unzipped
-#    when this script is not in that folder
+# 5. When this script is not in the folder where diagnostic agent is unzipped, set NC_DIAGNOSTIC_HOME to that folder.
+#    If it is unset, NC_DIAGNOSTIC_FOLDER or the legacy PROFILER_FOLDER is used instead
 
 ALREADY_UPDATED="$1"
 
@@ -65,25 +65,29 @@ write_esc_log "Start loading and initializing ESC agent scripts"
 
 export DOWNLOAD_SUCCESSFUL=true;
 
+function has_installed_agent() {
+  [[ -f "$1/diag-lib.sh" && -f "$1/lib/agent.jar" ]]
+}
+
 # NC_DIAGNOSTIC_HOME is where the agent is installed: diag-lib.sh, diagtools, lib/agent.jar and config/.
 # The image may keep it read-only.
 # NC_DIAGNOSTIC_FOLDER is where the agent writes at runtime: properties/, localdump/, pod.name and the lock file.
 # A container with a read-only root filesystem mounts an emptyDir or a tmpfs at /app/ncdiag for it.
 bootstrap_folder="$(cd "$(realpath "$(dirname "${BASH_SOURCE[0]}")")" && pwd)"
 if [[ -z "${NC_DIAGNOSTIC_HOME}" ]]; then
-  if [[ -f "${bootstrap_folder}/diag-lib.sh" ]] && [[ -f "${bootstrap_folder}/lib/agent.jar" ]]; then
-    NC_DIAGNOSTIC_HOME="${bootstrap_folder}"
+  # An image that sets only NC_DIAGNOSTIC_FOLDER or the legacy PROFILER_FOLDER may keep the agent and its runtime data
+  # in that one folder, so an agent installed there takes precedence over the one next to this script.
+  configured_folder="${NC_DIAGNOSTIC_FOLDER:-${PROFILER_FOLDER}}"
+  if [[ -n "${configured_folder}" ]] && { has_installed_agent "${configured_folder}" || ! has_installed_agent "${bootstrap_folder}"; }; then
+    NC_DIAGNOSTIC_HOME="${configured_folder}"
   else
-    # The bootstrap script is not next to the agent, so the agent is where the image unpacked it
-    NC_DIAGNOSTIC_HOME="${NC_DIAGNOSTIC_FOLDER:-${PROFILER_FOLDER:-${bootstrap_folder}}}"
+    NC_DIAGNOSTIC_HOME="${bootstrap_folder}"
   fi
   write_esc_log "NC_DIAGNOSTIC_HOME is not set by image. defaulting it to ${NC_DIAGNOSTIC_HOME}"
 fi
 export NC_DIAGNOSTIC_HOME
 
-diag_folder_defaulted=false
 if [[ -z "${NC_DIAGNOSTIC_FOLDER}" ]]; then
-  diag_folder_defaulted=true
   if [[ -n "${PROFILER_FOLDER}" ]]; then
     write_esc_log "NC_DIAGNOSTIC_FOLDER is not set by image. defaulting it to legacy PROFILER_FOLDER value ${PROFILER_FOLDER}"
     NC_DIAGNOSTIC_FOLDER="${PROFILER_FOLDER}"
@@ -97,22 +101,35 @@ if [[ -z "${NC_DIAGNOSTIC_FOLDER}" ]]; then
   else
     write_esc_log "NC_DIAGNOSTIC_FOLDER is not set by image. defaulting it to /app/ncdiag"
     NC_DIAGNOSTIC_FOLDER=/app/ncdiag
-    # properties/ caches settings from the config server. An emptyDir at /app/ncdiag outlives a container restart, and
-    # a setting removed from the server has to stop applying, as it does when the folder is in the container layer.
-    rm -rf "${NC_DIAGNOSTIC_FOLDER}/properties"
   fi
 fi
 export NC_DIAGNOSTIC_FOLDER
 mkdir -p "${NC_DIAGNOSTIC_FOLDER}"
 
-# The agent reads every file under the config/ folder next to _config.xml, and the custom configuration below is
-# written into config/default/. NC_DIAGNOSTIC_HOME may be read-only, so the agent gets a copy of config/ in
-# NC_DIAGNOSTIC_FOLDER, rebuilt on every start so it never keeps a custom configuration from an earlier one.
-if [[ ! "${NC_DIAGNOSTIC_FOLDER}" -ef "${NC_DIAGNOSTIC_HOME}" ]] && [[ -d "${NC_DIAGNOSTIC_HOME}/config" ]]; then
-  rm -rf "${NC_DIAGNOSTIC_FOLDER}/config"
-  if ! cp -R "${NC_DIAGNOSTIC_HOME}/config" "${NC_DIAGNOSTIC_FOLDER}/config"; then
-    write_esc_log "WARNING: failed to copy ${NC_DIAGNOSTIC_HOME}/config to ${NC_DIAGNOSTIC_FOLDER}/config. The agent reads its configuration from ${NC_DIAGNOSTIC_HOME}/config, and NC_DIAGNOSTIC_CUSTOM_CONFIG is not applied"
-    rm -rf "${NC_DIAGNOSTIC_FOLDER}/config"
+# The runtime folder may be a volume that outlives a container restart. properties/ caches settings from consul, the
+# config server, or ZooKeeper, and a setting removed there has to stop applying. pod.name is the name that the previous
+# JVM reported to the collector. localdump/ stays: the agent prunes old dumps itself.
+if ! rm -rf "${NC_DIAGNOSTIC_FOLDER}/properties" "${NC_DIAGNOSTIC_FOLDER}/pod.name" 2>/dev/null; then
+  write_esc_log "WARNING: failed to remove properties/ and pod.name of the previous run from ${NC_DIAGNOSTIC_FOLDER}"
+fi
+
+if [[ ! "${NC_DIAGNOSTIC_FOLDER}" -ef "${NC_DIAGNOSTIC_HOME}" ]]; then
+  # The agent loads config/_config.xml and the files it includes, such as the .xml files under config/default/, and the
+  # custom configuration below is written into config/default/. NC_DIAGNOSTIC_HOME may be read-only, so the agent gets a
+  # copy of config/ in NC_DIAGNOSTIC_FOLDER, rebuilt on every start so it never keeps an earlier custom configuration.
+  if [[ -d "${NC_DIAGNOSTIC_HOME}/config" ]]; then
+    # rm fails on a file or a volume mounted under config/, which then stays next to the copied files
+    rm -rf "${NC_DIAGNOSTIC_FOLDER}/config" 2>/dev/null || true
+    if ! { mkdir -p "${NC_DIAGNOSTIC_FOLDER}/config" && cp -R "${NC_DIAGNOSTIC_HOME}/config/." "${NC_DIAGNOSTIC_FOLDER}/config/"; }; then
+      write_esc_log "WARNING: failed to copy ${NC_DIAGNOSTIC_HOME}/config to ${NC_DIAGNOSTIC_FOLDER}/config. The agent reads its configuration from ${NC_DIAGNOSTIC_HOME}/config, and NC_DIAGNOSTIC_CUSTOM_CONFIG is not applied"
+      rm -rf "${NC_DIAGNOSTIC_FOLDER}/config" 2>/dev/null || true
+    fi
+  fi
+  # In dev mode the collector may serve an agent.jar released before NC_DIAGNOSTIC_HOME, which runs diagtools from
+  # NC_DIAGNOSTIC_FOLDER. Only diagtools is linked: diag-lib.sh and lib/agent.jar mark the folder of an installed agent.
+  if [[ -f "${NC_DIAGNOSTIC_HOME}/diagtools" ]] && [[ -L "${NC_DIAGNOSTIC_FOLDER}/diagtools" || ! -e "${NC_DIAGNOSTIC_FOLDER}/diagtools" ]]; then
+    ln -sfn "${NC_DIAGNOSTIC_HOME}/diagtools" "${NC_DIAGNOSTIC_FOLDER}/diagtools" ||
+      write_esc_log "WARNING: failed to link ${NC_DIAGNOSTIC_FOLDER}/diagtools to ${NC_DIAGNOSTIC_HOME}/diagtools"
   fi
 fi
 
@@ -209,31 +226,48 @@ function enable_diag() {
   fi
 }
 
+# Unpacks the archive $1 next to the installed agent and moves the files over it only once all of them are unpacked, so
+# a damaged archive or a full disk leaves the installed agent as it was.
+function install_agent_update() {
+  local archive="$1"
+  local staging
+  staging="$(mktemp -d "${NC_DIAGNOSTIC_HOME}/.update.XXXXXX")" || return 1
+  local result=0
+  # shellcheck disable=SC2016
+  if ! unzip -oq "${archive}" -d "${staging}" || ! (
+    cd "${staging}" && find . ! -type d -exec sh -c '
+      for file; do
+        mkdir -p "$0/$(dirname "$file")" && mv -f "$file" "$0/$file" || exit 1
+      done' "${NC_DIAGNOSTIC_HOME}" {} +
+  ); then
+    result=1
+  fi
+  rm -rf "${staging}"
+  return "${result}"
+}
+
 if [ "dev" = "${NC_DIAGNOSTIC_MODE}" ] ; then
   if [ "${ALREADY_UPDATED}" = "UPDATED" ] ; then
     write_esc_log "Update for DEV diagnostic mode already performed. Proceeding with the bootstrap"
     enable_diag
+  elif ! [[ -w "${NC_DIAGNOSTIC_HOME}" ]] ; then
+    write_esc_log "Failed to update the ESC agent in ${NC_DIAGNOSTIC_HOME}: the folder is not writable. DEV mode needs a writable NC_DIAGNOSTIC_HOME. Agent will run with PROD profile."
+    export NC_DIAGNOSTIC_MODE="prod"
   else
     write_esc_log "Updating ESC agent since DEV mode is specified"
     export DOWNLOAD_SUCCESSFUL=true
     download_file "/api/v1/diagnostic/agent/updates?forMD5=" "/tmp/installer.zip"
-    # The update replaces the installed agent, so it fails when NC_DIAGNOSTIC_HOME is read-only
-    if [ "${DOWNLOAD_SUCCESSFUL}" = "true" ] && unzip "-oq" -od "${NC_DIAGNOSTIC_HOME}" /tmp/installer.zip ; then
+    if [ "${DOWNLOAD_SUCCESSFUL}" != "true" ] ; then
+      write_esc_log "Failed to update ESC agent in DEV profile. Agent will run with PROD profile."
+      export NC_DIAGNOSTIC_MODE="prod"
+    elif install_agent_update /tmp/installer.zip ; then
       rm -f /tmp/installer.zip
       write_esc_log "ESC agent has been downloaded"
-      # The collector may serve an agent.jar released before NC_DIAGNOSTIC_HOME, which runs diagtools from
-      # NC_DIAGNOSTIC_FOLDER. NC_DIAGNOSTIC_HOME is writable here, so it keeps the runtime data too.
-      if [ "${diag_folder_defaulted}" = "true" ] ; then
-        export NC_DIAGNOSTIC_FOLDER="${NC_DIAGNOSTIC_HOME}"
-      fi
       # shellcheck disable=SC1090,SC1091
       . "${NC_DIAGNOSTIC_HOME}/diag-bootstrap.sh" UPDATED
-    elif [ "${DOWNLOAD_SUCCESSFUL}" = "true" ] ; then
+    else
       rm -f /tmp/installer.zip
       write_esc_log "Failed to unpack the ESC agent update into ${NC_DIAGNOSTIC_HOME}. Agent will run with PROD profile."
-      export NC_DIAGNOSTIC_MODE="prod"
-    else
-      write_esc_log "Failed to update ESC agent in DEV profile. Agent will run with PROD profile."
       export NC_DIAGNOSTIC_MODE="prod"
     fi
   fi

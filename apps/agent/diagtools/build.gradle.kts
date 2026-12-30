@@ -122,6 +122,8 @@ val linuxPlatformId = when (osdetector.arch) {
 
 tasks.test {
     dependsOn(buildAll)
+    // DiagBootstrapTest copies the scripts from the source folder into a container
+    inputs.dir("scripts").withPathSensitivity(PathSensitivity.RELATIVE)
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
             listOf("-Ddiagtools.binary=${layout.buildDirectory.file("diagtools-$linuxPlatformId").get().asFile.absolutePath}")

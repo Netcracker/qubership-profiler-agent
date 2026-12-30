@@ -7,6 +7,9 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.startupcheck.OneShotStartupCheckStrategy
 import org.testcontainers.utility.MountableFile
@@ -214,41 +217,217 @@ class DiagBootstrapTest {
         assertOneFolder(folders, "/app/agent")
     }
 
-    @Test
-    fun `a dev mode update keeps runtime data in the install folder`() {
-        // The collector may serve an agent.jar that runs diagtools from NC_DIAGNOSTIC_FOLDER.
-        // The stubs stand for a successful download and unpack of that update.
+    @ParameterizedTest
+    @ValueSource(strings = ["NC_DIAGNOSTIC_FOLDER", "PROFILER_FOLDER"])
+    fun `an explicit folder without an agent holds only runtime data`(variable: String) {
+        val folders = resolveFolders("mkdir /app/ncdiag", mapOf(variable to "/data/diag"))
+        assertAll(
+            { assertEquals("/app/diag", folders.home, "NC_DIAGNOSTIC_HOME") },
+            { assertEquals("/data/diag", folders.folder, "NC_DIAGNOSTIC_FOLDER") },
+            { assertJavaArg(folders, "-javaagent:/app/diag/lib/agent.jar") },
+            { assertJavaArg(folders, "-Dprofiler.config=/data/diag/config/_config.xml") },
+            { assertJavaArg(folders, "-Dprofiler.dump=/data/diag/localdump") },
+        )
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["NC_DIAGNOSTIC_FOLDER", "PROFILER_FOLDER"])
+    fun `an explicit folder with another installed agent selects that agent and keeps its config`(variable: String) {
         val folders = resolveFolders(
             // language=bash
             """
             mkdir /app/ncdiag
-            printf '#!/bin/sh\necho 200\n' > /usr/local/bin/curl
-            printf '#!/bin/sh\nexit 0\n' > /usr/local/bin/unzip
-            chmod +x /usr/local/bin/curl /usr/local/bin/unzip
+            cp -R /app/diag /opt/agent
+            touch /opt/agent/config/default/own.xml
             """.trimIndent(),
-            mapOf("NC_DIAGNOSTIC_MODE" to "dev"),
+            mapOf(variable to "/opt/agent"),
+            probe = "ls /opt/agent/config/default",
         )
-        assertOneFolder(folders, "/app/diag")
+        assertOneFolder(folders, "/opt/agent")
+        assertEquals("own.xml", folders.probe, "files in /opt/agent/config/default")
     }
 
     @Test
-    fun `a dev mode update that fails to unpack runs the installed agent in prod mode`() {
+    fun `NC_DIAGNOSTIC_HOME names the agent folder when the bootstrap script is elsewhere`() {
+        val folders = resolveFolders(
+            // language=bash
+            """
+            mkdir /app/ncdiag /opt/scripts
+            cp /app/diag/diag-bootstrap.sh /opt/scripts/
+            mv /app/diag /app/agent
+            """.trimIndent(),
+            mapOf("NC_DIAGNOSTIC_HOME" to "/app/agent"),
+            bootstrap = "/opt/scripts/diag-bootstrap.sh",
+        )
+        assertAll(
+            { assertEquals("/app/agent", folders.home, "NC_DIAGNOSTIC_HOME") },
+            { assertEquals("/app/ncdiag", folders.folder, "NC_DIAGNOSTIC_FOLDER") },
+            { assertJavaArg(folders, "-javaagent:/app/agent/lib/agent.jar") },
+        )
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        "NC_DIAGNOSTIC_MODE, off, /app/ncdiag",
+        "NC_DIAGNOSTIC_MODE, prod, /app/ncdiag",
+        "NC_DIAGNOSTIC_MODE, dev, /app/ncdiag",
+        "NC_DIAGNOSTIC_FOLDER, /app/ncdiag, /app/ncdiag",
+        "NC_DIAGNOSTIC_FOLDER, /data, /data",
+        "NC_DIAGNOSTIC_FOLDER, /app/diag, /app/diag",
+        "PROFILER_FOLDER, /data, /data",
+    )
+    fun `the bootstrap removes the pod name and settings of the previous run and keeps its dumps`(
+        variable: String,
+        value: String,
+        folder: String,
+    ) {
+        val folders = resolveFolders(
+            // language=bash
+            """
+            mkdir -p /app/ncdiag $folder/properties $folder/localdump
+            echo oldhost_1111 > $folder/pod.name
+            echo false > $folder/properties/NC_DIAGNOSTIC_ESC_ENABLED
+            touch $folder/localdump/old
+            """.trimIndent(),
+            mapOf(variable to value),
+            probe = "cd $folder && ls -d pod.name properties localdump/old 2>/dev/null",
+        )
+        assertEquals("localdump/old", folders.probe, "files of the previous run in $folder")
+    }
+
+    @Test
+    fun `diagtools runs from the install folder`() {
         val folders = resolveFolders(
             // language=bash
             """
             mkdir /app/ncdiag
-            printf '#!/bin/sh\necho 200\n' > /usr/local/bin/curl
-            printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/unzip
-            chmod +x /usr/local/bin/curl /usr/local/bin/unzip
+            printf '#!/bin/sh\necho "${'$'}0 ${'$'}1 ${'$'}2" >> /tmp/calls\n' > /app/diag/diagtools
             """.trimIndent(),
+            mapOf("CONSUL_ENABLED" to "true"),
+            probe = "send_crash_dump >/dev/null; cat /tmp/calls",
+        )
+        assertAll(
+            { assertContains(folders.probe, "/app/diag/diagtools consulCfg /app/ncdiag/properties") },
+            { assertContains(folders.probe, "/app/diag/diagtools scan") },
+        )
+    }
+
+    @Test
+    fun `the agent reads the installed config when the copy fails`() {
+        // The stub stands for a volume that fills up during the copy
+        val folders = resolveFolders(
+            // language=bash
+            """
+            mkdir /app/ncdiag
+            printf '#!/bin/sh\n/bin/cp "${'$'}@"\nexit 1\n' > /usr/local/bin/cp
+            chmod +x /usr/local/bin/cp
+            """.trimIndent(),
+        )
+        assertAll(
+            {
+                assertFalse(folders.javaArgs.contains("-Dprofiler.config")) {
+                    "X_JAVA_ARGS should not name the incomplete copy: ${folders.javaArgs}"
+                }
+            },
+            { assertContains(folders.log, "WARNING: failed to copy /app/diag/config to /app/ncdiag/config.") },
+        )
+    }
+
+    @Test
+    fun `a volume mounted at the config folder receives the copy and the custom config`() {
+        val folders = resolveFolders(
+            "",
+            mapOf("NC_DIAGNOSTIC_CUSTOM_CONFIG" to "<profiler-configuration/>"),
+            probe = "cd /app/ncdiag/config && find . -type f | sort",
+            tmpFs = "/app/ncdiag/config",
+        )
+        assertAll(
+            { assertEquals("./_config.xml ./default/custom-config.xml", folders.probe, "files in /app/ncdiag/config") },
+            { assertJavaArg(folders, "-Dprofiler.config=/app/ncdiag/config/_config.xml") },
+        )
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        "NC_DIAGNOSTIC_FOLDER, /app/ncdiag",
+        "NC_DIAGNOSTIC_FOLDER, /data",
+        "PROFILER_FOLDER, /data",
+        "UNRELATED, /app/ncdiag",
+    )
+    fun `a dev mode update keeps the runtime folder and links diagtools into it`(variable: String, folder: String) {
+        // The collector may serve an agent.jar that runs diagtools from NC_DIAGNOSTIC_FOLDER
+        val folders = resolveFolders(
+            "mkdir /app/ncdiag\n" + stubUpdate(unzipExitCode = 0),
+            mapOf("NC_DIAGNOSTIC_MODE" to "dev", variable to folder),
+            probe = "readlink $folder/diagtools; cat /app/diag/lib/agent.jar; ls -A /app/diag",
+        )
+        assertAll(
+            { assertEquals("dev", folders.mode, "NC_DIAGNOSTIC_MODE") },
+            { assertEquals("/app/diag", folders.home, "NC_DIAGNOSTIC_HOME") },
+            { assertEquals(folder, folders.folder, "NC_DIAGNOSTIC_FOLDER") },
+            { assertJavaArg(folders, "-Dprofiler.dump=$folder/localdump") },
+            {
+                assertEquals(
+                    "/app/diag/diagtools updated config diag-bootstrap.sh diag-lib.sh diagtools lib",
+                    folders.probe,
+                    "target of $folder/diagtools, content of agent.jar, files in /app/diag",
+                )
+            },
+        )
+    }
+
+    @Test
+    fun `a dev mode update that fails to unpack leaves the installed agent and runs it in prod mode`() {
+        val folders = resolveFolders(
+            "mkdir /app/ncdiag\necho installed > /app/diag/lib/agent.jar\n" + stubUpdate(unzipExitCode = 3),
             mapOf("NC_DIAGNOSTIC_MODE" to "dev"),
+            probe = "cat /app/diag/lib/agent.jar; ls -A /app/diag",
         )
         assertAll(
             { assertEquals("prod", folders.mode, "NC_DIAGNOSTIC_MODE") },
             { assertEquals("/app/ncdiag", folders.folder, "NC_DIAGNOSTIC_FOLDER") },
             { assertJavaArg(folders, "-javaagent:/app/diag/lib/agent.jar") },
+            {
+                assertEquals(
+                    "installed config diag-bootstrap.sh diag-lib.sh diagtools lib",
+                    folders.probe,
+                    "content of agent.jar, files in /app/diag",
+                )
+            },
+            { assertContains(folders.log, "Failed to unpack the ESC agent update into /app/diag. Agent will run with PROD profile.") },
         )
     }
+
+    @Test
+    fun `dev mode runs the installed agent in prod mode when the install folder is not writable`() {
+        val folders = resolveFolders(
+            "mkdir -m 777 /app/ncdiag\n" + stubUpdate(unzipExitCode = 0),
+            mapOf("NC_DIAGNOSTIC_MODE" to "dev"),
+            runAsUid = 1000,
+        )
+        assertAll(
+            { assertEquals("prod", folders.mode, "NC_DIAGNOSTIC_MODE") },
+            { assertJavaArg(folders, "-javaagent:/app/diag/lib/agent.jar") },
+            { assertContains(folders.log, "Failed to update the ESC agent in /app/diag: the folder is not writable.") },
+        )
+    }
+
+    /**
+     * Returns commands that stub a successful download, and an `unzip` that writes `lib/agent.jar` holding `updated`
+     * into its target folder and exits with [unzipExitCode].
+     */
+    private fun stubUpdate(unzipExitCode: Int): String =
+        // language=bash
+        """
+        printf '#!/bin/sh\necho 200\n' > /usr/local/bin/curl
+        cat > /usr/local/bin/unzip << 'SH'
+        #!/bin/bash
+        while [[ "${'$'}1" != -d && "${'$'}1" != -od ]]; do shift; done
+        mkdir -p "${'$'}2/lib" && echo updated > "${'$'}2/lib/agent.jar"
+        exit $unzipExitCode
+        SH
+        chmod +x /usr/local/bin/curl /usr/local/bin/unzip
+        """.trimIndent()
 
     private class Folders(
         val home: String,
@@ -256,7 +435,12 @@ class DiagBootstrapTest {
         val mode: String,
         val javaArgs: String,
         val probe: String,
+        val log: String,
     )
+
+    private fun assertContains(text: String, expected: String) {
+        assertTrue(text.contains(expected)) { "Expected <$expected> in <$text>" }
+    }
 
     private fun assertJavaArg(folders: Folders, arg: String) {
         assertTrue(folders.javaArgs.split(' ').contains(arg)) { "X_JAVA_ARGS lacks $arg: ${folders.javaArgs}" }
@@ -279,7 +463,8 @@ class DiagBootstrapTest {
     /**
      * Sources the bootstrap in a container where `/app/diag` holds the scripts, a `diagtools` stub, an empty
      * `lib/agent.jar` and `config/_config.xml`, after running [setup] as root.
-     * [Folders.probe] is the output of [probe], run after the bootstrap, with lines joined by spaces.
+     * [Folders.probe] is the output of [probe], run after the bootstrap, with lines joined by spaces, and
+     * [Folders.log] is the diagnostic log in the same form. Docker mounts a tmpfs at [tmpFs].
      */
     private fun resolveFolders(
         setup: String,
@@ -287,6 +472,7 @@ class DiagBootstrapTest {
         bootstrap: String = "/app/diag/diag-bootstrap.sh",
         runAsUid: Int? = null,
         probe: String = "true",
+        tmpFs: String? = null,
     ): Folders {
         val runAs = if (runAsUid == null) "" else "setpriv --reuid=$runAsUid --regid=$runAsUid --clear-groups "
         val cmd =
@@ -305,14 +491,15 @@ class DiagBootstrapTest {
               echo "===FOLDER=${'$'}{NC_DIAGNOSTIC_FOLDER}"
               echo "===MODE=${'$'}{NC_DIAGNOSTIC_MODE}"
               echo "===ARGS=${'$'}{X_JAVA_ARGS}"
+              echo "===LOG=${'$'}(echo ${'$'}(cat /tmp/diagnostic/log/*.log))"
               echo "===PROBE=${'$'}(echo ${'$'}($probe))"
             '
             """.trimIndent()
-        val logs = bootstrapContainer(cmd, mapOf("DIAGNOSTIC_CENTER_DUMPS_ENABLED" to "false") + extraEnv)
+        val logs = bootstrapContainer(cmd, mapOf("DIAGNOSTIC_CENTER_DUMPS_ENABLED" to "false") + extraEnv, tmpFs)
         fun value(name: String) =
             logs.lineSequence().firstOrNull { it.startsWith("===$name=") }?.substringAfter("===$name=")
                 ?: throw AssertionError("The bootstrap printed no $name.\n\n$logs")
-        return Folders(value("HOME"), value("FOLDER"), value("MODE"), value("ARGS"), value("PROBE"))
+        return Folders(value("HOME"), value("FOLDER"), value("MODE"), value("ARGS"), value("PROBE"), value("LOG"))
     }
 
     private class BootstrapResult(val calls: String, val mode: String, val javaArgs: String)
@@ -357,7 +544,7 @@ class DiagBootstrapTest {
     }
 
     /** Runs [cmd] with the bootstrap scripts in `/app/diag` and returns the container log. */
-    private fun bootstrapContainer(cmd: String, env: Map<String, String>): String {
+    private fun bootstrapContainer(cmd: String, env: Map<String, String>, tmpFs: String? = null): String {
         val bootstrapScript = File("scripts/diag-bootstrap.sh").absoluteFile
         val libScript = File("scripts/diag-lib.sh").absoluteFile
         val oldLibScript = File("src/test/resources/diag-lib-before-home-split.sh").absoluteFile
@@ -384,6 +571,7 @@ class DiagBootstrapTest {
             )
             .withCommand("bash", "-c", cmd)
             .withEnv(env)
+            .withTmpFs(if (tmpFs == null) emptyMap() else mapOf(tmpFs to "rw"))
             .use { container ->
                 container.start()
                 container.logs
