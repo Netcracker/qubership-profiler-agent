@@ -99,10 +99,10 @@ func RegisterCollect(reg prometheus.Registerer, store *hotstore.Store, uploader 
 		c := c
 		labels := prometheus.Labels{"case": c.String()}
 		counter("janitor", "segments_evicted_total",
-			"Segments evicted under the disk budget (01 §4.6), by case. zero_ref and referenced segments belong to closed, fully sealed pod-restarts and lose nothing; owed_seal and live evictions lose data: calls that needed the segment seal truncated with disk_budget.",
+			"Segments evicted under the disk budget (01 §4.6), by case (precedence: owed_seal, live, zero_ref, referenced). zero_ref and referenced segments belong to closed, fully sealed pod-restarts and lose nothing; an owed_seal or live eviction can lose data when a call still needed the segment (it seals truncated with disk_budget).",
 			func() int64 { return store.JanitorCountersSnapshot().SegmentsEvictedByCase[c] }, labels)
 		counter("janitor", "evicted_bytes_total",
-			"Bytes freed by disk-budget evictions, by the same case as segments_evicted_total; owed_seal and live bytes are lost data.",
+			"Bytes freed by disk-budget evictions, by the same case as segments_evicted_total; owed_seal and live count whole segments, which can also hold data that no call still needs.",
 			func() int64 { return store.JanitorCountersSnapshot().EvictedBytesByCase[c] }, labels)
 	}
 	janitor("quarantine_dropped_total",

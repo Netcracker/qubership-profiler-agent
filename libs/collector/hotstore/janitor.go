@@ -58,21 +58,27 @@ type JanitorStats struct {
 }
 
 // EvictionCase classifies a disk-budget segment eviction (01 §4.6) by what it
-// costs. EvictZeroRef and EvictReferenced segments belong to closed,
-// fully sealed pod-restarts, so the sealed parquet already holds their data.
-// EvictOwedSeal and EvictLive segments lose data: a call that still needed
-// the segment seals with trace_blob = NULL and truncated_reason = disk_budget.
+// can cost. Cases are assigned in precedence order: EvictOwedSeal, EvictLive,
+// EvictZeroRef, EvictReferenced. EvictZeroRef and EvictReferenced segments
+// belong to closed, fully sealed pod-restarts, so the sealed parquet already
+// holds their data. EvictOwedSeal and EvictLive evictions can lose data
+// (whole segments are counted, and a segment may hold data no call still
+// needs): any call that still needed the segment seals with trace_blob = NULL
+// and truncated_reason = disk_budget.
 type EvictionCase int
 
 const (
-	// EvictZeroRef is a segment no pending parquet references.
+	// EvictZeroRef is a segment of a closed, fully sealed pod-restart that no
+	// pending parquet references.
 	EvictZeroRef EvictionCase = iota
-	// EvictReferenced is a segment that sealed parquet not yet uploaded
-	// references.
+	// EvictReferenced is a segment of a closed, fully sealed pod-restart that
+	// sealed parquet not yet uploaded still references.
 	EvictReferenced
-	// EvictOwedSeal is a segment of a pod-restart with unsealed calls.
+	// EvictOwedSeal is a segment of a pod-restart with unsealed calls, whether
+	// its connection is live or closed.
 	EvictOwedSeal
-	// EvictLive is a segment of a pod-restart whose connection is live.
+	// EvictLive is a segment of a pod-restart whose connection is live and
+	// that has no unsealed calls.
 	EvictLive
 	numEvictionCases
 )
