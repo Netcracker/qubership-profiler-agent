@@ -9,11 +9,11 @@ javaPlatform {
 }
 
 dependencies {
-    api(platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
+    api(platform("com.fasterxml.jackson:jackson-bom:2.23.1"))
     api(platform("org.ow2.asm:asm-bom:9.11.1"))
     api(platform("com.google.inject:guice-bom:7.0.0"))
     constraints {
-        api("at.yawk.lz4:lz4-java:1.15.0")
+        api("at.yawk.lz4:lz4-java:1.16.0")
         api("backport-util-concurrent:backport-util-concurrent:3.1")
         api("ch.qos.logback:logback-classic:1.5.35")
         api("ch.qos.logback:logback-core:1.5.35")
@@ -28,7 +28,7 @@ dependencies {
         api("net.sourceforge.argparse4j:argparse4j:0.9.0")
         api("org.apache.commons:commons-lang3:3.22.0")
         api("org.apache.httpcomponents:httpcore:4.4.16")
-        api("org.apache.tomcat.embed:tomcat-embed-core:11.0.27")
+        api("org.apache.tomcat.embed:tomcat-embed-core:11.0.30")
         api("org.apache.tomcat.embed:tomcat-embed-logging-juli:8.5.2")
         api("org.hdrhistogram:HdrHistogram:2.2.2")
         api("org.jspecify:jspecify:1.0.1")

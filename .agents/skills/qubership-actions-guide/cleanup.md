@@ -53,15 +53,16 @@ Filters are applied in this order:
 **`excluded-tags` recommended value:**
 
 ```text
-release*,semver,main,latest,*.*,*.*.*
+release*,semver,main,latest
 ```
 
 - `release*` — any tag starting with "release"
-- `semver` — literal semver marker tag
+- `semver` — special word (not a literal tag): matches version tags such as `1.2.3`, `v1.2.3` and `1.2.3-beta`, but not `dependabot-1.2.3`. It is a simplified match, not a strict SemVer check. Protects versioned release images
 - `main`, `latest` — floating tags always kept
-- `*.*`, `*.*.*` — semver-like tags (`1.2`, `1.2.3`, `v1.2.3`) — protects versioned release images
 
-Do not drop the `*.*` / `*.*.*` patterns without a specific reason.
+Broad patterns such as `*.*` or `*.*.*` match **any** tag that contains dots, including Dependabot tags like `dependabot-pip-2025.6.15`, so those images would never be deleted. Add them only when every tag with a dot must be kept; prefer `semver`.
+
+These tag recommendations are for **container tags**. Do not copy them to Maven exclusions (see the Maven section): there `*.*` also matches `1.0.0-SNAPSHOT`.
 
 ### Pipeline shape (container)
 
@@ -84,7 +85,7 @@ on:
       excluded-tags:
         description: "Tags to exclude from deletion"
         required: false
-        default: "release*,semver,main,latest,*.*,*.*.*"  # semver patterns protect versioned release images
+        default: "release*,semver,main,latest"  # semver protects versioned release images; *.* would also protect Dependabot tags
       dry-run:
         description: "Enable dry-run mode"
         required: false
@@ -107,10 +108,45 @@ No org template — build from scratch.
 
 ### Pattern logic
 
-- `included-patterns` **not set**: action automatically targets `*SNAPSHOT*` only — safe default for most repos.
-- `included-patterns` **set**: only versions matching the pattern are candidates.
-- `excluded-patterns`: versions matching these are never deleted.
+- No include filter (`included-patterns` and `included-tags` empty): action automatically targets `*SNAPSHOT*` only — safe default for most repos.
+- Include filter **set**: only versions matching it are candidates; `*SNAPSHOT*` is not added automatically, so keep it in the list unless other versions should be deleted.
+- `excluded-patterns` / `excluded-tags`: versions matching these are never deleted and always win over inclusions.
+- Do not put `*.*` in Maven exclusions: it also matches `1.0.0-SNAPSHOT`, so nothing would be deleted. Release versions are already kept because they do not match the `*SNAPSHOT*` inclusion.
 - `threshold-versions`: keep this many newest versions per package (default: `1`).
+
+### `excluded-patterns` recommended value (Maven)
+
+```text
+latest,release*
+```
+
+- `latest` — floating version name, always kept
+- `release*` — any version starting with "release"
+- Do not add `*.*`: it matches every dotted version, including `1.0.0-SNAPSHOT`, so exclusions would protect all SNAPSHOT versions and nothing would be deleted. The action then writes a warning and the job summary section *Versions protected by excluded patterns*.
+
+Release versions such as `1.2.3` need no exclusion: they do not match the `*SNAPSHOT*` inclusion.
+
+### Migrating an existing Maven workflow
+
+If an existing workflow passes `*.*` in `excluded-patterns`, remove it **before** updating the pinned version of the action. Older versions ignore the pattern inputs, newer versions apply them.
+
+Before:
+
+```yaml
+with:
+  package-type: maven
+  included-patterns: '*SNAPSHOT*'
+  excluded-patterns: 'latest,release*,*.*'
+```
+
+After:
+
+```yaml
+with:
+  package-type: maven
+  included-patterns: '*SNAPSHOT*'
+  excluded-patterns: 'latest,release*'
+```
 
 ### Common Maven use cases
 
@@ -144,7 +180,7 @@ on:
       excluded-patterns:
         description: "Patterns to exclude from deletion"
         required: false
-        default: ""
+        default: "latest,release*"  # do not add *.* — it also matches SNAPSHOT versions
       dry-run:
         description: "Enable dry-run mode"
         required: false
@@ -163,14 +199,14 @@ on:
 
 | Input | Action default | Description |
 | --- | --- | --- |
-| `package-type` | `container` | `container` or `maven` |
+| `package-type` | `container` | `container` or `maven` (any letter case). Any other value fails the action before any API call |
 | `threshold-days` | `7` | Delete versions older than this many days |
 | `threshold-versions` | `1` | *(Maven only)* Keep this many newest versions per package |
-| `included-tags` | `""` | *(Container)* Only delete versions matching these tags. Wildcard `*`/`?` supported |
-| `excluded-tags` | `""` | *(Container)* Never delete versions matching these tags |
-| `included-patterns` | `""` | *(Maven)* Candidates for deletion. When empty: `*SNAPSHOT*` applied automatically |
-| `excluded-patterns` | `""` | *(Maven)* Never delete versions matching these patterns |
-| `dry-run` | `false` | Print what would be deleted without actually deleting |
-| `debug` | `true` | Extra debug logs — set `false` in production to reduce noise |
-| `batch-size` | `15` | Parallel deletion threads per package |
-| `max-errors` | `5` | Stop after this many errors |
+| `included-tags` | `""` | Only delete versions matching these tags/versions. Merged with `included-patterns`. Wildcard `*`/`?` supported |
+| `excluded-tags` | `""` | Never delete versions matching these. Merged with `excluded-patterns`; exclusions always win |
+| `included-patterns` | `""` | Merged with `included-tags`. For Maven, when no include filter is given: `*SNAPSHOT*` applied automatically |
+| `excluded-patterns` | `""` | Merged with `excluded-tags`. Never delete versions matching these patterns |
+| `dry-run` | `false` | Print what would be deleted without actually deleting. Accepts `true` or `false` in any letter case; an empty value means `false`; any other value fails the action. |
+| `debug` | `true` | Extra debug logs — set `false` in production to reduce noise. Accepts `true` or `false` in any letter case; an empty value means `false`; any other value fails the action. |
+| `batch-size` | `15` | Number of versions deleted in parallel per package. Positive integer; empty or `0` uses the default. Any other value (negative, `1.5`, non-numeric) fails the action before anything is deleted |
+| `max-errors` | `5` | Stop after this many errors. Positive integer; empty or `0` uses the default. Any other value fails the action before anything is deleted |

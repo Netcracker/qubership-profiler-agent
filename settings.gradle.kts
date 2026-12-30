@@ -7,9 +7,9 @@ pluginManagement {
         id("com.gradleup.shadow") version "9.6.1"
         id("com.github.node-gradle.node") version "7.1.0"
         id("com.google.osdetector") version "1.7.3"
-        kotlin("jvm") version "2.4.21"
-        kotlin("kapt") version "2.4.21"
-        kotlin("plugin.spring") version "2.4.21"
+        kotlin("jvm") version "2.5.0"
+        kotlin("kapt") version "2.5.0"
+        kotlin("plugin.spring") version "2.5.0"
         id("me.champeau.jmh") version "0.7.4"
     }
 }
@@ -19,7 +19,7 @@ plugins {
 }
 
 if (JavaVersion.current() < JavaVersion.VERSION_17) {
-    throw UnsupportedOperationException("Please use Java 17 or 21 for launching Gradle when building profiler, the current Java is ${JavaVersion.current().majorVersion}")
+    throw UnsupportedOperationException("Please use Java 17, 21, or 25 for launching Gradle when building profiler, the current Java is ${JavaVersion.current().majorVersion}")
 }
 
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
@@ -32,7 +32,7 @@ gradle.allprojects {
     if (path != ":plugins" && path != ":sample-apps") {
         buildscript {
             dependencies {
-                classpath(platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
+                classpath(platform("com.fasterxml.jackson:jackson-bom:2.23.1"))
                 constraints {
                     classpath("org.eclipse.jgit:org.eclipse.jgit:7.8.1.202611041320-r")
                 }

@@ -12,7 +12,7 @@ export function problem(p: ProblemDetails): Response {
 }
 
 export const badRequest = (detail: string): Response =>
-  problem({ type: 'about:blank', title: 'invalid request', status: 400, detail });
+  problem({ type: 'about:blank', title: 'invalid request', status: 400, detail, code: 'invalid_request' });
 
 // Human pacing in the browser; instant under vitest.
 export async function pace(): Promise<void> {

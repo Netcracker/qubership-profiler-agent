@@ -126,9 +126,8 @@ func (c *Client) Services(ctx context.Context, in ServicesInput) (ServicesResult
 	return out, nil
 }
 
-// identityMatcher checks that every condition names an identity field with
-// an operator the /calls gate accepts (model.CheckImplemented), and compiles
-// them into a matcher over a row that carries only a PK.
+// identityMatcher checks that every condition names an identity field and
+// compiles them into a matcher over a row that carries only a PK.
 func identityMatcher(conditions []string) (*model.Matcher, error) {
 	q := model.CallsQuery{FromMs: 0, ToMs: 1}
 	for _, text := range conditions {
@@ -140,9 +139,6 @@ func identityMatcher(conditions []string) (*model.Matcher, error) {
 		case "namespace", "service", "pod":
 		default:
 			return nil, errors.Errorf("filter %q: services takes namespace, service, and pod conditions only", text)
-		}
-		if err := model.CheckImplemented(cond); err != nil {
-			return nil, errors.Wrapf(err, "filter %q", text)
 		}
 		q.Filters = append(q.Filters, cond)
 	}

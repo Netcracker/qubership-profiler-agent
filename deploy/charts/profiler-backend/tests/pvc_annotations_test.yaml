@@ -1,0 +1,44 @@
+suite: profiler-backend collector PVC annotations
+templates:
+  - templates/collector-statefulset.yaml
+release:
+  name: profiler
+  namespace: profiler
+set:
+  s3.endpoint: http://minio:9000
+tests:
+  - it: empty annotations map omits the annotations block
+    asserts:
+      - isKind:
+          of: StatefulSet
+      - equal:
+          path: spec.volumeClaimTemplates[0].metadata
+          value:
+            name: data
+
+  - it: null pvc omits the annotations block
+    set:
+      pvc: null
+    asserts:
+      - isKind:
+          of: StatefulSet
+      - equal:
+          path: spec.volumeClaimTemplates[0].metadata
+          value:
+            name: data
+
+  - it: annotations map is copied onto the claim template
+    set:
+      pvc.metadata.annotations:
+        argocd.argoproj.io/sync-options: Prune=false
+        example.com/keep: "yes"
+    asserts:
+      - isKind:
+          of: StatefulSet
+      - equal:
+          path: spec.volumeClaimTemplates[0].metadata
+          value:
+            name: data
+            annotations:
+              argocd.argoproj.io/sync-options: Prune=false
+              example.com/keep: "yes"

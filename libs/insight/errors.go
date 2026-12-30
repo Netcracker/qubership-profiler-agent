@@ -199,6 +199,22 @@ func (e *FilterModelUnsupportedError) Error() string {
 		"and list calls that do not match; upgrade the query service, or list calls without conditions", e.BaseURL)
 }
 
+// OrderUnsupportedError rejects an order the query service does not list in
+// its filter capabilities. A query service that predates the order ignores
+// it, so its first page would hold the newest calls, not the slowest.
+type OrderUnsupportedError struct {
+	// BaseURL is the query service URL without userinfo.
+	BaseURL string
+	// Order is the order that was asked for.
+	Order string
+}
+
+func (e *OrderUnsupportedError) Error() string {
+	return fmt.Sprintf("the query service at %s does not support order %s "+
+		"(its /api/v1/config does not list it), so it would list the newest calls instead; "+
+		"upgrade the query service, or list calls without an order", e.BaseURL, e.Order)
+}
+
 // IsCode reports whether err is an APIError with the given code.
 func IsCode(err error, code string) bool {
 	var e *APIError

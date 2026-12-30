@@ -4,7 +4,11 @@ import type { ReactNode } from 'react';
 import { fetchConfig } from './endpoints';
 import type { ConfigResponse } from './types';
 
-export type ConfigState = { kind: 'loading' } | { kind: 'ready'; config: ConfigResponse } | { kind: 'error' };
+export type ConfigState =
+  | { kind: 'loading' }
+  | { kind: 'ready'; config: ConfigResponse }
+  /** `retry` fetches /config again, for every reader of this state. */
+  | { kind: 'error'; message: string; retry: () => void };
 
 interface FetchedConfig {
   state: ConfigState;
@@ -21,6 +25,14 @@ function useFetchedConfig(enabled: boolean): FetchedConfig {
   // effect does not run again on every state change.
   const failed = useRef(false);
 
+  const retryFailed = useCallback(() => {
+    if (!failed.current) return;
+    // Cleared at once, so readers that mount together send one request.
+    failed.current = false;
+    setState({ kind: 'loading' });
+    setAttempt((n) => n + 1);
+  }, []);
+
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
@@ -29,21 +41,13 @@ function useFetchedConfig(enabled: boolean): FetchedConfig {
         if (controller.signal.aborted) return; // unmounted while the body was read
         setState({ kind: 'ready', config });
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         if (controller.signal.aborted) return;
         failed.current = true;
-        setState({ kind: 'error' });
+        setState({ kind: 'error', message: e instanceof Error ? e.message : String(e), retry: retryFailed });
       });
     return () => controller.abort();
-  }, [enabled, attempt]);
-
-  const retryFailed = useCallback(() => {
-    if (!failed.current) return;
-    // Cleared at once, so readers that mount together send one request.
-    failed.current = false;
-    setState({ kind: 'loading' });
-    setAttempt((n) => n + 1);
-  }, []);
+  }, [enabled, attempt, retryFailed]);
 
   return useMemo(() => ({ state, retryFailed }), [state, retryFailed]);
 }

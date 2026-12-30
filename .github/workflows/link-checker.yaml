@@ -42,15 +42,14 @@ jobs:
             --exclude-path 'docs/'
             --verbose
             --no-progress
-            --user-agent 'Mozilla/5.0 (X11; Linux x86_64) Chrome/134.0.0.0'
-            --retry-wait-time 60
-            --max-retries 8
+            --retry-wait-time 30
+            --max-retries 5
             --accept 100..=103,200..=299,429
-            --cookie-jar cookies.json
             --exclude-all-private
             --max-concurrency 4
             --cache
-            --cache-exclude-status '429, 500..502'
+            --cache-exclude-status '429, 500..599'
             --max-cache-age 1d
+            --remap 'https://github\.com/([^/]+)/([^/]+)/blob/(.+) https://raw.githubusercontent.com/$1/$2/$3'
           format: markdown
           fail: true

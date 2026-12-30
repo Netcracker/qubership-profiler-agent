@@ -75,7 +75,7 @@ dependencies {
     testRuntimeOnly("jakarta.servlet:jakarta.servlet-api")
     otelJavaagentElements(platform(projects.bomTesting))
     otelJavaagentElements("io.opentelemetry.javaagent:opentelemetry-javaagent")
-    otelJavaagent1xElements("io.opentelemetry.javaagent:opentelemetry-javaagent:1.33.6")
+    otelJavaagent1xElements("io.opentelemetry.javaagent:opentelemetry-javaagent:2.34.0")
 }
 
 val profilerHome = layout.buildDirectory.dir("profiler-home")

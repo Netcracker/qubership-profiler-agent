@@ -99,10 +99,10 @@ func TestFilterOverTwoFullLegacyReplicas(t *testing.T) {
 }
 
 func TestEarliestPosition(t *testing.T) {
-	got, ok := earliestPosition([]model.Position{{TsMs: 70}, {TsMs: 99}, {TsMs: 80}})
+	got, ok := earliestPosition(model.OrderStartDesc, []model.Position{{TsMs: 70}, {TsMs: 99}, {TsMs: 80}})
 	require.True(t, ok)
 	assert.Equal(t, int64(99), got.TsMs, "the page order is ts_ms DESC, so the earliest position has the largest ts")
-	_, ok = earliestPosition(nil)
+	_, ok = earliestPosition(model.OrderStartDesc, nil)
 	assert.False(t, ok)
 }
 

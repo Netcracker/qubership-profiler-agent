@@ -12,12 +12,26 @@ import { mergeParamsInto } from './params-merge';
 let nextId = 0;
 const freshNode = (methodIdx: number): TreeNode => createNode(nextId++, methodIdx);
 
+/**
+ * The children of a node built here, by method. A merge can give one node tens
+ * of thousands of children (the callers of a hot method), and a scan of the
+ * siblings for every path made that quadratic. Only getOrCreateChild adds
+ * children to these nodes, so the index stays in step with them.
+ */
+const childIndex = new WeakMap<TreeNode, Map<number, TreeNode>>();
+
 function getOrCreateChild(parent: TreeNode, methodIdx: number): TreeNode {
-  let child = parent.children.find((c) => c.methodIdx === methodIdx);
+  let byMethod = childIndex.get(parent);
+  if (byMethod === undefined) {
+    byMethod = new Map(parent.children.map((c) => [c.methodIdx, c]));
+    childIndex.set(parent, byMethod);
+  }
+  let child = byMethod.get(methodIdx);
   if (child === undefined) {
     child = freshNode(methodIdx);
     child.parent = parent;
     parent.children.push(child);
+    byMethod.set(methodIdx, child);
   }
   return child;
 }

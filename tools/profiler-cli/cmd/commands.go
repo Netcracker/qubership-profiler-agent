@@ -4,6 +4,7 @@ import (
 	"io"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/insight"
+	"github.com/Netcracker/qubership-profiler-backend/libs/insight/render"
 	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 )
@@ -28,32 +29,45 @@ func newServicesCmd(root *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return root.print(cmd, res, func(out io.Writer) error { return writeServices(out, res) })
+			return root.print(cmd, res, func(out io.Writer) error { return render.Services(out, res) })
 		}),
 	}
 	window.add(cmd)
-	filters.add(cmd, "namespace, service, or pod condition with = or in, such as 'service in billing,orders' "+
+	filters.add(cmd, "namespace, service, or pod condition, such as 'service in billing,orders' "+
 		"(repeatable; all must match)")
 	return cmd
 }
 
 // callsLong is the filter summary of `calls --help`; the skill points here,
 // so the field list lives in one place.
-const callsLong = `Find calls in a window, newest first, 20 per page unless --limit says otherwise.
+const callsLong = `Find calls in a window, newest first (or in the --order you pick), 20 per page unless --limit
+says otherwise.
 
 Each --filter is one condition, <field> <operator> <value>; a call must meet all of them.
 Quote each condition for the shell. The fields and the operators they take:
 
-  duration                 >, >=, <, <=, between  duration>2s, duration between 100ms..500ms
-                                                  (ms or s; a bare number is seconds)
-  namespace, service, pod  =, in                  service=billing, pod in billing-1,billing-2
-  retention_class          =, in                  retention_class=any_error
-  error                    =                      error=true
-  request_id               =                      request_id=abc123 (the x-request-id header)
-  trace_id                 =                      trace_id=4bf92f3577b34da6a3ce929d0e0e4736
-                                                  (OpenTelemetry, Brave, or Jaeger)
-  method                   =~                     method=~OrderController (a regular expression)
-  any other name           =                      user.tenant=acme (a call parameter of that name)
+  duration                  >, >=, <, <=, between    duration>2s, duration between 100ms..500ms
+                                                     (ms or s; a bare number is seconds)
+  namespace, service, pod   =, !=, =~, !~, in,       service=billing, pod in billing-1,billing-2
+                            not in
+  method                    =, !=, =~, !~            method=~OrderController
+  class                     =, !=, =~, !~, in,       class=com.example.OrderService
+                            not in
+  endpoint                  =, !=, =~, !~, in,       endpoint=GET /orders/{id}
+                            not in                   (<HTTP method> <path>, IDs in the path as {id})
+  retention_class           =, !=, in, not in        retention_class!=short_clean
+  error                     =                        error=true
+  request_id                =, !=, =~                request_id=abc123 (the x-request-id header)
+  trace_id                  =, !=, =~                trace_id=4bf92f3577b34da6a3ce929d0e0e4736
+                                                     (OpenTelemetry, Brave, or Jaeger)
+  any other name            =, !=, =~, !~, in,       user.tenant=acme (a call parameter of that name)
+                            not in
+
+in and not in take a comma-separated list; =~ and !~ take an RE2 regular expression that
+matches anywhere in the value. A negation also matches a call that lacks the field, so
+trace_id!=abc matches a call without a trace ID. For a field a call can lack (a parameter,
+trace_id, request_id, endpoint), =None matches the calls without it and =Any the calls
+with it.
 
 A name outside the built-in fields matches a call parameter, so a misspelled field finds
 nothing; the empty result then names the nearest built-in field. The query service lists
@@ -64,13 +78,14 @@ func newCallsCmd(root *rootFlags) *cobra.Command {
 	var window windowFlags
 	var filters filterFlags
 	var limit int
-	var cursor string
+	var cursor, order string
 	cmd := &cobra.Command{
 		Use:   "calls",
-		Short: "Find calls by service, duration, error, or a request or trace ID, newest first",
+		Short: "Find calls by service, duration, error, or a request or trace ID, newest or slowest first",
 		Long:  callsLong,
 		Example: "  profiler calls --since 30m --filter 'request_id=abc123'\n" +
 			"  profiler calls --service prod/billing --filter 'duration>2s' --since 6h\n" +
+			"  profiler calls --service prod/billing --order duration_desc --since 24h\n" +
 			"  profiler calls --cursor <next cursor from the previous page>",
 		Args: cobra.NoArgs,
 		RunE: root.run(func(cmd *cobra.Command, _ []string) error {
@@ -94,18 +109,21 @@ func newCallsCmd(root *rootFlags) *cobra.Command {
 				return err
 			}
 			res, err := client.Calls(cmd.Context(), insight.CallsInput{
-				Window: w, Filters: filters.filters(), Limit: limit, Cursor: cursor,
+				Window: w, Filters: filters.filters(), Limit: limit, Cursor: cursor, Order: order,
 			})
 			if err != nil {
 				return err
 			}
-			return root.print(cmd, res, func(out io.Writer) error { return writeCalls(out, res) })
+			return root.print(cmd, res, func(out io.Writer) error { return render.Calls(out, res, "More calls: --cursor %s") })
 		}),
 	}
 	window.add(cmd)
 	filters.add(cmd, "condition such as 'duration>1s', 'request_id=abc123', or 'service in billing,orders' "+
 		"(repeatable; all must match; see the fields above)")
 	cmd.Flags().IntVar(&limit, "limit", insight.DefaultCallsLimit, "calls per page, 1 to 1000")
+	cmd.Flags().StringVar(&order, "order", "", "<field>_desc or <field>_asc, with a field of start, duration, cpu, queue, calls, or net; "+
+		"start_desc lists the newest calls first (the default), duration_desc the slowest; "+
+		"only duration_desc narrows a wide window by itself")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "continue from the cursor a previous page printed; the page keeps "+
 		"page 1's window and filters, so leave out --since, --from, and --to, and repeat the filters or leave them out")
 	return cmd
@@ -149,7 +167,7 @@ func newExplainCmd(root *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return root.print(cmd, res, func(out io.Writer) error { return writeExplain(out, res) })
+			return root.print(cmd, res, func(out io.Writer) error { return render.Explain(out, res) })
 		}),
 	}
 	cmd.Flags().IntVar(&node, "node", 0, "re-root at this node: a #<id> from an earlier explain of the same call")
