@@ -9,9 +9,11 @@ import (
 	"github.com/pkg/errors"
 )
 
-// RecoveryStats counts what Recover did to the PV, one field per kind of
-// action. Every field is written where the action happens, so a scrape during
-// recovery reads the progress so far. The zero value is ready to use; share
+// RecoveryStats counts the pod-restarts Recover processes and the repairs that
+// quarantine, delete, re-seal, or drop data. Recover also makes repairs that
+// have no counter, such as cataloguing an unreadable segment as empty.
+// Every field is written where the action happens, so a scrape during recovery
+// reads the progress so far. The zero value is ready to use; share
 // it by pointer through Config.Recovery so the metrics can be registered
 // before the store opens.
 type RecoveryStats struct {
@@ -34,12 +36,29 @@ type RecoveryStats struct {
 	// counts the index rows of quarantined pod-restarts.
 	DroppedIndexRowsTornTail   atomic.Int64
 	DroppedIndexRowsQuarantine atomic.Int64
+
+	listed atomic.Bool // PodRestartsFound is final
 }
 
-// Progress describes how far Recover has got, for the readiness details.
+// setFound records the number of pod-restarts Recover listed.
+func (s *RecoveryStats) setFound(n int) {
+	s.PodRestartsFound.Store(int64(n))
+	s.listed.Store(true)
+}
+
+// Progress describes the work recovery is doing, for the readiness details.
+// The pod-restart counts appear once Recover has listed the pod-restarts, and
+// the parquet reconciliation once all of them are processed.
 func (s *RecoveryStats) Progress() string {
-	return fmt.Sprintf("recovering the hot store: %d of %d pod-restarts",
-		s.PodRestartsProcessed.Load(), s.PodRestartsFound.Load())
+	if !s.listed.Load() {
+		return "recovering the hot store: opening the store and listing pod-restarts"
+	}
+	processed, found := s.PodRestartsProcessed.Load(), s.PodRestartsFound.Load()
+	progress := fmt.Sprintf("recovering the hot store: %d of %d pod-restarts", processed, found)
+	if processed == found {
+		progress += ", reconciling parquet files"
+	}
+	return progress
 }
 
 // CountRecoveryFailed returns the number of pod-restart directories waiting

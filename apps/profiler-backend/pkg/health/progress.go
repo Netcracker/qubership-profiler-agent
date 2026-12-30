@@ -13,8 +13,8 @@ import (
 // ctx. A tick that finds the gate in another state leaves the details alone,
 // so a concurrent Set wins over a late refresh.
 //
-// The returned stop ends the refresh and returns once no further describe
-// call can happen; calling it again is a no-op.
+// The refresh ends when ctx is done or stop is called. stop returns once no
+// further describe call can happen; calling it again is a no-op.
 func (g *Gate) TrackProgress(ctx context.Context, state State, interval time.Duration, describe func() string) (stop func()) {
 	done := make(chan struct{})
 	exited := make(chan struct{})
@@ -25,6 +25,8 @@ func (g *Gate) TrackProgress(ctx context.Context, state State, interval time.Dur
 		for {
 			select {
 			case <-done:
+				return
+			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				details := describe()

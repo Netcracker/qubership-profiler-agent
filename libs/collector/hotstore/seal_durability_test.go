@@ -25,6 +25,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // durabilityTs sits far in the past so every bucket is past end + grace.
@@ -243,6 +244,45 @@ func TestSealCountsLostBigValues(t *testing.T) {
 	assert.Nil(t, rows[0].TraceBlob)
 	require.NotNil(t, rows[0].TruncatedReason)
 	assert.Equal(t, TruncDiskBudget, *rows[0].TruncatedReason)
+}
+
+// TestRecoverCountsRowsDroppedBeforeFailedPurge tears calls.wal so that one row
+// of each of two buckets points past its end, and makes the later bucket refuse
+// deletes. Both the torn-tail purge and the quarantine purge that follows it
+// drop one row of the earlier bucket and then fail.
+func TestRecoverCountsRowsDroppedBeforeFailedPurge(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := Open(Config{DataDir: dataDir})
+	require.NoError(t, err)
+	key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-torn", RestartTimeMs: 1_000}
+	pr, err := store.OpenPodRestart(key)
+	require.NoError(t, err)
+	_, err = pr.AppendDictionaryWord("com.example.Api.get")
+	require.NoError(t, err)
+	laterTs := durabilityTs + time.Hour.Milliseconds()
+	for i, ts := range []int64{durabilityTs, laterTs, durabilityTs + 1, laterTs + 1} {
+		require.NoError(t, pr.AppendCall(ts, data.Call{
+			Method: 0, Duration: 10, ThreadName: "main",
+			TraceFileIndex: 1, BufferOffset: i * 100, RecordIndex: 0,
+		}))
+	}
+	rows, err := store.Calls(store.cfg.Bucket(durabilityTs))
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	thirdCallOffset := max(rows[0].CallsWalOffset, rows[1].CallsWalOffset)
+	require.NoError(t, store.db.withPartition(store.cfg.Bucket(laterTs), func(db *gorm.DB) error {
+		return db.Exec(`CREATE TRIGGER refuse_delete BEFORE DELETE ON call_index
+			BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`).Error
+	}))
+	require.NoError(t, store.Close())
+	require.NoError(t, os.Truncate(filepath.Join(pr.dir, "calls.wal"), thirdCallOffset+3))
+
+	store, err = Open(Config{DataDir: dataDir})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	require.ErrorContains(t, store.Recover(context.Background()), "refused by the test")
+	assert.Equal(t, recoveryCounts{Found: 1, DroppedIndexRowsTornTail: 1, DroppedIndexRowsQuarantine: 1},
+		snapshotRecovery(store.RecoveryStats()))
 }
 
 // TestRecoverPurgesIndexRowsPastTruncatedWal is the №8 crash-consistency

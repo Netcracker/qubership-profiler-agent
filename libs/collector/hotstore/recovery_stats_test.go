@@ -11,9 +11,12 @@ import (
 
 func TestRecoveryStatsProgress(t *testing.T) {
 	var s RecoveryStats
-	s.PodRestartsFound.Store(5)
+	assert.Equal(t, "recovering the hot store: opening the store and listing pod-restarts", s.Progress(), "zero value")
+	s.setFound(5)
 	s.PodRestartsProcessed.Store(2)
-	assert.Contains(t, s.Progress(), "2 of 5 pod-restarts")
+	assert.Equal(t, "recovering the hot store: 2 of 5 pod-restarts", s.Progress(), "during the pod-restart scan")
+	s.PodRestartsProcessed.Store(5)
+	assert.Equal(t, "recovering the hot store: 5 of 5 pod-restarts, reconciling parquet files", s.Progress(), "after the scan")
 }
 
 // TestCountRecoveryFailed pins that only directories count: a quarantined

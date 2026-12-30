@@ -33,7 +33,7 @@ func RegisterRecovery(reg prometheus.Registerer, stats *hotstore.RecoveryStats, 
 		"Pod-restart directories startup recovery found on the PV (03 §3).",
 		&stats.PodRestartsFound)
 	gauge("pod_restarts_processed",
-		"Pod-restarts startup recovery has recovered or quarantined so far; equals pod_restarts_found once it is done.",
+		"Pod-restarts startup recovery has recovered or quarantined so far; equals pod_restarts_found once the scan is done, and parquet reconciliation follows.",
 		&stats.PodRestartsProcessed)
 	counter("quarantined_pod_restarts_total",
 		"Pod-restarts startup recovery moved under recovery-failed/ because their on-disk state did not recover (№26).",
@@ -44,11 +44,11 @@ func RegisterRecovery(reg prometheus.Registerer, stats *hotstore.RecoveryStats, 
 	counter("lost_pending_parquet_total",
 		"Pending parquet files missing on disk before upload; recovery rewound their seal watermark so the calls re-seal (03 §3.6).",
 		&stats.LostPendingParquet, nil)
-	droppedHelp := "Call-index rows startup recovery dropped, by cause: torn_wal_tail rows point past the end of a torn calls.wal (№8), quarantine rows belong to a quarantined pod-restart. Their calls are lost to the hot tier."
+	droppedHelp := "Call-index rows startup recovery dropped, by reason: torn_wal_tail rows point past the end of a torn calls.wal (№8), quarantine rows belong to a quarantined pod-restart. Their calls are lost to the hot tier."
 	counter("dropped_index_rows_total", droppedHelp,
-		&stats.DroppedIndexRowsTornTail, prometheus.Labels{"cause": "torn_wal_tail"})
+		&stats.DroppedIndexRowsTornTail, prometheus.Labels{"reason": "torn_wal_tail"})
 	counter("dropped_index_rows_total", droppedHelp,
-		&stats.DroppedIndexRowsQuarantine, prometheus.Labels{"cause": "quarantine"})
+		&stats.DroppedIndexRowsQuarantine, prometheus.Labels{"reason": "quarantine"})
 
 	reg.MustRegister(&recoveryFailedCollector{dataDir: dataDir})
 }

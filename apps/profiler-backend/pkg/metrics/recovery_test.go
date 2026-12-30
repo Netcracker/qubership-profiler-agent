@@ -61,14 +61,14 @@ func TestRegisterRecoverySeries(t *testing.T) {
 	RegisterRecovery(reg, stats, dataDir)
 	values := gatherValues(t, reg)
 	for name, want := range map[string]float64{
-		"profiler_recovery_pod_restarts_found":                            10,
-		"profiler_recovery_pod_restarts_processed":                        9,
-		"profiler_recovery_quarantined_pod_restarts_total":                2,
-		"profiler_recovery_orphan_parquet_removed_total":                  4,
-		"profiler_recovery_lost_pending_parquet_total":                    5,
-		`profiler_recovery_dropped_index_rows_total{cause=torn_wal_tail}`: 6,
-		`profiler_recovery_dropped_index_rows_total{cause=quarantine}`:    7,
-		"profiler_recovery_failed_pod_restarts":                           3,
+		"profiler_recovery_pod_restarts_found":                             10,
+		"profiler_recovery_pod_restarts_processed":                         9,
+		"profiler_recovery_quarantined_pod_restarts_total":                 2,
+		"profiler_recovery_orphan_parquet_removed_total":                   4,
+		"profiler_recovery_lost_pending_parquet_total":                     5,
+		`profiler_recovery_dropped_index_rows_total{reason=torn_wal_tail}`: 6,
+		`profiler_recovery_dropped_index_rows_total{reason=quarantine}`:    7,
+		"profiler_recovery_failed_pod_restarts":                            3,
 	} {
 		got, ok := values[name]
 		if assert.True(t, ok, "missing series %s", name) {

@@ -42,7 +42,7 @@ func (s *Store) Recover(ctx context.Context) error {
 		return err
 	}
 	stats := s.cfg.Recovery
-	stats.PodRestartsFound.Store(int64(len(keys)))
+	stats.setFound(len(keys))
 	workers := runtime.GOMAXPROCS(0)
 	if workers > 8 {
 		workers = 8 // gunzip-bound; more workers only contend on SQLite
@@ -125,11 +125,11 @@ func (s *Store) quarantinePodRestart(ctx context.Context, key PodRestartKey, cau
 	}
 	removeEmptyParents(filepath.Join(s.cfg.DataDir, "pods"), filepath.Dir(dir))
 	purged, err := s.db.PurgeCallsPastWalEnd(key.String(), 0)
+	s.cfg.Recovery.DroppedIndexRowsQuarantine.Add(purged) // rows dropped before an error count too
 	if err != nil {
 		return err
 	}
 	s.cfg.Recovery.QuarantinedPodRestarts.Add(1)
-	s.cfg.Recovery.DroppedIndexRowsQuarantine.Add(purged)
 	log.Warning(ctx, "recovery: quarantined %s under %s (%d index rows dropped); its calls are lost to the hot tier",
 		key, dest, purged)
 	return nil
@@ -499,10 +499,10 @@ func (pr *PodRestart) reconcileCalls() error {
 		}
 	}
 	purged, err := pr.store.db.PurgeCallsPastWalEnd(pr.Key.String(), validEnd)
+	pr.store.cfg.Recovery.DroppedIndexRowsTornTail.Add(purged) // rows dropped before an error count too
 	if err != nil {
 		return err
 	}
-	pr.store.cfg.Recovery.DroppedIndexRowsTornTail.Add(purged)
 	if purged > 0 {
 		log.Warning(context.Background(), "recovery: dropped %d index rows of %s pointing past the end of calls.wal; their records were lost with the torn tail (№8)",
 			purged, pr.Key)

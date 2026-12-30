@@ -121,3 +121,26 @@ func TestTrackProgressStopTwice(t *testing.T) {
 	stop()
 	assert.NotPanics(t, stop)
 }
+
+func TestTrackProgressEndsWithContext(t *testing.T) {
+	g := NewGate("/internal/v1")
+	g.Set(StateRecovery, "recovering the hot store")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls atomic.Int64
+	stop := g.TrackProgress(ctx, StateRecovery, progressInterval, func() string {
+		calls.Add(1)
+		return "in progress"
+	})
+	defer stop()
+	require.Eventually(t, func() bool { return calls.Load() >= 1 }, 10*time.Second, progressInterval,
+		"describe was never called")
+
+	cancel()
+	// A tick that is ready together with the cancellation may still win a select.
+	require.Eventually(t, func() bool {
+		before := calls.Load()
+		time.Sleep(20 * progressInterval)
+		return calls.Load() == before
+	}, 10*time.Second, progressInterval, "describe calls continue after ctx was canceled")
+}

@@ -45,14 +45,9 @@ func TestRecoverQuarantinesCorruptPodRestart(t *testing.T) {
 	corruptDir, healthyKey := corrupt.dir, healthy.Key
 	bucket := store.cfg.Bucket(1_700_000_000_000)
 
-	// kill -9, then the damage: a record whose framing and CRC are fine but
-	// whose body is not a dictionary entry, so the replay hard-fails.
+	// kill -9, then the damage.
 	require.NoError(t, store.Close())
-	w, err := OpenWal(filepath.Join(corruptDir, "dictionary.wal"), 1, time.Millisecond)
-	require.NoError(t, err)
-	_, err = w.Append([]byte{0xFF}) // a lone continuation byte: no valid varint
-	require.NoError(t, err)
-	require.NoError(t, w.Sync())
+	corruptDictionaryWal(t, corruptDir)
 
 	recovery := &RecoveryStats{}
 	store, err = Open(Config{DataDir: dataDir, Recovery: recovery})
@@ -62,6 +57,7 @@ func TestRecoverQuarantinesCorruptPodRestart(t *testing.T) {
 	assert.Equal(t, recoveryCounts{
 		Found: 2, Processed: 2, QuarantinedPodRestarts: 1, DroppedIndexRowsQuarantine: 1,
 	}, snapshotRecovery(recovery), "Config.Recovery after recovery")
+	assert.Equal(t, "recovering the hot store: 2 of 2 pod-restarts, reconciling parquet files", recovery.Progress())
 	assert.Same(t, recovery, store.RecoveryStats(), "Store.RecoveryStats returns Config.Recovery")
 	failed, err := CountRecoveryFailed(dataDir)
 	require.NoError(t, err)
@@ -391,6 +387,41 @@ func TestRecoverDropsUploadedMissingParquet(t *testing.T) {
 	sealed, err = store.SealDue(ctx, dueMs)
 	require.NoError(t, err)
 	assert.Zero(t, sealed, "no re-seal for data already in the cold tier")
+}
+
+// TestRecoverFailedQuarantineIsNotProcessed blocks the quarantine with a
+// regular file at recovery-failed: recovery fails, and the pod-restart does not
+// count as processed.
+func TestRecoverFailedQuarantineIsNotProcessed(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := Open(Config{DataDir: dataDir})
+	require.NoError(t, err)
+	pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-corrupt", RestartTimeMs: 1_000})
+	require.NoError(t, err)
+	_, err = pr.AppendDictionaryWord("com.example.Api.get")
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	corruptDictionaryWal(t, pr.dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "recovery-failed"), []byte("x"), 0o644))
+
+	store, err = Open(Config{DataDir: dataDir})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	require.ErrorContains(t, store.Recover(ctx), "create recovery-failed dir")
+	assert.Equal(t, recoveryCounts{Found: 1}, snapshotRecovery(store.RecoveryStats()))
+	assert.Equal(t, "recovering the hot store: 0 of 1 pod-restarts", store.RecoveryStats().Progress(), "Progress after the failed scan")
+}
+
+// corruptDictionaryWal appends a record whose framing and CRC are valid but
+// whose body is not a dictionary entry, so the replay fails.
+func corruptDictionaryWal(t *testing.T, podRestartDir string) {
+	t.Helper()
+	w, err := OpenWal(filepath.Join(podRestartDir, "dictionary.wal"), 1, time.Millisecond)
+	require.NoError(t, err)
+	_, err = w.Append([]byte{0xFF}) // a lone continuation byte: no valid varint
+	require.NoError(t, err)
+	require.NoError(t, w.Sync())
 }
 
 // recoveryCounts is a plain copy of RecoveryStats, so one assertion compares
