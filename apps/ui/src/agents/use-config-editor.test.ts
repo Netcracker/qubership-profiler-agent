@@ -276,7 +276,38 @@ describe('useConfigEditor', () => {
 
     expect(applied).toBe(false);
     expect(result.current.error).toBeNull();
-    expect(result.current.conflict).toBe(false);
+    expect(result.current.conflict).toBeNull();
+  });
+
+  it('records which write hit a revision conflict and clears it on dismiss or reload', async () => {
+    const scope = 'prod-orders/order-processing';
+    const { result } = await loadedEditor(scope);
+    const loaded = result.current.settings;
+    if (loaded === null) throw new Error('the settings did not load');
+
+    const theirs = await fetchAgentConfig(scope);
+    await saveAgentConfig(scope, {
+      expected_revision: theirs.revision,
+      settings: { ...theirs.settings, min_duration_ms: 77 },
+    });
+
+    act(() => result.current.editSettings({ ...loaded, enabled: false }));
+    await act(async () => {
+      expect(await result.current.apply()).toBe(false);
+    });
+    expect(result.current.conflict).toBe('apply');
+
+    act(() => result.current.dismissConflict());
+    expect(result.current.conflict).toBeNull();
+
+    await act(async () => {
+      expect(await result.current.revertToInherited()).toBe(false);
+    });
+    expect(result.current.conflict).toBe('delete');
+
+    act(() => result.current.reload());
+    expect(result.current.conflict).toBeNull();
+    await waitFor(() => expect(result.current.config).toMatchObject({ kind: 'ready', data: { revision: 15 } }));
   });
 
   it('resolves an apply to false when the hook unmounts before the answer arrives', async () => {

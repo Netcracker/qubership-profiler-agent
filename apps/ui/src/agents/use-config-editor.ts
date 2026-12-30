@@ -20,6 +20,9 @@ interface Submitted {
   rawXml: string | null;
 }
 
+/** Which write met a newer revision on the server. */
+export type ConfigConflict = 'apply' | 'delete';
+
 export interface ConfigEditor {
   /** The config as the server last answered it. */
   config: Loadable<AgentConfigResponse>;
@@ -54,10 +57,11 @@ export interface ConfigEditor {
   error: string | null;
   clearError: () => void;
   /**
-   * True after an apply met a newer revision: the config in effect for the
-   * scope changed after it was loaded. The edits stay, and {@link reload} or {@link dismissConflict} ends it.
+   * Which write met a newer revision, or null when there is no conflict: the
+   * config in effect for the scope changed after it was loaded. The edits stay,
+   * and {@link reload} or {@link dismissConflict} clears it.
    */
-  conflict: boolean;
+  conflict: ConfigConflict | null;
   dismissConflict: () => void;
   /**
    * Saves the edits as the scope's own config, against the revision the page
@@ -115,11 +119,11 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
   // What the apply on its way sent, and from which visit.
   const [submitted, setSubmitted] = useState<Submitted | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflict] = useState<ConfigConflict | null>(null);
   useEffect(() => {
     setStored((old) => (old.scope === scope ? old : { scope }));
     setError(null);
-    setConflict(false);
+    setConflict(null);
   }, [scope]);
 
   const loaded = config.kind === 'ready' ? config.data : null;
@@ -147,7 +151,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
   const reload = useCallback(() => {
     setStored({ scope });
     setError(null);
-    setConflict(false);
+    setConflict(null);
     reloadConfig();
   }, [scope, reloadConfig]);
 
@@ -158,6 +162,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
    * the delete was on its way, holds settings of the config it deleted.
    */
   const write = async (
+    kind: ConfigConflict,
     send: () => Promise<AgentConfigResponse>,
     failure: string,
     edited: 'keep-later' | 'drop',
@@ -174,7 +179,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
       return true;
     } catch (e) {
       if (!mounted.current || visit.current !== sentIn) return false;
-      if (isRevisionConflict(e)) setConflict(true);
+      if (isRevisionConflict(e)) setConflict(kind);
       else setError(`${failure}: ${messageOf(e)}`);
       return false;
     } finally {
@@ -189,7 +194,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     const sentIn = visit.current;
     setSubmitted({ visit: sentIn, settings, rawXml });
     try {
-      return await write(() => saveAgentConfig(scope, body), 'Could not apply the changes', 'keep-later');
+      return await write('apply', () => saveAgentConfig(scope, body), 'Could not apply the changes', 'keep-later');
     } finally {
       if (mounted.current) setSubmitted((old) => (old?.visit === sentIn ? null : old));
     }
@@ -198,7 +203,12 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
   const revertToInherited = async (): Promise<boolean> => {
     if (loaded === null) return false;
     const revision = loaded.revision;
-    return write(() => deleteAgentConfig(scope, revision), 'Could not return to the inherited config', 'drop');
+    return write(
+      'delete',
+      () => deleteAgentConfig(scope, revision),
+      'Could not return to the inherited config',
+      'drop',
+    );
   };
 
   return {
@@ -215,7 +225,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     error,
     clearError: useCallback(() => setError(null), []),
     conflict,
-    dismissConflict: useCallback(() => setConflict(false), []),
+    dismissConflict: useCallback(() => setConflict(null), []),
     apply,
     revertToInherited,
   };

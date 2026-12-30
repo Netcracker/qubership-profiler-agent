@@ -539,8 +539,34 @@ describe('applying changes', () => {
     });
 
     fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
-    await findDialog('The config changed');
+    const dialog = await findDialog('The config changed');
+    expect(dialog).toHaveTextContent('its own config was not deleted');
+    expect(dialog).not.toHaveTextContent('your changes were not applied');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(await fetchAgentConfig(scope)).toMatchObject({ owner: scope, revision: 15 });
+  });
+
+  it('says that the own config was not deleted when a delete conflicts with unsaved edits', async () => {
+    const scope = 'prod-orders/order-processing';
+    renderAgentsPage(`/agents?scope=${encodeURIComponent(scope)}`);
+    await toggleRecording();
+    fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
+
+    const theirs = await fetchAgentConfig(scope);
+    await saveAgentConfig(scope, {
+      expected_revision: theirs.revision,
+      settings: { ...theirs.settings, min_duration_ms: 77 },
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
+    const dialog = await findDialog('The config changed');
+    expect(dialog).toHaveTextContent('its own config was not deleted');
+    expect(dialog).toHaveTextContent('discards your changes');
+    expect(dialog).not.toHaveTextContent('your changes were not applied');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(applyBar()).toBeInTheDocument();
   });
 
   it('stays on the scope the user opened while a return to the inherited config was on its way', async () => {
@@ -606,6 +632,7 @@ describe('applying changes', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Apply to 4 agents' }));
     const dialog = await findDialog('The config changed');
+    expect(dialog).toHaveTextContent('your changes were not applied');
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -717,6 +744,7 @@ describe('applying changes', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Apply to 4 agents' }));
     const dialog = await findDialog('The config changed');
+    expect(dialog).toHaveTextContent('your changes were not applied');
     expect(dialog).toHaveTextContent('The config that prod-billing uses changed after you opened it');
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reload' }));

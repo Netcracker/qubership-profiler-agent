@@ -15,7 +15,7 @@ import type {
 
 const BASE = '/api/v1/agent-config';
 
-/** Problem `code` of the `409` that a save against a stale revision gets. */
+/** Problem `code` of the `409` that a write against a stale revision gets. */
 export const REVISION_CONFLICT_CODE = 'revision_conflict';
 
 // The whole id is one path segment, so `<namespace>/<service>` sends its slash

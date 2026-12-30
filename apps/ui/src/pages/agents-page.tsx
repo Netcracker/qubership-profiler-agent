@@ -311,23 +311,41 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
       </div>
 
       <Modal
-        open={editor.conflict}
+        open={editor.conflict !== null}
         title="The config changed"
         destroyOnHidden
         closable={false}
         mask={{ closable: false }}
         footer={[
           <Button key="keep" onClick={editor.dismissConflict}>
-            Keep editing
+            {editor.conflict === 'delete' && !editor.dirty ? 'Close' : 'Keep editing'}
           </Button>,
           <Button key="reload" type="primary" onClick={editor.reload}>
             Reload
           </Button>,
         ]}
       >
-        The config that {scopeLabel(scope)} uses changed after you opened it, so your changes were not applied.
-        Reload shows the saved config and discards your changes. Keep editing leaves them on the page, but they cannot
-        be applied until you reload.
+        {editor.conflict === 'delete' ? (
+          editor.dirty ? (
+            <>
+              The config that {scopeLabel(scope)} uses changed after you opened it, so its own config was not deleted.
+              Reload shows the saved config and discards your changes. Keep editing leaves them on the page, but
+              nothing can be applied or deleted until you reload.
+            </>
+          ) : (
+            <>
+              The config that {scopeLabel(scope)} uses changed after you opened it, so its own config was not deleted.
+              Reload shows the saved config. Close leaves the older config on the page, and its own config cannot be
+              deleted until you reload.
+            </>
+          )
+        ) : editor.conflict === 'apply' ? (
+          <>
+            The config that {scopeLabel(scope)} uses changed after you opened it, so your changes were not applied.
+            Reload shows the saved config and discards your changes. Keep editing leaves them on the page, but they
+            cannot be applied until you reload.
+          </>
+        ) : null}
       </Modal>
 
       <Modal
