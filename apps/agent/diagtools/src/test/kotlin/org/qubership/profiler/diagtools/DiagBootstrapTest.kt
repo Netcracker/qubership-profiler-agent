@@ -582,6 +582,22 @@ class DiagBootstrapTest {
         )
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = ["NC_DIAGNOSTIC_FOLDER", "PROFILER_FOLDER"])
+    fun `a relative runtime folder is exported as an absolute path`(variable: String) {
+        val folders = resolveFolders(
+            "mkdir /app/ncdiag /work\ncd /work",
+            mapOf(variable to "./data"),
+            probe = """cd /tmp && exported=${'$'}(printenv NC_DIAGNOSTIC_FOLDER) && test -f "${'$'}exported/config/_config.xml" && test -d "${'$'}exported/localdump" && echo "${'$'}exported"""",
+        )
+        assertAll(
+            { assertEquals("/work/data", folders.folder, "NC_DIAGNOSTIC_FOLDER") },
+            { assertJavaArg(folders, "-Dprofiler.config=/work/data/config/_config.xml") },
+            { assertJavaArg(folders, "-Dprofiler.dump=/work/data/localdump") },
+            { assertEquals("/work/data", folders.probe, "exported NC_DIAGNOSTIC_FOLDER after cd") },
+        )
+    }
+
     @Test
     fun `a dev mode update starts the agent when the bootstrap script is elsewhere`() {
         val folders = resolveFolders(

@@ -117,8 +117,12 @@ if [[ "${NC_DIAGNOSTIC_FOLDER}" != "${NC_DIAGNOSTIC_HOME}" && ! "${NC_DIAGNOSTIC
   write_esc_log "WARNING: ${NC_DIAGNOSTIC_HOME}/diag-lib.sh does not support a separate runtime folder. Using ${NC_DIAGNOSTIC_HOME} as NC_DIAGNOSTIC_FOLDER instead of ${NC_DIAGNOSTIC_FOLDER}"
   NC_DIAGNOSTIC_FOLDER="${NC_DIAGNOSTIC_HOME}"
 fi
-export NC_DIAGNOSTIC_FOLDER
 mkdir -p "${NC_DIAGNOSTIC_FOLDER}"
+# The path goes into X_JAVA_ARGS and is used after a change of the working directory, so it has to be absolute
+if absolute_folder="$(cd "${NC_DIAGNOSTIC_FOLDER}" >/dev/null 2>&1 && pwd)"; then
+  NC_DIAGNOSTIC_FOLDER="${absolute_folder}"
+fi
+export NC_DIAGNOSTIC_FOLDER
 
 # The runtime folder may be a volume that outlives a container restart. properties/ caches settings from consul, the
 # config server, or ZooKeeper, and a setting removed there has to stop applying. pod.name is the name that the previous
