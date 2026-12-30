@@ -99,7 +99,7 @@ detectors:
     query: max(profiler_hotstore_hot_window_lag_seconds{namespace="profiler-load"}) > bool 420
   - name: ack-errors
     kind: nonzero
-    query: sum(rate(k6_vdumper_ack_errors_total{testid="CHANGE-ME"}[1m]))
+    query: sum(rate(k6_vdumper_ack_errors_total{testid="$TESTID"}[1m]))
 
 context:
   seal-paused: max(profiler_backpressure_seal_paused{namespace="profiler-load"})
@@ -108,9 +108,9 @@ context:
   wal-bytes: sum(profiler_hotstore_wal_disk_bytes{namespace="profiler-load"})
   partitions-bytes: sum(profiler_hotstore_partitions_disk_bytes{namespace="profiler-load"})
   refused-bytes-total: sum(profiler_ingest_refused_bytes_total{namespace="profiler-load"})
-  reconnects: sum(rate(k6_vdumper_reconnects_total{testid="CHANGE-ME"}[1m]))
-  vdumper-ack-errors: sum(rate(k6_vdumper_ack_errors_total{testid="CHANGE-ME"}[1m]))
-  dropped-chunks: sum(rate(k6_vdumper_dropped_chunks_total{testid="CHANGE-ME"}[1m]))
+  reconnects: sum(rate(k6_vdumper_reconnects_total{testid="$TESTID"}[1m]))
+  vdumper-ack-errors: sum(rate(k6_vdumper_ack_errors_total{testid="$TESTID"}[1m]))
+  dropped-chunks: sum(rate(k6_vdumper_dropped_chunks_total{testid="$TESTID"}[1m]))
   upload-backlog: sum(profiler_upload_backlog{namespace="profiler-load"})
   upload-lag: max(profiler_upload_lag_seconds{namespace="profiler-load"})
   put-failures: sum(rate(profiler_upload_put_failures_total{namespace="profiler-load"}[1m]))

@@ -1,0 +1,43 @@
+{{- if .Values.valuesSnapshot -}}
+{{- $norm := .Values.valuesSnapshot | replace "\r\n" "\n" | replace "\r" "\n" -}}
+{{- $body := regexReplaceAll "\\A(?:[ \\t]*(?:#[^\\n]*)?\\n)*" $norm "" -}}
+{{- $body = regexReplaceAll "\\A---(?:[ \\t]*(?:#[^\\n]*)?(?:\\n|\\z)|[ \\t]+)" $body "" -}}
+{{- if or (regexMatch "(?m)^---(?:[ \\t#]|$)" $body) (regexMatch "(?m)^\\.\\.\\.(?:[ \\t]+[^ \\t\\n#]|(?:[ \\t]*(?:#[^\\n]*)?)?\\n(?:[ \\t]*(?:#[^\\n]*)?\\n)*[ \\t]*[^\\s#])" $body) -}}
+{{- fail "valuesSnapshot must be a single YAML document; strip credentials with runner sanitize-values before installing load-run" -}}
+{{- end -}}
+{{- $snap := fromYaml .Values.valuesSnapshot -}}
+{{- if and (kindIs "map" $snap) (hasKey $snap "Error") -}}
+{{- fail (printf "valuesSnapshot is not valid YAML: %s" (get $snap "Error")) -}}
+{{- end -}}
+{{- if kindIs "map" $snap -}}
+{{- $s3Auth := dig "s3" "auth" dict $snap -}}
+{{- if and (kindIs "map" $s3Auth) (or (dig "accessKey" "" $s3Auth) (dig "secretKey" "" $s3Auth)) -}}
+{{- fail "valuesSnapshot must not contain s3.auth credentials; strip them with runner sanitize-values before installing load-run" -}}
+{{- end -}}
+{{- $creds := dig "seaweedfs" "s3" "credentials" dict $snap -}}
+{{- if kindIs "map" $creds -}}
+{{- range $role, $cred := $creds -}}
+{{- if and (kindIs "map" $cred) (or (dig "accessKey" "" $cred) (dig "secretKey" "" $cred)) -}}
+{{- fail (printf "valuesSnapshot must not contain seaweedfs.s3.credentials.%s credentials; strip them with runner sanitize-values before installing load-run" $role) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $minio := dig "minio" dict $snap -}}
+{{- if and (kindIs "map" $minio) (or (dig "rootUser" "" $minio) (dig "rootPassword" "" $minio)) -}}
+{{- fail "valuesSnapshot must not contain minio root credentials; strip them with runner sanitize-values before installing load-run" -}}
+{{- end -}}
+{{- include "load-run.checkEnvSecrets" $snap -}}
+{{- end -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "load-run.name" . }}
+  labels:
+    {{- include "load-run.labels" . | nindent 4 }}
+data:
+  spec.yaml: |
+    {{- required "spec is required: --set-file spec=<path to the run spec>" .Values.spec | nindent 4 }}
+  # The runner archives it as the run's values-snapshot.yaml.
+  values-snapshot.yaml: |
+    {{- .Values.valuesSnapshot | default "# No snapshot: make svt-run passes helm get values of the backend release." | nindent 4 }}

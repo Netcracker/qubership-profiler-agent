@@ -70,7 +70,7 @@ detectors:                       # §8-shaped: any hit means the soak failed
     query: max(profiler_hotstore_hot_window_lag_seconds{namespace="profiler-load"}) > bool 420
   - name: ack-errors
     kind: nonzero
-    query: sum(rate(k6_vdumper_ack_errors_total{testid="CHANGE-ME"}[1m]))
+    query: sum(rate(k6_vdumper_ack_errors_total{testid="$TESTID"}[1m]))
 
 context:
   upload-lag: max(profiler_upload_lag_seconds{namespace="profiler-load"})

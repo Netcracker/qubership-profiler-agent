@@ -61,7 +61,7 @@ detectors:
     query: sum(rate(profiler_ingest_refused_bytes_total{namespace="profiler-load"}[1m]))
   - name: ack-errors                 # churn cycles must NOT read as backpressure
     kind: nonzero
-    query: sum(rate(k6_vdumper_ack_errors_total{testid="CHANGE-ME"}[1m]))
+    query: sum(rate(k6_vdumper_ack_errors_total{testid="$TESTID"}[1m]))
   # Thresholds derived from the measured purge-cycle noise, not guessed: on
   # the 2026-07-17 storm attempts both series settled into sawteeth with a
   # ±11% amplitude around the mean (pods 196–247 around ~225, WAL 62–77 MB
@@ -83,8 +83,8 @@ detectors:
     query: sum(profiler_hotstore_wal_disk_bytes{namespace="profiler-load"})
 
 context:
-  churns: sum(rate(k6_vdumper_churns_total{testid="CHANGE-ME"}[1m]))
-  reconnects: sum(rate(k6_vdumper_reconnects_total{testid="CHANGE-ME"}[1m]))
+  churns: sum(rate(k6_vdumper_churns_total{testid="$TESTID"}[1m]))
+  reconnects: sum(rate(k6_vdumper_reconnects_total{testid="$TESTID"}[1m]))
   active-connections: sum(profiler_ingest_active_connections{namespace="profiler-load"})
   connects-rate: sum(rate(profiler_ingest_connects_total{namespace="profiler-load"}[1m]))
   inram-bytes: sum(profiler_hotstore_inram_bytes{namespace="profiler-load"})
@@ -96,7 +96,7 @@ context:
   wals-fast-purged: sum(rate(profiler_janitor_wals_fast_purged_total{namespace="profiler-load"}[5m]))
   collector-goroutines: sum(go_goroutines{namespace="profiler-load", pod=~".*collector.*"})
   collector-cpu: sum(rate(container_cpu_usage_seconds_total{namespace="profiler-load", pod=~".*collector.*", container!=""}[1m]))
-  session-ready-p95: max(k6_vdumper_session_ready_time_p95{testid="CHANGE-ME"})
+  session-ready-p95: max(k6_vdumper_session_ready_time_p95{testid="$TESTID"})
   s3-lists: sum(rate(cdt_minio_operation_latency_seconds_count{namespace="profiler-load", operation_type="list"}[5m]))
 
 guard:

@@ -19,24 +19,46 @@ All of these before the first run; the runs themselves are then mechanical.
 | 2 | Node capacity: 3 collector pods (chart resources), query, maintain, MinIO (4 CPU / 8 Gi), the monitoring stack — plus **dedicated nodes for the k6 runner** with several CPUs (plan §10); add a `nodeSelector` to the k6 chart and pin it | k6 chart values |
 | 3 | A storage class that **enforces PV size** (for the ENOSPC run) and offers **IOPS control** (for the throttle run); collector PVs sized ≥ the §9 budgets: 10 GB segments + 2 GB pending backlog + WAL headroom (`01-write-contract.md` §9) | `environments/cluster.yaml` |
 | 4 | Re-measure `bytesPerVU` on the cluster stand (the local figure is 19,798 B/s for the 8 × 3 calls/s shape, `runs/20260717T085030Z-t4-cal-3cps`): one short fixed-hold run per workload shape, then write the measured value into every `confirm.ingest` block | run specs |
-| 5 | Kube access for the runner (pod-delete, scale) and the checker (§8.8 pod watch), kubeconfig or in-cluster | runner/checker flags |
+| 5 | Kube access for `make svt-run` and `make fetch-run` (the runner Job uses its own namespaced Role for pod-delete, scale, Lease, and checker §8.8 pod watch) | kubectl context |
 | 6 | `chaos-mesh` unparked (`chaosMesh.installed: true`) with the runtime socket wired for the cluster's container runtime — needed only for step 7 (netem, IOChaos) | `environments/cluster.yaml` |
-| 7 | Port-forwards per [ceiling-runs.md](ceiling-runs.md) (k6 REST, VictoriaMetrics, collector metrics); toxiproxy only if a fault run uses toxics | shell |
+| 7 | `make svt-run` needs no long-lived port-forwards; port-forwards per [ceiling-runs.md](ceiling-runs.md) are needed only for laptop runs, and `make fetch-run` opens a temporary MinIO port-forward to copy artifacts | shell |
 
 ## 2. Run order
 
-One stand, one run at a time (the runner's stand lock enforces it). Ceilings run first on one replica — cheapest to
-reset; the soak and faults come last because they hold the stand longest and faults leave the most state to drain.
+One stand, one run at a time (the runner's stand lock enforces it). Start each run in the cluster with
+`make svt-run SPEC=<spec> ENV=cluster`, passing `STAND_SET` for the replica count and `SVT_HOURS` for holds longer
+than a day (`SVT_HOURS=54` for a 48 h soak; default 30), then copy artifacts with `make fetch-run TESTID=<id>` and
+remove the finished release with `helm uninstall load-run-<id> -n profiler-load`. Ceilings run first on one
+replica — cheapest to reset; the soak and faults come last because they hold the stand longest and faults leave the
+most state to drain.
 
-| # | Run | Spec / frozen block | Replicas | Closes | Decision it feeds |
+| # | Run | Spec / command (`make svt-run ... ENV=cluster`) | Replicas | Closes | Decision it feeds |
 | --- | --- | --- | --- | --- | --- |
-| 0 | Generator sizing validation | any T2 spec at the two lowest levels | 1 | report §11 (runner sizing + headroom) | trust every later ceiling (plan §10) |
-| 1 | T2 sweeps ×4: bytes/s, calls/s small, calls/s large, dictionary churn | `specs/t2-bytes.yaml` + the three derivations ([ceiling-runs.md](ceiling-runs.md)); scale `ramp.levels` up from the local smoke values | 1 | report §3 table, §11 | seal/upload limiting stage |
-| 2 | T3 connection ramp from 1,000 up | `specs/t3-connections.yaml` + the continuation rule (§3 below) | 1 | report §4 table | **accept-side cap** (§3 below) |
-| 3 | T1 contract, 2 h fixed hold | `specs/t1-contract.yaml` (500 pods, ~6 MB/s) | 3 | report §6 table — plan goal (a) | headroom statement |
-| 4 | T4 real-timer soak, 24–48 h, checker + `k6-query` **ui companion only** | `specs/t4-soak.yaml` + the T6 companion block (§4 below) | 3 | report §5, §7 (UI rows), §10 verdict — plan goal (b), slow leaks | — |
+| 0 | Generator sizing validation | any T2 spec at the two lowest levels (`STAND_SET=profiler.collector.replicas=1`) | 1 | report §11 (runner sizing + headroom) | trust every later ceiling (plan §10) |
+| 1 | T2 sweeps ×4: bytes/s, calls/s small, calls/s large, dictionary churn | `specs/t2-bytes.yaml` + the three derivations ([ceiling-runs.md](ceiling-runs.md)), `STAND_SET=profiler.collector.replicas=1`; scale `ramp.levels` up from the local smoke values | 1 | report §3 table, §11 | seal/upload limiting stage |
+| 2 | T3 connection ramp from 1,000 up | `specs/t3-connections.yaml` + the continuation rule (§3 below), `STAND_SET=profiler.collector.replicas=1` | 1 | report §4 table | **accept-side cap** (§3 below) |
+| 3 | T1 contract, 2 h fixed hold | `specs/t1-contract.yaml` (500 pods, ~6 MB/s), `STAND_SET=profiler.collector.replicas=3` | 3 | report §6 table — plan goal (a) | headroom statement |
+| 4 | T4 real-timer soak, 24–48 h, supervised checker + `k6-query` **ui companion only** | copy of `specs/t4-soak.yaml` with the `checker:` block below + the T6 companion block (§4 below), `STAND_SET=profiler.collector.replicas=3` (`SVT_HOURS=54` for a 48 h hold) | 3 | report §5, §7 (UI rows), §10 verdict — plan goal (b), slow leaks | — |
 | 5 | T6 dedicated cold probe (safe profile) | frozen block in §4 below | 3 | report §7 (cold/pagination rows) | pagination cost model at scale |
-| 6 | T7 cluster-only faults: real ENOSPC, netem packet loss, PV IOPS throttle | §5 below | 3 | report §9 pending items | — |
+| 6 | T7 cluster-only faults: real ENOSPC, netem packet loss, PV IOPS throttle | §5 below (`STAND_SET=profiler.collector.replicas=3`) | 3 | report §9 pending items | — |
+
+### T4 supervised checker
+
+`specs/t4-soak.yaml` omits `checker:` because target URLs and `-rss-limit-bytes` depend on the stand. Running it
+unmodified skips the supervised checker. Copy the spec and add this block before `make svt-run` (S3 lifecycle timer
+flags keep their real-timer defaults, and `-expect-ttl-deletion` stays off; see [soak-runs.md](soak-runs.md)):
+
+```yaml
+checker:
+  - -targets=http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-1.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-2.profiler-backend-collector-headless.profiler-load.svc:8081/metrics
+  - -warmup=15m
+  - -window=2h
+  - -max-hot-lag=25m
+  - -s3
+  - -query-url=http://profiler-backend-query.profiler-load.svc:8080
+  - -kube-namespace=profiler-load
+  - -rss-limit-bytes=<collector memory limit in bytes, e.g. 4294967296 for 4Gi>
+```
 
 ## 3. T3: continuation rule and the accept-cap decision
 

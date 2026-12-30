@@ -44,7 +44,7 @@ func TestShippedSpecsResolveTheirWorkload(t *testing.T) {
 	require.NoError(t, err)
 	for _, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
-			s, err := LoadSpec(path)
+			s, err := loadSpec(path, specOverrides{TestID: "t-workload"})
 			require.NoError(t, err)
 			require.Len(t, s.Workload, len(baseline))
 			for knob := range baseline {
@@ -57,7 +57,7 @@ func TestShippedSpecsResolveTheirWorkload(t *testing.T) {
 // T3 measures connections, not data: a switch to a data profile would turn
 // 100 idle pods per VU into one busy one.
 func TestConnectionSpecKeepsIdleFleets(t *testing.T) {
-	s, err := LoadSpec("../specs/t3-connections.yaml")
+	s, err := loadSpec("../specs/t3-connections.yaml", specOverrides{TestID: "t3-test"})
 	require.NoError(t, err)
 	assert.Equal(t, "100", s.Workload["PODS_PER_VU"])
 	assert.Equal(t, "0", s.Workload["THREADS_PER_POD"])

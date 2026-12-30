@@ -23,10 +23,16 @@ whole hold; `pprof.points: [1.0]` profiles the level itself without the pointles
 the run as `saturated` with the reason named.
 
 ```bash
-cd tools/load-generator/deploy
-helmfile -e cluster apply --state-values-set profiler.collector.replicas=3
-cd .. && go run ./runner -spec specs/t1-contract.yaml   # after the usual port-forwards (ceiling-runs.md)
+cd tools/load-generator
+make svt-run SPEC=specs/t1-contract.yaml ENV=cluster STAND_SET=profiler.collector.replicas=3
+# or, after the port-forwards:
+# helmfile -e cluster apply --state-values-set profiler.collector.replicas=3,k6.testid=<id>
+# go run ./runner -spec specs/t1-contract.yaml -testid <id> -namespace profiler-load
 ```
+
+`svt-run` applies the stand itself, so stand values go through `STAND_SET`: a separate `helmfile apply` before it
+is undone by the one `svt-run` runs. For `specs/t4-soak.yaml` raise `SVT_HOURS` (default 30) above the hold, e.g.
+`SVT_HOURS=54` for 48 h: it bounds the k6 fleet and the Job.
 
 Local smoke: scale `ramp.levels` down (e.g. `[50]`) and the hold to 20–30 m; the result validates the spec
 mechanics, not the contract.
@@ -35,13 +41,38 @@ mechanics, not the contract.
 
 ### Real-timer soak (pending cluster)
 
-`specs/t4-soak.yaml`: the T1 shape held for 24 h (extendable to 48 h), plus two mandatory companions started before
-the runner:
+`specs/t4-soak.yaml` holds the T1 shape for 24 h (extendable to 48 h), with two mandatory companions:
 
-1. the checker with every source enabled (`checker.md`) — metrics targets, `-s3`, `-query-url`, `-kube-namespace`,
-   `-rss-limit-bytes` from the Helm values;
-2. the background query load (`k6-query` release, UI profile) — the soak measures ingest under realistic read
-   traffic, not in silence.
+1. the checker with every source enabled ([checker.md](checker.md)): metrics targets, `-s3`, `-query-url`,
+   `-kube-namespace`, and `-rss-limit-bytes` from the Helm values;
+2. the background query load (`k6-query` release, UI profile), so the soak measures ingest under realistic read
+   traffic instead of in silence.
+
+`specs/t4-soak.yaml` omits `checker:` because target URLs and `-rss-limit-bytes` depend on the stand. For an
+in-cluster run with `make svt-run`, copy the spec and add this `checker:` block (S3 lifecycle timer flags keep their
+real-timer defaults, and `-expect-ttl-deletion` stays off):
+
+```yaml
+checker:
+  - -targets=http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-1.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-2.profiler-backend-collector-headless.profiler-load.svc:8081/metrics
+  - -warmup=15m
+  - -window=2h
+  - -max-hot-lag=25m
+  - -s3
+  - -query-url=http://profiler-backend-query.profiler-load.svc:8080
+  - -kube-namespace=profiler-load
+  - -rss-limit-bytes=<collector memory limit in bytes, e.g. 4294967296 for 4Gi>
+```
+
+Merge the **T4 ui companion** block from [cluster-checklist.md](cluster-checklist.md) §4 into
+`deploy/environments/cluster.yaml` so `svt-run`'s `helmfile apply` installs `k6-query` with `INCIDENT_VUS: "0"` and
+the safe query scan limits, then start the run:
+
+```bash
+cd tools/load-generator
+make svt-run SPEC=/tmp/t4-soak.yaml ENV=cluster STAND_SET=profiler.collector.replicas=3
+# For a 48 h hold, raise SVT_HOURS=54.
+```
 
 ### Accelerated-timer soak (local)
 
@@ -71,12 +102,42 @@ seal → upload → janitor eviction → maintain compaction → TTL deletion se
 The overlay keeps the un-enforced invariant `hot_retention ≥ time_bucket + grace + overlap_margin`
 (3m ≥ 1m + 10s + 1m) — breaking it gaps hot reads.
 
-Run it:
+Run it in the cluster with `make svt-run` (put the checker arguments into the spec's `checker:` block using
+in-cluster service URLs, because the Job cannot reach `localhost` port-forwards):
+
+```yaml
+checker:
+  - -targets=http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-1.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-2.profiler-backend-collector-headless.profiler-load.svc:8081/metrics
+  - -warmup=5m
+  - -window=30m
+  - -max-hot-lag=7m
+  - -max-scrape-gap=8
+  - -s3
+  - -s3-interval=1m
+  - -time-bucket=1m
+  - -time-bucket-grace=10s
+  - -seal-check-interval=5s
+  - -upload-check-interval=10s
+  - -maintain-check-interval=1m
+  - -compaction-min-age=3m
+  - -compaction-delete-grace=1m
+  - -query-url=http://profiler-backend-query.profiler-load.svc:8080
+  - -expect-ttl-deletion
+  - -kube-namespace=profiler-load
+  - -rss-limit-bytes=<collector limit from values>
+```
 
 ```bash
-cd tools/load-generator/deploy && helmfile -e local-soak apply
-# port-forwards: ceiling-runs.md, plus the query service for the checker probe
-cd .. && go run ./runner -spec specs/t4-soak-accelerated.yaml &
+cd tools/load-generator
+make svt-run SPEC=/tmp/t4-soak-accelerated.yaml ENV=local-soak RUN_IMAGE=qubership-profiler-load-generator:dev
+```
+
+Or run it from a laptop over port-forwards (`ceiling-runs.md`, plus the query service on `:8080`), passing the same
+`-testid` that `k6.testid` carries on the k6 release:
+
+```bash
+cd tools/load-generator/deploy && helmfile -e local-soak apply --state-values-set k6.testid=<id>
+cd .. && go run ./runner -spec specs/t4-soak-accelerated.yaml -testid <id> -namespace profiler-load &
 go run ./checker \
   -targets http://localhost:8081/metrics,... \
   -warmup 5m -window 30m -max-hot-lag 7m \
@@ -88,12 +149,15 @@ go run ./checker \
 ```
 
 `PROFILER_RETENTION_*` must be exported to the checker's environment with the same values the overlay sets — the
-marker TTLs (§8.7) read them.
+marker TTLs (§8.7) read them. A checker the runner supervises gets them from the stand's pods.
 
-Stop the checker (SIGINT) as soon as the runner exits. Two invariants presuppose a live feed — §8.7 freshness and
-the §8.5 small-file trend — and turn meaningless once the generator scales to 0: a checker left running past the
-hold latches "no calls in the last N minutes" and drain-shaped share growth that are post-run artifacts, not
-findings. The phase-5 step-0 re-run demonstrated exactly that tail.
+The checker must stop as soon as the hold ends. Two invariants presuppose a live feed — §8.7 freshness and the §8.5
+small-file trend — and turn meaningless once the generator scales to 0: a checker left running past the hold latches
+"no calls in the last N minutes" and drain-shaped share growth that are post-run artifacts, not findings. The phase-5
+step-0 re-run demonstrated exactly that tail. With a `checker:` block in the spec, the runner stops it with SIGINT as
+soon as the last hold ends ([run-orchestration.md](run-orchestration.md), "Runner CLI"; for a laptop run with a
+`checker:` block, build `bin/checker` with `make build` and set `RUNNER_CHECKER_BIN=./bin/checker`, using `localhost`
+targets in `checker:`). A checker started by hand needs the same SIGINT when the runner exits.
 
 The accelerated run cannot see slow leaks (plan §10); the real-timer 24–48 h soak stays mandatory on the cluster.
 

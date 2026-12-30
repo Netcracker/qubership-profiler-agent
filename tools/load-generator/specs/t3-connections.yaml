@@ -54,13 +54,13 @@ detectors:
   - name: session-ready-degraded   # accept-latency bite (§7.3)
     kind: baseline-ratio
     ratio: 5
-    query: max(k6_vdumper_session_ready_time_p95{testid="CHANGE-ME"})
+    query: max(k6_vdumper_session_ready_time_p95{testid="$TESTID"})
   - name: ack-errors
     kind: nonzero
-    query: sum(rate(k6_vdumper_ack_errors_total{testid="CHANGE-ME"}[1m]))
+    query: sum(rate(k6_vdumper_ack_errors_total{testid="$TESTID"}[1m]))
   - name: reconnect-churn          # idle pods must hold, not cycle
     kind: nonzero
-    query: sum(rate(k6_vdumper_reconnects_total{testid="CHANGE-ME"}[1m]))
+    query: sum(rate(k6_vdumper_reconnects_total{testid="$TESTID"}[1m]))
 
 context:
   active-connections: sum(profiler_ingest_active_connections{namespace="profiler-load"})
@@ -68,8 +68,8 @@ context:
   open-fds: max(process_open_fds{namespace="profiler-load", pod=~".*collector.*"})
   mem-budget: max(profiler_hotstore_mem_budget_bytes{namespace="profiler-load"})
   inram-bytes: sum(profiler_hotstore_inram_bytes{namespace="profiler-load"})
-  session-ready-avg: max(k6_vdumper_session_ready_time_avg{testid="CHANGE-ME"})
-  tcp-connect-p95: max(k6_vdumper_tcp_connect_time_p95{testid="CHANGE-ME"})
+  session-ready-avg: max(k6_vdumper_session_ready_time_avg{testid="$TESTID"})
+  tcp-connect-p95: max(k6_vdumper_tcp_connect_time_p95{testid="$TESTID"})
 
 guard:
   generator-cpu:

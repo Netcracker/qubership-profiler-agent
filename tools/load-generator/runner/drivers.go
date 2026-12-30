@@ -15,30 +15,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
-// kubeClient resolves the config the way the checker does: kubeconfig
-// (KUBECONFIG or the default home path) first, in-cluster as the fallback.
+// kubeClient drives pod-delete, scale, and readiness through the stand's
+// client.
 type kubeClient struct {
 	client kubernetes.Interface
-}
-
-func newKubeClient() (*kubeClient, error) {
-	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
-	if err != nil {
-		cfg, err = rest.InClusterConfig()
-		if err != nil {
-			return nil, fmt.Errorf("no kubeconfig and no in-cluster config: %w", err)
-		}
-	}
-	client, err := kubernetes.NewForConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return &kubeClient{client: client}, nil
 }
 
 func (k *kubeClient) DeletePod(ctx context.Context, namespace, pod string) error {

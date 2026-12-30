@@ -5,9 +5,10 @@ Contract for `tools/load-generator/checker`: the watchdog that runs alongside a 
 sources, the violation model, and the pass/fail rule of every invariant; the implementation must not be trusted over
 this contract.
 
-The checker is a standalone binary run next to the runner, against port-forwarded endpoints (`doc/soak-runs.md` lists
-the per-stand commands). It takes ready URLs and credentials through flags and environment variables and never
-manages port-forwards or deploys anything.
+The checker is a standalone binary. The runner starts it when the spec has a `checker:` block and stops it when the
+hold ends (`doc/run-orchestration.md`, "Runner CLI"); it can also run by hand next to the runner, against
+port-forwarded endpoints (`doc/soak-runs.md` lists the per-stand commands). It takes ready URLs and credentials
+through flags and environment variables and never manages port-forwards or deploys anything.
 
 ## Violation model: latched, not last-seen
 

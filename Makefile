@@ -462,6 +462,10 @@ helm-lint:
 		--set serviceMonitor.enabled=true \
 		--set ingress.enabled=true --set ingress.host=lint.example.com \
 		--output-dir .helm-render/load-generator-all
+	helm lint tools/load-generator/charts/load-run --set testid=lint --set spec=lint
+	helm template load-run tools/load-generator/charts/load-run \
+		--set testid=lint --set-file spec=tools/load-generator/specs/t2-bytes.yaml \
+		--output-dir .helm-render/load-run
 	@if command -v kubeconform >/dev/null 2>&1; then \
 		kubeconform -strict -summary \
 			-schema-location default \

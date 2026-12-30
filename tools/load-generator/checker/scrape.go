@@ -80,26 +80,42 @@ type sample struct {
 	targets map[string]metrics
 }
 
-// scrapeAll polls every target once. A failed target is reported and simply
-// absent from the sample — a soak must survive a collector restart without
-// the checker dying, and §8.8 (no unexplained restarts) is a separate check.
-func scrapeAll(ctx context.Context, targets []string) (sample, []error) {
+// scrapeAll polls every target once, stopping early if ctx is cancelled.
+// completed lists the targets whose scrape finished before ctx ended, so
+// shutdown does not count an interrupted target as a scrape gap while earlier
+// completed targets are still evaluated.
+func scrapeAll(ctx context.Context, targets []string) (sample, []string, []error) {
 	s := sample{at: time.Now(), targets: make(map[string]metrics, len(targets))}
+	var completed []string
 	var errs []error
 	for _, target := range targets {
+		if ctx.Err() != nil {
+			break
+		}
 		target = strings.TrimSpace(target)
 		m, err := scrape(ctx, target)
+		if ctx.Err() != nil {
+			break
+		}
+		completed = append(completed, target)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", target, err))
 			continue
 		}
 		s.targets[target] = m
 	}
-	return s, errs
+	return s, completed, errs
 }
 
+// scrapeTimeout bounds each /metrics scrape (connect, headers, and body read)
+// so a stalled target fails as a missed poll instead of blocking the poll loop
+// until shutdown. It is a variable so tests can shorten it.
+var scrapeTimeout = 10 * time.Second
+
 func scrape(ctx context.Context, url string) (metrics, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	reqCtx, cancel := context.WithTimeout(ctx, scrapeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}

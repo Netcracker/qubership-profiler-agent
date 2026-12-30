@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "testid": {
+      "type": "string"
+    },
+    "spec": {
+      "type": "string"
+    },
+    "valuesSnapshot": {
+      "type": ["string", "null"]
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "type": "string"
+        },
+        "ref": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "endpoints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "k6": {
+          "type": ["string", "null"]
+        },
+        "vm": {
+          "type": ["string", "null"]
+        },
+        "collector": {
+          "type": ["string", "null"]
+        },
+        "toxiproxy": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "monitoringNamespace": {
+      "type": "string"
+    },
+    "backendRelease": {
+      "type": "string"
+    },
+    "artifacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "endpoint": {
+          "type": ["string", "null"]
+        },
+        "bucket": {
+          "type": "string"
+        },
+        "existingSecret": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "activeDeadlineSeconds": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "string",
+          "enum": [""]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ttlSecondsAfterFinished": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "string",
+          "enum": [""]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "terminationGracePeriodSeconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "checkerS3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "endpoint": {
+          "type": ["string", "null"]
+        },
+        "bucket": {
+          "type": "string"
+        }
+      }
+    },
+    "checkerEnv": {
+      "type": ["object", "null"]
+    },
+    "resources": {
+      "type": ["object", "null"]
+    },
+    "nodeSelector": {
+      "type": ["object", "null"]
+    },
+    "tolerations": {
+      "type": ["array", "null"]
+    },
+    "affinity": {
+      "type": ["object", "null"]
+    },
+    "podSecurityContext": {
+      "type": ["object", "null"]
+    },
+    "securityContext": {
+      "type": ["object", "null"]
+    }
+  }
+}

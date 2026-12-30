@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -34,16 +37,17 @@ type generatorRecord struct {
 
 // runResult is result.json.
 type runResult struct {
-	Name            string    `json:"name"`
-	TestID          string    `json:"testid"`
-	StartedAt       time.Time `json:"startedAt"`
-	EndedAt         time.Time `json:"endedAt"`
-	Verdict         string    `json:"verdict"` // completed | saturated | invalid
-	CeilingLevel    int       `json:"ceilingLevel,omitempty"`
-	SaturatedLevel  int       `json:"saturatedLevel,omitempty"`
-	FiringDetectors []string  `json:"firingDetectors,omitempty"`
-	InvalidReasons  []string  `json:"invalidReasons,omitempty"`
-	Steps           int       `json:"steps"`
+	Name            string          `json:"name"`
+	TestID          string          `json:"testid"`
+	StartedAt       time.Time       `json:"startedAt"`
+	EndedAt         time.Time       `json:"endedAt"`
+	Verdict         string          `json:"verdict"` // completed | saturated | invalid
+	CeilingLevel    int             `json:"ceilingLevel,omitempty"`
+	SaturatedLevel  int             `json:"saturatedLevel,omitempty"`
+	FiringDetectors []string        `json:"firingDetectors,omitempty"`
+	InvalidReasons  []string        `json:"invalidReasons,omitempty"`
+	Steps           int             `json:"steps"`
+	Checker         *checkerOutcome `json:"checker,omitempty"`
 }
 
 type runner struct {
@@ -51,6 +55,13 @@ type runner struct {
 	k6   *k6Client
 	vm   *vmClient
 	art  *artifacts
+	// stand holds the lock, the fault registry, and the pods of the run.
+	stand *stand
+	// checker is the supervised invariant checker; nil without a checker
+	// block in the spec.
+	checker *supervisedChecker
+	// holdEnded is set once endHold has stopped the faults and the checker.
+	holdEnded bool
 
 	// faults executes the spec's injection schedule during the hold; nil on
 	// fault-free runs. faultCtx ends the schedule when the hold is over
@@ -145,12 +156,22 @@ func (r *runner) preflight(ctx context.Context) error {
 	}
 }
 
+// errCheckerExited indicates that the supervised checker exited while waiting
+// to confirm a ramp level.
+var errCheckerExited = errors.New("checker exited early")
+
 // confirmLevel waits until k6 reports the target VUs and, for T3, until the
-// collector holds the expected connection count.
-func (r *runner) confirmLevel(ctx context.Context, level int) error {
+// collector holds the expected connection count. If checkerDone closes before
+// confirmation finishes, it returns errCheckerExited.
+func (r *runner) confirmLevel(ctx context.Context, level int, checkerDone <-chan struct{}) error {
 	deadline := time.Now().Add(r.spec.Ramp.Confirm.Timeout.std())
 	wantConns := float64(level * r.spec.Ramp.Confirm.ConnectionsPerVU)
 	for {
+		select {
+		case <-checkerDone:
+			return errCheckerExited
+		default:
+		}
 		vus, seen, err := r.vm.Instant(ctx, r.vusQuery())
 		if err != nil {
 			return err
@@ -162,6 +183,11 @@ func (r *runner) confirmLevel(ctx context.Context, level int) error {
 				return err
 			}
 			ok = seenConns && conns >= wantConns
+		}
+		select {
+		case <-checkerDone:
+			return errCheckerExited
+		default:
 		}
 		if ok {
 			return nil
@@ -177,6 +203,8 @@ func (r *runner) confirmLevel(ctx context.Context, level int) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-checkerDone:
+			return errCheckerExited
 		case <-time.After(r.spec.Ramp.Hold.Sample.std()):
 		}
 	}
@@ -188,13 +216,26 @@ func (r *runner) holdStep(ctx context.Context, level int) (stepRecord, error) {
 	spec := r.spec
 	rec := stepRecord{Level: level, StartedAt: time.Now(), Verdict: "ok", Measurement: map[string]float64{}}
 
+	var checkerDone <-chan struct{}
+	if r.checker != nil {
+		checkerDone = r.checker.done
+	}
+
 	if err := r.k6.ScaleVUs(ctx, level); err != nil {
 		return rec, err
 	}
-	if err := r.confirmLevel(ctx, level); err != nil {
+	if err := r.confirmLevel(ctx, level, checkerDone); err != nil {
 		rec.EndedAt = time.Now()
 		rec.Verdict = "invalid"
-		rec.Reasons = append(rec.Reasons, "confirm-timeout: "+err.Error())
+		if errors.Is(err, errCheckerExited) {
+			if out := r.checker.pollEarly(); out != nil {
+				if reason := out.invalidReason(); reason != "" {
+					rec.Reasons = append(rec.Reasons, reason)
+				}
+			}
+		} else {
+			rec.Reasons = append(rec.Reasons, "confirm-timeout: "+err.Error())
+		}
 		return rec, nil
 	}
 	now := time.Now()
@@ -215,6 +256,16 @@ func (r *runner) holdStep(ctx context.Context, level int) (stepRecord, error) {
 		select {
 		case <-ctx.Done():
 			return rec, ctx.Err()
+		case <-checkerDone:
+			rec.EndedAt = time.Now()
+			rec.Verdict = "invalid"
+			if out := r.checker.pollEarly(); out != nil {
+				if reason := out.invalidReason(); reason != "" {
+					rec.Reasons = append(rec.Reasons, reason)
+				}
+			}
+			r.finishMeasurements(&rec, points, plateauW)
+			return rec, nil
 		case <-time.After(spec.Ramp.Hold.Sample.std()):
 		}
 		at := time.Now()
@@ -271,6 +322,21 @@ func (r *runner) holdStep(ctx context.Context, level int) (stepRecord, error) {
 				rec.EndedAt = time.Now()
 				rec.Verdict = "invalid"
 				rec.Reasons = append(rec.Reasons, "fault: "+err.Error())
+				r.finishMeasurements(&rec, points, plateauW)
+				return rec, nil
+			}
+		}
+
+		// A supervised checker that exited early leaves the rest of the hold
+		// unchecked, so end the step immediately instead of running out a long
+		// soak.
+		if r.checker != nil {
+			if out := r.checker.pollEarly(); out != nil {
+				rec.EndedAt = time.Now()
+				rec.Verdict = "invalid"
+				if reason := out.invalidReason(); reason != "" {
+					rec.Reasons = append(rec.Reasons, reason)
+				}
 				r.finishMeasurements(&rec, points, plateauW)
 				return rec, nil
 			}
@@ -345,7 +411,7 @@ func (r *runner) capturePoint(ctx context.Context, ceiling int, point float64) (
 	if err := r.k6.ScaleVUs(ctx, level); err != nil {
 		return rec, err
 	}
-	if err := r.confirmLevel(ctx, level); err != nil {
+	if err := r.confirmLevel(ctx, level, nil); err != nil {
 		rec.Verdict = "invalid"
 		rec.Reasons = append(rec.Reasons, "confirm-timeout: "+err.Error())
 		rec.EndedAt = time.Now()
@@ -354,17 +420,11 @@ func (r *runner) capturePoint(ctx context.Context, ceiling int, point float64) (
 	now := time.Now()
 	rec.ConfirmedAt = &now
 
-	// Let the level settle before profiling — but cap the wait: a fixed-hold
-	// soak sets hold.min to hours, and the capture level was just held for
-	// that long anyway (doc/run-orchestration.md).
-	settle := r.spec.Ramp.Hold.Min.std()
-	if settle > 5*time.Minute {
-		settle = 5 * time.Minute
-	}
+	// Let the level settle before profiling (doc/run-orchestration.md).
 	select {
 	case <-ctx.Done():
 		return rec, ctx.Err()
-	case <-time.After(settle):
+	case <-time.After(r.spec.profilingSettle()):
 	}
 	for _, profile := range r.spec.Pprof.Profiles {
 		path, err := capturePprof(ctx, r.spec.Endpoints.Collector, r.art.pprofDir(),
@@ -382,9 +442,14 @@ func (r *runner) capturePoint(ctx context.Context, ceiling int, point float64) (
 }
 
 // setupFaults wires the fault layer when the spec schedules injections:
-// event log in the artifacts, durable registry under outputs, drivers per
+// event log in the artifacts, durable registry in the stand, drivers per
 // the actions used.
-func (r *runner) setupFaults(ctx context.Context) (func(), error) {
+func (r *runner) setupFaults(ctx context.Context, lock *standLock) (func(), error) {
+	if r.stand != nil {
+		if err := validateFaultNamespaces(r.spec.Faults, r.stand.namespace); err != nil {
+			return nil, err
+		}
+	}
 	needsKube, needsToxi := false, false
 	for _, f := range r.spec.Faults {
 		switch f.Action {
@@ -398,15 +463,13 @@ func (r *runner) setupFaults(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	reg, err := openFaultRegistry(r.spec.Outputs, r.spec.Run.TestID)
+	reg, err := openFaultRegistry(ctx, r.stand, r.spec.Run.TestID)
 	if err != nil {
 		return nil, err
 	}
 	var kube kubeFaults
 	if needsKube {
-		if kube, err = newKubeClient(); err != nil {
-			return nil, err
-		}
+		kube = &kubeClient{client: r.stand.client}
 	}
 	var toxi toxiFaults
 	if needsToxi {
@@ -414,8 +477,42 @@ func (r *runner) setupFaults(ctx context.Context) (func(), error) {
 	}
 	r.faults = newFaultRunner(r.spec.Faults, log, reg, kube, toxi, realClock{})
 	r.faults.toxiproxyURL = r.spec.Endpoints.Toxiproxy
+	r.faults.standYieldReason = func() string { return lock.otherHolderReason(true) }
 	r.faultCtx, r.faultStop = context.WithCancel(ctx)
 	return func() { _ = log.Close() }, nil
+}
+
+// leaveFleet scales the fleet to 0 when the run ends, whatever happened and
+// even on a cancelled ctx, unless another live runner holds the stand (or the
+// Lease is unreadable past its wall-clock TTL): its fleet is not ours to stop.
+func (r *runner) leaveFleet(ctx context.Context, lock *standLock) {
+	if reason := lock.otherHolderReason(false); reason != "" {
+		fmt.Fprintf(os.Stderr, "runner: leaving the fleet as it is: %s\n", reason)
+		return
+	}
+	scaleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := r.k6.ScaleVUs(scaleCtx, 0); err != nil {
+		fmt.Fprintf(os.Stderr, "runner: scaling the fleet to 0: %v\n", err)
+	}
+}
+
+func appendUniqueReason(reasons []string, reason string) []string {
+	if reason == "" || slices.Contains(reasons, reason) {
+		return reasons
+	}
+	return append(reasons, reason)
+}
+
+func mergeInvalidReasons(stepReasons, existing []string) []string {
+	out := make([]string, 0, len(stepReasons)+len(existing))
+	for _, r := range stepReasons {
+		out = appendUniqueReason(out, r)
+	}
+	for _, r := range existing {
+		out = appendUniqueReason(out, r)
+	}
+	return out
 }
 
 // Run executes the whole ramp; see doc/run-orchestration.md for the model.
@@ -423,43 +520,82 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 	r.startedAt = time.Now()
 	res := runResult{Name: r.spec.Run.Name, TestID: r.spec.Run.TestID, StartedAt: r.startedAt, Verdict: "completed"}
 
-	// One run per stand, enforced: a live foreign lease refuses the start,
-	// and only then is it safe to revert what dead runs left behind.
-	lock, err := acquireStandLock(ctx, r.spec.Outputs, r.spec.Run.TestID)
+	if r.stand != nil {
+		if err := validateFaultNamespaces(r.spec.Faults, r.stand.namespace); err != nil {
+			return res, err
+		}
+	}
+
+	// One run per stand, enforced: a live lease refuses the start, and only
+	// then is it safe to revert what dead runs left behind. From here on the
+	// run uses the lock's context, which also ends when the lease is lost.
+	lock, err := acquireStandLock(ctx, r.stand, r.spec.Run.TestID)
 	if err != nil {
 		return res, err
 	}
 	defer lock.release()
-	if _, err := revertStaleFaults(ctx, r.spec.Outputs); err != nil {
-		return res, fmt.Errorf("stale-fault recovery: %w", err)
+	ctx = lock.ctx
+	wrapInterrupted := func(err error) error {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return fmt.Errorf("run interrupted: %w", context.Cause(ctx))
+		}
+		return err
+	}
+	if _, err := revertStaleFaultsLocked(ctx, r.stand, lock, r.spec.Endpoints.Toxiproxy); err != nil {
+		return res, wrapInterrupted(fmt.Errorf("stale-fault recovery: %w", err))
+	}
+	if err := recordImages(ctx, r.stand, r.spec.Images, r.art.dir); err != nil {
+		return res, wrapInterrupted(err)
 	}
 
 	if err := r.preflight(ctx); err != nil {
-		return res, err
+		return res, wrapInterrupted(err)
 	}
 	if len(r.spec.Faults) > 0 {
-		closeLog, err := r.setupFaults(ctx)
+		closeLog, err := r.setupFaults(ctx, lock)
 		if err != nil {
-			return res, err
+			return res, wrapInterrupted(err)
 		}
 		defer closeLog()
 	}
-	// Leave the fleet at 0 when the run ends, whatever happened.
-	defer func() {
-		scaleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		_ = r.k6.ScaleVUs(scaleCtx, 0)
-	}()
-
-	lastOK := 0
-	for _, level := range r.spec.Ramp.Levels {
-		fmt.Printf("runner: step -> %d VUs\n", level)
-		rec, err := r.holdStep(ctx, level)
+	if len(r.spec.Checker) > 0 {
+		env, err := standRetentionEnv(ctx, r.stand)
+		if err != nil {
+			return res, wrapInterrupted(fmt.Errorf("checker retention: %w", err))
+		}
+		chk, err := startChecker(r.spec.Checker, r.spec.Run.TestID, r.art.dir, env)
 		if err != nil {
 			return res, err
 		}
-		if err := r.art.appendStep(rec); err != nil {
-			return res, err
+		r.checker = chk
+	}
+	// LIFO teardown on error paths: endHold stops the checker and waits for
+	// fault reverts BEFORE leaveFleet scales k6 to 0 (so the checker never
+	// observes a drained stand and faults do not fire during scale-down), and
+	// both finish before lock.release() frees the stand.
+	defer r.leaveFleet(ctx, lock)
+	defer r.endHold(&res)
+
+	lastOK := 0
+	for i, level := range r.spec.Ramp.Levels {
+		// Check before scaling up: the checker may have exited during the
+		// previous step's artifact upload, which can take up to syncTimeout.
+		if r.checker != nil && r.checker.pollEarly() != nil {
+			r.endHold(&res)
+			break
+		}
+		fmt.Printf("runner: step -> %d VUs\n", level)
+		rec, err := r.holdStep(ctx, level)
+		if err != nil {
+			return res, wrapInterrupted(err)
+		}
+		// The last hold is over: stop the checker and wait for fault reverts
+		// before the step upload, which can take minutes.
+		if rec.Verdict != "ok" || i == len(r.spec.Ramp.Levels)-1 {
+			r.endHold(&res)
+		}
+		if err := r.art.appendStep(ctx, rec); err != nil {
+			return res, wrapInterrupted(err)
 		}
 		res.Steps++
 		fmt.Printf("runner: step %d VUs -> %s %v\n", level, rec.Verdict, rec.Reasons)
@@ -468,29 +604,19 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 		case "ok":
 			lastOK = level
 		case "saturated":
-			res.Verdict = "saturated"
+			// A fault or checker failure already made the run invalid.
+			if res.Verdict != "invalid" {
+				res.Verdict = "saturated"
+			}
 			res.SaturatedLevel = level
 			res.CeilingLevel = lastOK
 			res.FiringDetectors = rec.Reasons
 		case "invalid":
 			res.Verdict = "invalid"
-			res.InvalidReasons = rec.Reasons
+			res.InvalidReasons = mergeInvalidReasons(rec.Reasons, res.InvalidReasons)
 		}
 		if rec.Verdict != "ok" {
 			break
-		}
-	}
-
-	// The hold is over: stop scheduling injections, let running reverts
-	// finish, and fold any injection/revert failure into the verdict before
-	// anything else (profiles must reflect a fault-free stand).
-	if r.faults != nil {
-		r.faultStop()
-		fmt.Println("runner: waiting for fault reverts")
-		r.faults.wait()
-		if err := r.faults.err(); err != nil && res.Verdict != "invalid" {
-			res.Verdict = "invalid"
-			res.InvalidReasons = append(res.InvalidReasons, "fault: "+err.Error())
 		}
 	}
 
@@ -506,13 +632,16 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 		for _, point := range r.spec.Pprof.Points {
 			rec, err := r.capturePoint(ctx, profileBase, point)
 			if err != nil {
-				return res, err
+				return res, wrapInterrupted(err)
 			}
-			if err := r.art.appendStep(rec); err != nil {
-				return res, err
+			if err := r.art.appendStep(ctx, rec); err != nil {
+				return res, wrapInterrupted(err)
 			}
 			if rec.Verdict != "ok" {
-				res.InvalidReasons = append(res.InvalidReasons, rec.Reasons...)
+				res.Verdict = "invalid"
+				for _, reason := range rec.Reasons {
+					res.InvalidReasons = appendUniqueReason(res.InvalidReasons, reason)
+				}
 			}
 		}
 	}
@@ -522,5 +651,44 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 		r.spec.Ramp.Hold.Sample.std()); err != nil {
 		fmt.Printf("runner: series export: %v\n", err)
 	}
+	// A run cut short by its bound, a signal, or a lost lease has no verdict:
+	// a profile or a series it missed may be why a step looks fine.
+	if ctx.Err() != nil {
+		return res, fmt.Errorf("run interrupted: %w", context.Cause(ctx))
+	}
 	return res, r.art.writeResult(res)
+}
+
+// endHold stops the fault schedule, stops the checker before waiting for
+// fault reverts, and folds both outcomes into res. It runs once: when the
+// last hold ends, or on the way out of an aborted run.
+func (r *runner) endHold(res *runResult) {
+	if r.holdEnded {
+		return
+	}
+	r.holdEnded = true
+	if r.faults != nil {
+		r.faultStop()
+	}
+	// The checker judges the stand under load only: stopping it here keeps
+	// the reverts, the profiling holds, and the idle stand after the run out
+	// of its view.
+	var checked *checkerOutcome
+	if r.checker != nil {
+		fmt.Println("runner: stopping the checker")
+		checked = r.checker.stop()
+	}
+	// Fault failures come first in the verdict: profiles must reflect a
+	// fault-free stand.
+	if r.faults != nil {
+		fmt.Println("runner: waiting for fault reverts")
+		r.faults.wait()
+		if err := r.faults.err(); err != nil {
+			res.Verdict = "invalid"
+			res.InvalidReasons = appendUniqueReason(res.InvalidReasons, "fault: "+err.Error())
+		}
+	}
+	if checked != nil {
+		applyChecker(res, checked)
+	}
 }
