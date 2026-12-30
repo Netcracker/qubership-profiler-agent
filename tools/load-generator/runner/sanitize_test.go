@@ -151,6 +151,31 @@ collector:
 	assert.Contains(t, got, "S3_SECRET_KEY_FILE")
 }
 
+func TestSanitizeValuesSnapshotPreservesValidYAMLForAnchoredExtraEnvItems(t *testing.T) {
+	input := `
+collector:
+  extraEnv:
+    - &item
+      name: S3_SECRET_KEY
+      value: ANCHOR-LEAK
+    - name: KEEP
+      value: "1"
+maintain:
+  extraEnv:
+    - *item
+`
+	gotBytes, err := sanitizeValuesSnapshot([]byte(input))
+	require.NoError(t, err)
+	got := string(gotBytes)
+	assert.NotContains(t, got, "ANCHOR-LEAK")
+	assert.Contains(t, got, "KEEP")
+
+	// Output must remain valid YAML (no dangling *item anchor reference).
+	reparsed, err := sanitizeValuesSnapshot(gotBytes)
+	require.NoError(t, err)
+	assert.NotContains(t, string(reparsed), "ANCHOR-LEAK")
+}
+
 func TestNewArtifactsSanitizesHelmValuesSnapshot(t *testing.T) {
 	snapPath := filepath.Join(t.TempDir(), "raw-values.yaml")
 	require.NoError(t, os.WriteFile(snapPath, []byte(`

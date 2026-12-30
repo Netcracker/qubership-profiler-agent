@@ -153,6 +153,24 @@ tests:
       - failedTemplate:
           errorMessage: "valuesSnapshot must be a single YAML document; strip credentials with runner sanitize-values before installing load-run"
 
+  - it: rejects multi-document YAML with inline content after document end marker
+    set:
+      spec: "run: {}"
+      valuesSnapshot: |
+        foo: bar
+        ... {second: true}
+    asserts:
+      - failedTemplate:
+          errorMessage: "valuesSnapshot must be a single YAML document; strip credentials with runner sanitize-values before installing load-run"
+
+  - it: rejects multi-document YAML with bare carriage-return separators
+    set:
+      spec: "run: {}"
+      valuesSnapshot: "foo: bar\r---\rs3:\r  auth:\r    secretKey: leaked"
+    asserts:
+      - failedTemplate:
+          errorMessage: "valuesSnapshot must be a single YAML document; strip credentials with runner sanitize-values before installing load-run"
+
   - it: accepts single-document YAML with leading comment, start marker, and trailing end marker
     set:
       spec: "run: {}"

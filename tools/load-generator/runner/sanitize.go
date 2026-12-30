@@ -70,7 +70,7 @@ func sanitizeValuesSnapshot(raw []byte) ([]byte, error) {
 	for _, minio := range yamlMapLookupAll(root, "minio") {
 		yamlMapDelete(minio, "rootUser", "rootPassword")
 	}
-	stripEnvSecrets(root, map[*yaml.Node]bool{})
+	stripEnvSecrets(root, map[*yaml.Node]bool{}, map[*yaml.Node]bool{})
 
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
@@ -201,7 +201,7 @@ func yamlMapDeleteVisited(m *yaml.Node, drop map[string]bool, visited map[*yaml.
 	}
 }
 
-func stripEnvSecrets(n *yaml.Node, visited map[*yaml.Node]bool) {
+func stripEnvSecrets(n *yaml.Node, visited, strippedEnvItems map[*yaml.Node]bool) {
 	n = resolveAlias(n)
 	if n == nil || visited[n] {
 		return
@@ -219,23 +219,29 @@ func stripEnvSecrets(n *yaml.Node, visited map[*yaml.Node]bool) {
 					kept := v.Content[:0]
 					for _, item := range v.Content {
 						m := resolveAlias(item)
-						if m != nil && m.Kind == yaml.MappingNode && isInlineSecretEnvItem(m) {
+						if m != nil && m.Kind == yaml.MappingNode && (isInlineSecretEnvItem(m) || strippedEnvItems[m]) {
+							strippedEnvItems[m] = true
 							yamlMapDelete(m, "value")
+							if item.Anchor != "" {
+								// Keep the now-valueless anchored node so aliases
+								// elsewhere in the document stay valid YAML.
+								kept = append(kept, item)
+							}
 							continue
 						}
 						kept = append(kept, item)
 					}
 					v.Content = kept
 				default:
-					stripEnvSecrets(v, visited)
+					stripEnvSecrets(v, visited, strippedEnvItems)
 				}
 			} else {
-				stripEnvSecrets(v, visited)
+				stripEnvSecrets(v, visited, strippedEnvItems)
 			}
 		}
 	case yaml.SequenceNode:
 		for _, item := range n.Content {
-			stripEnvSecrets(item, visited)
+			stripEnvSecrets(item, visited, strippedEnvItems)
 		}
 	}
 }
@@ -262,13 +268,38 @@ func yamlScalarLookup(m *yaml.Node, key string, visited map[*yaml.Node]bool) (st
 	return "", false
 }
 
+func yamlValueNonEmpty(m *yaml.Node, key string, visited map[*yaml.Node]bool) bool {
+	m = resolveAlias(m)
+	if m == nil || m.Kind != yaml.MappingNode || visited[m] {
+		return false
+	}
+	visited[m] = true
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			v := resolveAlias(m.Content[i+1])
+			if v == nil || v.Tag == "!!null" {
+				return false
+			}
+			if v.Kind == yaml.ScalarNode {
+				return v.Value != ""
+			}
+			return true
+		}
+	}
+	for _, sub := range mergedMaps(m) {
+		if yamlValueNonEmpty(sub, key, visited) {
+			return true
+		}
+	}
+	return false
+}
+
 func isInlineSecretEnvItem(m *yaml.Node) bool {
 	name, ok := yamlScalarLookup(m, "name", map[*yaml.Node]bool{})
 	if !ok || !envSecretKeys[name] {
 		return false
 	}
-	val, ok := yamlScalarLookup(m, "value", map[*yaml.Node]bool{})
-	return ok && val != ""
+	return yamlValueNonEmpty(m, "value", map[*yaml.Node]bool{})
 }
 
 // runSanitizeValues is `runner sanitize-values`: it reads a Helm values YAML

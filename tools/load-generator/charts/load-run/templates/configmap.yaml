@@ -1,7 +1,8 @@
 {{- if .Values.valuesSnapshot -}}
-{{- $body := regexReplaceAll "\\A(?:[ \\t]*(?:#[^\\n]*)?\\r?\\n)*" .Values.valuesSnapshot "" -}}
-{{- $body = regexReplaceAll "\\A---(?:[ \\t]*(?:#[^\\n]*)?(?:\\r?\\n|\\z)|[ \\t]+)" $body "" -}}
-{{- if or (regexMatch "(?m)^---(?:[ \\t\\r#]|$)" $body) (regexMatch "(?m)^\\.\\.\\.(?:[ \\t\\r#].*)?\\r?\\n(?:[ \\t]*(?:#[^\\n]*)?\\r?\\n)*[ \\t]*[^\\s#]" $body) -}}
+{{- $norm := .Values.valuesSnapshot | replace "\r\n" "\n" | replace "\r" "\n" -}}
+{{- $body := regexReplaceAll "\\A(?:[ \\t]*(?:#[^\\n]*)?\\n)*" $norm "" -}}
+{{- $body = regexReplaceAll "\\A---(?:[ \\t]*(?:#[^\\n]*)?(?:\\n|\\z)|[ \\t]+)" $body "" -}}
+{{- if or (regexMatch "(?m)^---(?:[ \\t#]|$)" $body) (regexMatch "(?m)^\\.\\.\\.(?:[ \\t]+[^ \\t\\n#]|(?:[ \\t]*(?:#[^\\n]*)?)?\\n(?:[ \\t]*(?:#[^\\n]*)?\\n)*[ \\t]*[^\\s#])" $body) -}}
 {{- fail "valuesSnapshot must be a single YAML document; strip credentials with runner sanitize-values before installing load-run" -}}
 {{- end -}}
 {{- $snap := fromYaml .Values.valuesSnapshot -}}
