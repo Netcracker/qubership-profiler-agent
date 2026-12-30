@@ -2,6 +2,7 @@ package s3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,116 +14,102 @@ import (
 )
 
 func (m *MinioClient) ListObjects(ctx context.Context) ([]*minio.ObjectInfo, error) {
-	startTime := time.Now()
-	bucketName := m.Bucket()
-
-	var objects []*minio.ObjectInfo
-
-	opts := minio.ListObjectsOptions{Recursive: true}
-	objectCh := m.Client.ListObjects(ctx, m.Params.BucketName, opts)
-
-	for object := range objectCh {
-		if object.Err != nil {
-			log.Error(ctx, object.Err, "[%s] couldn't get the list of objects", bucketName)
-			ObserveError(OperationList)
-			return nil, object.Err
-		}
-		objects = append(objects, common.Ref(object))
-	}
-
-	ts := time.Since(startTime)
-	// A routine successful LIST runs on every maintain/janitor pass (every
-	// minute or faster on a busy stand) — DEBUG keeps steady-state volume
-	// from burying real anomalies (PR 708 review #27); ObserveOperation still
-	// carries it as a metric for anyone watching LIST cost over time.
-	log.Debug(ctx, "[%s] Got list of %d object in %v", bucketName, len(objects), ts)
-	ObserveOperation(ts.Seconds(), len(objects), OperationList)
-
-	return objects, nil
+	return m.listObjects(ctx, "")
 }
 
 func (m *MinioClient) ListObjectsWithPrefix(ctx context.Context, prefix string) ([]*minio.ObjectInfo, error) {
+	return m.listObjects(ctx, prefix)
+}
+
+func (m *MinioClient) listObjects(ctx context.Context, prefix string) ([]*minio.ObjectInfo, error) {
 	startTime := time.Now()
 	bucketName := m.Bucket()
 
 	var objects []*minio.ObjectInfo
 
 	opts := minio.ListObjectsOptions{Recursive: true, Prefix: prefix}
-	objectCh := m.Client.ListObjects(ctx, m.Params.BucketName, opts)
+	objectCh := m.Client.ListObjects(ctx, bucketName, opts)
 
 	for object := range objectCh {
 		if object.Err != nil {
-			log.Error(ctx, object.Err, "[%s] couldn't get the list of objects with prefix %s", bucketName, prefix)
-			ObserveError(OperationList)
+			log.Error(ctx, object.Err, "[%s] couldn't get the list of objects with prefix %q", bucketName, prefix)
+			ObserveResult(ctx, OperationList, startTime, 0, object.Err)
 			return nil, object.Err
 		}
 		objects = append(objects, common.Ref(object))
 	}
+	// minio-go stops listing without emitting an error when ctx ends between
+	// pages; check ctx.Err() so a truncated listing is neither returned as
+	// success nor recorded as a completed call.
+	if err := ctx.Err(); err != nil {
+		ObserveResult(ctx, OperationList, startTime, 0, err)
+		return nil, err
+	}
 
 	ts := time.Since(startTime)
-	// See ListObjects: routine per-pass LIST calls stay at DEBUG (PR 708
-	// review #27).
-	log.Debug(ctx, "[%s] Got list of %d object with prefix %s in %v", bucketName, len(objects), prefix, ts)
-	ObserveOperation(ts.Seconds(), len(objects), OperationList)
+	// A routine successful LIST runs on every maintain/janitor pass (every
+	// minute or faster on a busy stand). DEBUG keeps steady-state volume
+	// from burying real anomalies (PR 708 review #27); ObserveResult still
+	// carries it as a metric for anyone watching LIST cost over time.
+	log.Debug(ctx, "[%s] Got list of %d object with prefix %q in %v", bucketName, len(objects), prefix, ts)
+	ObserveResult(ctx, OperationList, startTime, len(objects), nil)
 
 	return objects, nil
 }
 
 func (m *MinioClient) GetObject(ctx context.Context, objectName, localPath string) error {
-	startTime := time.Now()
 	bucketName := m.Bucket()
-
-	opts := minio.GetObjectOptions{}
-	object, err := m.Client.GetObject(ctx, bucketName, objectName, opts)
-	if err != nil {
-		log.Error(ctx, err, "[%s] couldn't get object [%s]", bucketName, objectName)
-		ObserveError(OperationGet)
-		return err
-	}
-	defer object.Close()
 
 	if err := os.MkdirAll(localPath, 0700); err != nil && !os.IsExist(err) {
 		log.Error(ctx, err, "[%s] couldn't create local directory '%s'", bucketName, localPath)
-		ObserveError(OperationGet)
 		return err
 	}
 
 	localFile, err := os.Create(fmt.Sprintf("%s/%s", localPath, objectName))
 	if err != nil {
 		log.Error(ctx, err, "[%s] couldn't open local file '%s' for object [%s/%s]", bucketName, localFile, objectName)
-		ObserveError(OperationGet)
 		return err
 	}
 	defer localFile.Close()
 
-	if _, err = io.Copy(localFile, object); err != nil {
-		log.Error(ctx, err, "[%s] couldn't save local file '%s' for object [%s/%s]", bucketName, localFile, objectName)
-		ObserveError(OperationGet)
+	startTime := time.Now()
+	opts := minio.GetObjectOptions{}
+	object, err := m.Client.GetObject(ctx, bucketName, objectName, opts)
+	if err != nil {
+		log.Error(ctx, err, "[%s] couldn't get object [%s]", bucketName, objectName)
+		ObserveResult(ctx, OperationGet, startTime, 0, err)
 		return err
 	}
+	defer object.Close()
+
+	if _, err = io.Copy(localFile, object); err != nil {
+		log.Error(ctx, err, "[%s] couldn't save local file '%s' for object [%s/%s]", bucketName, localFile, objectName)
+		var pathErr *os.PathError
+		if !errors.As(err, &pathErr) {
+			ObserveResult(ctx, OperationGet, startTime, 0, err)
+		}
+		return err
+	}
+	ObserveResult(ctx, OperationGet, startTime, 1, nil)
 
 	fstat, err := localFile.Stat()
 	if err != nil {
 		log.Error(ctx, err, "[%s] couldn't get stat for local file '%s'", bucketName, localFile)
-		ObserveError(OperationGet)
 		return err
 	}
 
 	ts := time.Since(startTime)
 	log.Info(ctx, "[%s] Successfully downloaded object [%s] to %s (%d Mb) in %v",
 		bucketName, objectName, localFile, fstat.Size(), ts)
-	ObserveOperation(ts.Seconds(), 1, OperationGet)
 	return nil
 }
 
 func (m *MinioClient) PutObject(ctx context.Context, filename, objectName string) (*minio.UploadInfo, error) {
-	startTime := time.Now()
 	bucketName := m.Bucket()
 
 	object, err := os.Open(filename)
 	if err != nil {
 		log.Error(ctx, err, "[%s] couldn't open file '%s'", bucketName, filename)
-		ObserveError(OperationPut)
 		return nil, err
 	}
 	defer object.Close()
@@ -130,16 +117,16 @@ func (m *MinioClient) PutObject(ctx context.Context, filename, objectName string
 	objectStat, err := object.Stat()
 	if err != nil {
 		log.Error(ctx, err, "[%s] couldn't get stat for file '%s'", bucketName, filename)
-		ObserveError(OperationPut)
 		return nil, err
 	}
 
+	startTime := time.Now()
 	opts := minio.PutObjectOptions{ContentType: "application/octet-stream"}
 	info, err := m.Client.PutObject(ctx, bucketName, objectName, object, objectStat.Size(), opts)
+	ObserveResult(ctx, OperationPut, startTime, 1, err)
 	if err != nil {
 		log.Error(ctx, err, "[%s] couldn't upload file '%s' [%d bytes] as object '%s'",
 			bucketName, filename, objectStat.Size(), objectName)
-		ObserveError(OperationPut)
 		return nil, err
 	}
 
@@ -147,7 +134,6 @@ func (m *MinioClient) PutObject(ctx context.Context, filename, objectName string
 	ts := time.Since(startTime)
 	log.Info(ctx, "[%s] Successfully uploaded '%s' (%d Mb) in %v",
 		bucketName, objectName, mBytes, ts)
-	ObserveOperation(ts.Seconds(), 1, OperationPut)
 	return &info, nil
 }
 
@@ -160,45 +146,70 @@ func (m *MinioClient) RemoveObject(ctx context.Context, objectName, versionId st
 		VersionID:        versionId,
 	}
 	err := m.Client.RemoveObject(ctx, bucketName, objectName, opts)
+	ObserveResult(ctx, OperationRemove, startTime, 1, err)
 	if err != nil {
 		log.Error(ctx, err, "[%s] couldn't remove object [%s]", bucketName, objectName)
-		ObserveError(OperationRemove)
 		return err
 	}
 
 	ts := time.Since(startTime)
 	log.Info(ctx, "[%s] Successfully removed object [%s] in %v", bucketName, objectName, ts)
-	ObserveOperation(ts.Seconds(), 1, OperationRemove)
 	return nil
 }
 
+// RemoveObjects bulk-deletes objList from the client's bucket and returns a
+// map of object keys whose deletion failed.
+//
+// Under [OperationRemoveMany], a call that removes at least one object records
+// one completed call with the removed count, and also records one error when
+// S3 refused other entries in the same response. A call that removes no
+// objects records one error (or nothing when ctx ended the call). An empty
+// objList sends no request and records nothing.
 func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.ObjectInfo) map[string]error {
+	errs := make(map[string]error)
+	if len(objList) == 0 {
+		return errs
+	}
+
 	startTime := time.Now()
 	bucketName := m.Bucket()
-	var errs = make(map[string]error)
 
-	ch := make(chan minio.ObjectInfo)
-	go func() {
-		for _, obj := range objList {
-			ch <- *obj
-		}
-		close(ch)
-	}()
-	removeObjCh := m.Client.RemoveObjects(ctx, bucketName, ch, minio.RemoveObjectsOptions{GovernanceBypass: true})
+	ch := make(chan minio.ObjectInfo, len(objList))
+	for _, obj := range objList {
+		ch <- *obj
+	}
+	close(ch)
+	resultCh := m.Client.RemoveObjectsWithResult(ctx, bucketName, ch, minio.RemoveObjectsOptions{GovernanceBypass: true})
 
-	successfulObjs := len(objList)
-	for obj := range removeObjCh {
-		if obj.Err != nil {
-			log.Error(ctx, obj.Err, "[%s] couldn't remove object [%s]", bucketName, obj.ObjectName)
-			ObserveError(OperationRemoveMany)
-			errs[obj.ObjectName] = obj.Err
+	removed := 0
+	var firstErr error
+	for res := range resultCh {
+		if res.Err != nil {
+			log.Error(ctx, res.Err, "[%s] couldn't remove object [%s]", bucketName, res.ObjectName)
+			errs[res.ObjectName] = res.Err
+			if firstErr == nil {
+				firstErr = res.Err
+			}
 		} else {
-			successfulObjs--
+			removed++
 		}
 	}
 
+	switch {
+	case removed > 0:
+		ObserveResult(ctx, OperationRemoveMany, startTime, removed, nil)
+		if firstErr != nil {
+			ObserveResult(ctx, OperationRemoveMany, startTime, 0, firstErr)
+		}
+	case firstErr != nil:
+		ObserveResult(ctx, OperationRemoveMany, startTime, 0, firstErr)
+	case ctx.Err() != nil:
+		ObserveResult(ctx, OperationRemoveMany, startTime, 0, ctx.Err())
+	default:
+		ObserveResult(ctx, OperationRemoveMany, startTime, 0, nil)
+	}
+
 	ts := time.Since(startTime)
-	log.Info(ctx, "[%s] Successfully removed %d objects in %v", bucketName, successfulObjs, ts)
-	ObserveOperation(ts.Seconds(), successfulObjs, OperationRemoveMany)
+	log.Info(ctx, "[%s] Successfully removed %d objects in %v", bucketName, removed, ts)
 	return errs
 }

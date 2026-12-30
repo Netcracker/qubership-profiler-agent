@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 
+	"github.com/minio/minio-go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,29 +33,35 @@ func (r *scriptedReaderAt) ReadAt(_ []byte, _ int64) (int, error) {
 
 const observedSize = 100
 
-// readGets performs one ReadAt at each offset and returns the change of the
-// "get" series across them.
-func readGets(t *testing.T, ctx context.Context, fake *scriptedReaderAt, offsets ...int64) opCounts {
+// readGets performs one ReadAt at each offset and returns the metric delta on
+// the "get" series together with every (n, err) returned by ReadAt.
+func readGets(t *testing.T, ctx context.Context, fake *scriptedReaderAt, offsets ...int64) (opCounts, []readResult) {
 	t.Helper()
 	reg := newTestRegistry()
 	r := NewObservedReaderAt(ctx, fake, observedSize)
 	before := readCounts(t, reg, OperationGet)
+	got := make([]readResult, 0, len(offsets))
 	for _, off := range offsets {
-		_, _ = r.ReadAt(make([]byte, 10), off)
+		n, err := r.ReadAt(make([]byte, 10), off)
+		got = append(got, readResult{n: n, err: err})
 	}
-	return readCounts(t, reg, OperationGet).minus(before)
+	return readCounts(t, reg, OperationGet).minus(before), got
 }
 
 func TestObservedReaderAt_SuccessfulReadsCountRequestsNotObjects(t *testing.T) {
 	fake := &scriptedReaderAt{results: []readResult{{10, nil}}}
-	assert.Equal(t, opCounts{requests: 3}, readGets(t, context.Background(), fake, 0, 10, 20))
+	counts, results := readGets(t, context.Background(), fake, 0, 10, 20)
+	assert.Equal(t, opCounts{requests: 3}, counts)
+	assert.Equal(t, []readResult{{10, nil}, {10, nil}, {10, nil}}, results)
 }
 
 // A read of the last byte is inside the object and reaches S3, and it ends
 // in io.EOF.
 func TestObservedReaderAt_ReadEndingInEOFIsASuccess(t *testing.T) {
 	fake := &scriptedReaderAt{results: []readResult{{1, io.EOF}}}
-	assert.Equal(t, opCounts{requests: 1}, readGets(t, context.Background(), fake, observedSize-1))
+	counts, results := readGets(t, context.Background(), fake, observedSize-1)
+	assert.Equal(t, opCounts{requests: 1}, counts)
+	assert.Equal(t, []readResult{{1, io.EOF}}, results)
 }
 
 func TestObservedReaderAt_OffsetOutsideTheObjectRecordsNothing(t *testing.T) {
@@ -66,7 +74,9 @@ func TestObservedReaderAt_OffsetOutsideTheObjectRecordsNothing(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fake := &scriptedReaderAt{results: []readResult{{0, io.EOF}}}
-			assert.Equal(t, opCounts{}, readGets(t, context.Background(), fake, c.off))
+			counts, results := readGets(t, context.Background(), fake, c.off)
+			assert.Equal(t, opCounts{}, counts)
+			assert.Equal(t, []readResult{{0, io.EOF}}, results)
 			assert.Equal(t, 1, fake.calls, "ReadAt(_, %d) is still delegated", c.off)
 		})
 	}
@@ -75,14 +85,75 @@ func TestObservedReaderAt_OffsetOutsideTheObjectRecordsNothing(t *testing.T) {
 // The minio client returns the first error again from every later read of
 // the object without a request, so only the first counts.
 func TestObservedReaderAt_FailureCountsOncePerObject(t *testing.T) {
-	fake := &scriptedReaderAt{results: []readResult{{0, errors.New("503 slow down")}}}
-	assert.Equal(t, opCounts{errors: 1}, readGets(t, context.Background(), fake, 0, 10, 20))
+	err503 := errors.New("503 slow down")
+	fake := &scriptedReaderAt{results: []readResult{{0, err503}}}
+	counts, results := readGets(t, context.Background(), fake, 0, 10, 20)
+	assert.Equal(t, opCounts{errors: 1}, counts)
+	assert.Equal(t, []readResult{{0, err503}, {0, err503}, {0, err503}}, results)
 	assert.Equal(t, 3, fake.calls)
+}
+
+func TestObservedReaderAt_NoSuchKeyCountsCompletedAndStops(t *testing.T) {
+	gone := minio.ErrorResponse{Code: "NoSuchKey", StatusCode: 404}
+
+	t.Run("on first read", func(t *testing.T) {
+		fake := &scriptedReaderAt{results: []readResult{{0, gone}}}
+		counts, results := readGets(t, context.Background(), fake, 0, 10)
+		assert.Equal(t, opCounts{requests: 1}, counts)
+		assert.Equal(t, []readResult{{0, gone}, {0, gone}}, results)
+	})
+
+	t.Run("after a successful read", func(t *testing.T) {
+		fake := &scriptedReaderAt{results: []readResult{{10, nil}, {0, gone}}}
+		counts, results := readGets(t, context.Background(), fake, 0, 10, 20)
+		assert.Equal(t, opCounts{requests: 2}, counts)
+		assert.Equal(t, []readResult{{10, nil}, {0, gone}, {0, gone}}, results)
+	})
+}
+
+// barrierReaderAt holds two concurrent ReadAt calls until both have entered
+// and then fails both, exercising stop()'s single-winner guarantee.
+type barrierReaderAt struct {
+	started sync.WaitGroup
+	err     error
+}
+
+func (r *barrierReaderAt) ReadAt([]byte, int64) (int, error) {
+	r.started.Done()
+	r.started.Wait()
+	return 0, r.err
+}
+
+func TestObservedReaderAt_ConcurrentFailuresCountOnce(t *testing.T) {
+	err503 := errors.New("503 slow down")
+	fake := &barrierReaderAt{err: err503}
+	fake.started.Add(2)
+
+	reg := newTestRegistry()
+	r := NewObservedReaderAt(context.Background(), fake, observedSize)
+	before := readCounts(t, reg, OperationGet)
+
+	var wg sync.WaitGroup
+	results := make([]readResult, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			n, err := r.ReadAt(make([]byte, 10), int64(idx*10))
+			results[idx] = readResult{n: n, err: err}
+		}(i)
+	}
+	wg.Wait()
+
+	assert.Equal(t, opCounts{errors: 1}, readCounts(t, reg, OperationGet).minus(before))
+	assert.Equal(t, []readResult{{0, err503}, {0, err503}}, results)
 }
 
 func TestObservedReaderAt_FailureUnderCancelledCallerRecordsNothing(t *testing.T) {
 	fake := &scriptedReaderAt{results: []readResult{{0, context.Canceled}}}
-	assert.Equal(t, opCounts{}, readGets(t, cancelledContext(), fake, 0))
+	counts, results := readGets(t, cancelledContext(), fake, 0)
+	assert.Equal(t, opCounts{}, counts)
+	assert.Equal(t, []readResult{{0, context.Canceled}}, results)
 }
 
 func TestObservedReaderAt_ReadAfterCloseRecordsNothing(t *testing.T) {

@@ -123,6 +123,24 @@ func hasLabel(labels []*dto.LabelPair, op string) bool {
 	return false
 }
 
+func readLatencySum(t *testing.T, reg *prometheus.Registry, op string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	for _, f := range families {
+		if f.GetName() != "cdt_minio_operation_latency_seconds" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			if hasLabel(m.GetLabel(), op) {
+				return m.GetHistogram().GetSampleSum()
+			}
+		}
+	}
+	require.Failf(t, "missing latency metric", "no cdt_minio_operation_latency_seconds for %s=%q", OperationLabel, op)
+	return 0
+}
+
 func newTestRegistry() *prometheus.Registry {
 	reg := prometheus.NewRegistry()
 	RegisterMetrics(reg)
@@ -147,26 +165,59 @@ func expiredContext() context.Context {
 
 func TestObserveResult(t *testing.T) {
 	reg := newTestRegistry()
+	noSuchKey := minio.ErrorResponse{Code: "NoSuchKey", StatusCode: 404}
+	noSuchBucket := minio.ErrorResponse{Code: "NoSuchBucket", StatusCode: 404}
 	cases := []struct {
 		name string
+		op   string
 		ctx  context.Context
 		err  error
 		want opCounts
 	}{
-		{"success counts the request and its objects", context.Background(), nil, opCounts{requests: 1, objects: 3}},
-		{"an S3 failure counts one error", context.Background(), errors.New("503 slow down"), opCounts{errors: 1}},
-		{"a cancelled caller records nothing", cancelledContext(),
+		{"success counts the call and its objects", OperationGet, context.Background(), nil, opCounts{requests: 1, objects: 3}},
+		{"NoSuchKey on get counts a completed call with zero objects", OperationGet, context.Background(), noSuchKey, opCounts{requests: 1}},
+		{"wrapped NoSuchKey on get counts a completed call with zero objects", OperationGet, context.Background(),
+			fmt.Errorf("stat: %w", noSuchKey), opCounts{requests: 1}},
+		{"NoSuchKey on a non-get operation counts one error", OperationPut, context.Background(), noSuchKey, opCounts{errors: 1}},
+		{"NoSuchBucket on get counts one error", OperationGet, context.Background(), noSuchBucket, opCounts{errors: 1}},
+		{"an S3 failure counts one error", OperationGet, context.Background(), errors.New("503 slow down"), opCounts{errors: 1}},
+		{"an S3 failure under a cancelled caller counts one error", OperationGet, cancelledContext(),
+			errors.New("503 slow down"), opCounts{errors: 1}},
+		{"a cancellation under a live caller counts one error", OperationGet, context.Background(),
+			fmt.Errorf("get: %w", context.Canceled), opCounts{errors: 1}},
+		{"a cancelled caller records nothing", OperationGet, cancelledContext(),
 			fmt.Errorf("get: %w", context.Canceled), opCounts{}},
-		{"an expired caller deadline records nothing", expiredContext(),
+		{"an expired caller deadline records nothing", OperationGet, expiredContext(),
 			fmt.Errorf("get: %w", context.DeadlineExceeded), opCounts{}},
-		{"a transport deadline under a live caller counts one error", context.Background(),
+		{"a transport deadline under a live caller counts one error", OperationGet, context.Background(),
 			fmt.Errorf("get: %w", context.DeadlineExceeded), opCounts{errors: 1}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			before := readCounts(t, reg, OperationGet)
-			ObserveResult(c.ctx, OperationGet, time.Now(), 3, c.err)
-			assert.Equal(t, c.want, readCounts(t, reg, OperationGet).minus(before))
+			before := readCounts(t, reg, c.op)
+			ObserveResult(c.ctx, c.op, time.Now(), 3, c.err)
+			assert.Equal(t, c.want, readCounts(t, reg, c.op).minus(before))
+		})
+	}
+}
+
+func TestObserveResult_RecordsElapsedSeconds(t *testing.T) {
+	reg := newTestRegistry()
+	cases := []struct {
+		name string
+		op   string
+		err  error
+	}{
+		{"success", OperationPut, nil},
+		{"NoSuchKey on get", OperationGet, minio.ErrorResponse{Code: "NoSuchKey", StatusCode: 404}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before := readLatencySum(t, reg, c.op)
+			ObserveResult(context.Background(), c.op, time.Now().Add(-2*time.Second), 1, c.err)
+			delta := readLatencySum(t, reg, c.op) - before
+			assert.GreaterOrEqual(t, delta, 2.0, "latency sum delta in seconds")
+			assert.Less(t, delta, 60.0, "latency must be recorded in seconds, not milliseconds")
 		})
 	}
 }
@@ -182,7 +233,7 @@ func TestObserveResult_LabelValues(t *testing.T) {
 			assert.Equal(t, opCounts{requests: 1, objects: 1}, readCounts(t, reg, op).minus(before))
 		})
 	}
-	assert.ElementsMatch(t, []string{"get", "list", "put", "remove", "remove_many"},
+	assert.Equal(t, []string{"get", "list", "put", "remove", "remove_many"},
 		[]string{OperationGet, OperationList, OperationPut, OperationRemove, OperationRemoveMany})
 }
 
@@ -193,6 +244,7 @@ func TestIsNotFound(t *testing.T) {
 		want bool
 	}{
 		{"NoSuchKey", minio.ErrorResponse{Code: "NoSuchKey", StatusCode: 404}, true},
+		{"wrapped NoSuchKey", fmt.Errorf("open: %w", minio.ErrorResponse{Code: "NoSuchKey", StatusCode: 404}), true},
 		{"NoSuchBucket", minio.ErrorResponse{Code: "NoSuchBucket", StatusCode: 404}, false},
 		{"a plain error", errors.New("connection reset"), false},
 	}
