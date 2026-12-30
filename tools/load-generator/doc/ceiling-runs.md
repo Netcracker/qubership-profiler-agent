@@ -18,9 +18,10 @@ helmfile -e cluster apply --state-values-set profiler.collector.replicas=1   # l
 ```
 
 Set the k6 deployment's run label and workload through the environment file or `--state-values-set`
-(`k6.testid`, `k6.maxVUs`, `k6.workload.*`); the k6 pod restarts with the new env, idle at 0 VUs. The workload map
-must match the spec's workload block exactly and the scenario refuses to start on a missing knob — the runner
-verifies the fingerprint and the `TESTID` in preflight (doc/run-orchestration.md, "Workload wiring").
+(`k6.testid`, `k6.maxVUs`, `k6.workloadProfile`, `k6.workload.*` for the knobs that differ from the profile); the
+k6 pod restarts with the new env, idle at 0 VUs. The profile plus overrides must resolve to the same map as the spec's
+workload block, and the scenario refuses to start on a missing knob — the runner verifies the fingerprint and the
+`TESTID` in preflight (doc/run-orchestration.md, "Workload wiring").
 
 To make a smoke run hit backpressure at local load levels, shrink the pending-upload budget so `ingest_paused`
 engages early, e.g. add to the profiler values: `PENDING_UPLOAD_MAX_BYTES: "16777216"` (16 MB).
@@ -72,7 +73,7 @@ Per-connection cost at each step, from `steps.jsonl` measurements:
 - goroutines: Δ`collector-goroutines` / Δ`active-connections`;
 - per pod-restart: `pod-restarts` grows with every reconnect — correlate with `inram-bytes`.
 
-**Failure shape.** There is no accept-side connection cap today (`libs/server/services.go`); expected bite points are
+**Failure shape.** There is no accept-side connection cap today (`libs/wire/server/services.go`); expected bite points are
 RAM (`PROFILER_MEM_BUDGET` pressure — watch `mem-budget` vs `inram-bytes`), the fd limit (`open-fds` against the pod's
 ulimit; exhaustion surfaces as accept errors in the collector log and climbing `tcp-connect-p95`), and accept latency
 (`session-ready-degraded` detector). Record which one fires first and what the agent side sees — that is a report

@@ -3,12 +3,51 @@
     <enhancer>jaeger</enhancer>
     <parameters>
         <parameter name="trace.id" index="true" list="true"/>
+        <parameter name="span.id" index="true" list="false" order="800"/>
     </parameters>
+    <!--
+      Every rule only reads identifiers, so none of them adds its method to the call tree. That also
+      keeps a span started outside a profiled call from starting a call of its own.
+
+      The hooks read IDs through SpanContext.toTraceId and toSpanId, which OpenTracing added in
+      0.32.0, so the scope rules require that release: on 0.31 they would fail to link on every
+      activation and every closed scope.
+    -->
     <ruleset if-enhancer="jaeger">
         <rule>
             <class>io.jaegertracing.internal.JaegerTracer$SpanBuilder</class>
             <method>start</method>
-            <execute-after static="true" class="io.jaegertracing.internal.JaegerSpan">logIdAfterStart$profiler(io.opentracing.Span result)</execute-after>
+            <execute-after>recordStartedSpan$profiler(io.opentracing.Span result)</execute-after>
+            <do-not-profile/>
+        </rule>
+        <!--
+          activate(Span) exists from OpenTracing 0.32.0 on. 0.32 also keeps the older
+          activate(Span, boolean), which makes the span active without calling activate(Span); the
+          activeSpan() it declares tells 0.32 from 0.31.
+        -->
+        <rule>
+            <class>io.opentracing.util.ThreadLocalScopeManager</class>
+            <method>activate(io.opentracing.Span)</method>
+            <execute-after>recordActiveSpan$profiler(p1)</execute-after>
+            <do-not-profile/>
+        </rule>
+        <rule>
+            <class>io.opentracing.util.ThreadLocalScopeManager</class>
+            <if-class-declares>activeSpan()</if-class-declares>
+            <method>activate(io.opentracing.Span, boolean)</method>
+            <execute-after>recordActiveSpan$profiler(p1)</execute-after>
+            <do-not-profile/>
+        </rule>
+        <!--
+          Closing a scope restores the previous span without calling activate. The scope gained its
+          two-argument constructor in 0.32.0, along with the activeSpan() the hook calls.
+        -->
+        <rule>
+            <class>io.opentracing.util.ThreadLocalScope</class>
+            <if-class-declares>&lt;init&gt;(io.opentracing.util.ThreadLocalScopeManager, io.opentracing.Span)</if-class-declares>
+            <method>close()</method>
+            <execute-after>restoreActiveSpan$profiler()</execute-after>
+            <do-not-profile/>
         </rule>
     </ruleset>
 </profiler-configuration>

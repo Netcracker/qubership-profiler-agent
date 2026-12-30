@@ -4,6 +4,8 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,17 +44,24 @@ type podsResponse struct {
 	PartialReasons []string         `json:"partial_reasons"`
 }
 
-// configResponse is the /config body: deployment-specific values the UI has
-// no other way to learn, currently just the dumps-collector link-out base
-// (PR 708 review #18). Empty fields mean the feature they back is
-// unavailable in this deployment, not an error.
+// configResponse is the /config body (02 §2.8): the values the UI has no
+// other way to learn, which are the deployment's settings (PR 708 review
+// #18) and what this build implements of the filter model. An empty member
+// means the feature it backs is unavailable, not an error.
 type configResponse struct {
 	DumpsCollectorURL string `json:"dumps_collector_url"`
+	// Links is always an array on the wire, so a client iterates it without
+	// a null check.
+	Links []Link `json:"links"`
+	// FilterCapabilities is what this build implements of the filter model
+	// (02 §2.3.4), so the UI can disable the rest instead of probing.
+	FilterCapabilities model.FilterCapabilities `json:"filter_capabilities"`
 }
 
 func (s *Service) routes(e *echo.Echo) {
 	e.GET("/api/v1/calls", s.handleCalls)
 	e.GET("/api/v1/pods", s.handlePods)
+	e.GET("/api/v1/stats", s.handleStats)
 	e.GET("/api/v1/config", s.handleConfig)
 	e.GET("/api/v1/calls/:pk/trace", s.handleCallTrace)
 	// gzip is per-route: /tree wants it (02 §2.5.5), while /trace serves raw
@@ -80,10 +89,18 @@ func (s *Service) routes(e *echo.Echo) {
 	}
 }
 
-// handleConfig serves GET /api/v1/config: static, deployment-specific values
-// the UI cannot derive on its own.
+// handleConfig serves GET /api/v1/config: the static values the UI cannot
+// derive on its own.
 func (s *Service) handleConfig(c echo.Context) error {
-	return c.JSON(http.StatusOK, configResponse{DumpsCollectorURL: s.cfg.DumpsCollectorURL})
+	links := s.cfg.Links
+	if links == nil {
+		links = []Link{}
+	}
+	return c.JSON(http.StatusOK, configResponse{
+		DumpsCollectorURL:  s.cfg.DumpsCollectorURL,
+		Links:              links,
+		FilterCapabilities: model.Capabilities(),
+	})
 }
 
 func sendProblem(c echo.Context, p problem) error {
@@ -120,9 +137,13 @@ func gatewayTimeout(c echo.Context, reasons []string) error {
 func (s *Service) handleCalls(c echo.Context) error {
 	ctx := c.Request().Context()
 	params := c.QueryParams()
+	allBands := model.DurationBands(s.cold.DurationThresholds)
 
 	var q model.CallsQuery
 	var after *model.Position
+	var bands []model.DurationBand
+	frozen := params
+	band := ""
 	firstPage := !params.Has("cursor")
 	if firstPage {
 		parsed, errDetail := model.ParseCallsQuery(params)
@@ -130,6 +151,9 @@ func (s *Service) handleCalls(c echo.Context) error {
 			return badRequest(c, errDetail)
 		}
 		q = parsed
+		// A first page reads the first band of the walk (02 §2.3.5).
+		bands = q.Order.WalkBands(allBands)
+		band = bands[0].Class
 	} else {
 		tok, err := decodeCursor(params.Get("cursor"), s.cfg.CursorTTL)
 		if err != nil {
@@ -137,10 +161,20 @@ func (s *Service) handleCalls(c echo.Context) error {
 		}
 		// Pages 2..N run against the frozen query; re-sent filters must match
 		// it or the request is rejected (02 §2.3.1).
-		if detail := frozenQueryMismatch(tok.Query, params); detail != "" {
+		frozenQ, err := tok.query()
+		if err != nil {
+			return cursorRejected(c, err.Error())
+		}
+		if detail := frozenQueryMismatch(tok.Params, frozenQ, params); detail != "" {
 			return cursorRejected(c, detail)
 		}
-		q = tok.Query
+		bands = frozenQ.Order.WalkBands(allBands)
+		if frozenQ.Order.ByDuration() {
+			if band, err = cursorBand(frozenQ.Order, bands, tok); err != nil {
+				return cursorRejected(c, err.Error())
+			}
+		}
+		q, frozen = frozenQ, tok.Params
 		after = &tok.Pos
 	}
 
@@ -175,47 +209,50 @@ func (s *Service) handleCalls(c echo.Context) error {
 	// Cold tier, bounded by the dynamic cutoff (02 §4.3). A window that ends
 	// inside every replica's hot coverage skips the LIST entirely.
 	var runs [][]model.CallRow
+	var stops []model.Position
 	var coldDiscovery *cold.Discovery
 	more := false
 	if coldTo := tier.coldToMs(q, s.cfg.OverlapMargin.Milliseconds()); coldTo > q.FromMs {
 		coldQ := q
 		coldQ.ToMs = coldTo
-		discovery, err := s.cold.Discover(ctx, coldQ)
-		if err != nil {
-			return err
+		scan := s.coldCalls
+		if q.Order.ByDuration() {
+			scan = s.coldCallsByDuration(bands, band)
 		}
-		coldDiscovery = &discovery
-		// Like the span guard, the cost guard runs on every page so a forged
-		// cursor cannot skip it (PR 708 review #2). A later page's cold window
-		// is bounded by the cutoff, so its file set is a subset of page 1's —
-		// an honest cursor that passed page 1 passes here too.
-		if rej := guardCost(q, discovery.Files, s.cfg.MaxScanFiles, s.cfg.MaxScanBytes); rej != nil {
+		res, rej, err := scan(ctx, coldQ, after, limit, page)
+		coldDiscovery = res.discovery
+		if rej != nil {
 			return s.sendGuardRejection(c, rej)
 		}
-		scan, err := s.cold.Calls(ctx, discovery, coldQ, after, limit, page)
 		if err != nil {
 			if cold.IsBudgetDenial(err) {
 				return s.sendBudgetRejection(c, budgetEndpointCalls, err, &q, coldDiscovery)
 			}
 			return err
 		}
-		partial = append(partial, discovery.PartialReasons...)
-		partial = append(partial, scan.PartialReasons...)
-		if discovery.Prefixes > 0 && discovery.FailedPrefixes == discovery.Prefixes {
+		partial = append(partial, res.partialReasons...)
+		if res.allFailed {
 			failed++
 		} else {
 			succeeded++
 		}
-		if len(scan.Rows) > 0 {
-			runs = append(runs, scan.Rows)
+		if len(res.rows) > 0 {
+			runs = append(runs, res.rows)
 		}
-		more = more || scan.More
+		if res.stop != nil {
+			stops = append(stops, *res.stop)
+		}
+		more = more || res.more
 	}
 
 	// Hot tier: one sorted run per healthy replica (02 §3, §7.2). A replica
 	// that filled its page may hold more rows past it, so it keeps next_cursor
 	// alive; the §2.3.1 termination tolerates the resulting empty last page.
-	hotRuns, hotOK, hotFail, hotReasons, budgetDenied := s.hotCalls(ctx, tier, q, after, limit, page)
+	match, err := q.Matcher()
+	if err != nil {
+		return badRequest(c, err.Error())
+	}
+	hotRuns, hotFullAt, hotOK, hotFail, hotReasons, budgetDenied := s.hotCalls(ctx, tier, q, match, after, limit, page)
 	if budgetDenied != nil {
 		// A budget denial fails the whole page atomically (02 §7.5): serving
 		// the other sources' rows would advance the cursor past the rows the
@@ -225,11 +262,7 @@ func (s *Service) handleCalls(c echo.Context) error {
 	succeeded += hotOK
 	failed += hotFail
 	partial = append(partial, hotReasons...)
-	for _, run := range hotRuns {
-		if len(run) == limit {
-			more = true
-		}
-	}
+	stops = append(stops, hotFullAt...)
 	runs = append(runs, hotRuns...)
 
 	// §8: 504 only when every attempted source failed — no data at all.
@@ -237,8 +270,24 @@ func (s *Service) handleCalls(c echo.Context) error {
 		return gatewayTimeout(c, partial)
 	}
 
-	rows, mergeMore := model.MergeRuns(runs, limit)
-	more = more || mergeMore
+	rows, mergeMore := model.MergeRunsBy(q.Order, runs, limit)
+	more = more || mergeMore || len(stops) > 0
+	var cursorAt *model.Position
+	if len(rows) > 0 {
+		last := rows[len(rows)-1].Position()
+		cursorAt = &last
+	}
+	if stop, ok := earliestPosition(q.Order, stops); ok {
+		// Rows past a stop are not known to be complete: a full replica holds
+		// unseen rows past its last one, and a duration band the guard did
+		// not let the page open holds unseen rows below its upper bound. Up
+		// to the stop every source has answered in full, so a short page may
+		// resume from the stop.
+		rows = slices.DeleteFunc(rows, func(r model.CallRow) bool { return q.Order.Past(r.Position(), stop) })
+		if len(rows) < limit {
+			cursorAt = &stop
+		}
+	}
 
 	resp := callsResponse{
 		Calls:          make([]model.CallJSON, 0, len(rows)),
@@ -252,11 +301,29 @@ func (s *Service) handleCalls(c echo.Context) error {
 	for _, row := range rows {
 		resp.Calls = append(resp.Calls, row.JSON())
 	}
-	if more && len(rows) > 0 {
-		cur := encodeCursor(q, rows[len(rows)-1].Position())
+	if more && cursorAt != nil {
+		nextBand := ""
+		if q.Order.ByDuration() {
+			nextBand = model.BandFor(q.Order, bands, *cursorAt)
+		}
+		cur := encodeCursor(frozen, *cursorAt, nextBand)
 		resp.NextCursor = &cur
 	}
 	return c.JSON(http.StatusOK, resp)
+}
+
+// earliestPosition returns the position that sorts first in the order.
+func earliestPosition(order model.Order, ps []model.Position) (model.Position, bool) {
+	if len(ps) == 0 {
+		return model.Position{}, false
+	}
+	first := ps[0]
+	for _, p := range ps[1:] {
+		if order.Before(p, first) {
+			first = p
+		}
+	}
+	return first, true
 }
 
 // handlePods serves GET /api/v1/pods (02 §2.7): the union of live
@@ -305,6 +372,7 @@ func (s *Service) handlePods(c echo.Context) error {
 const (
 	budgetEndpointCalls = "calls"
 	budgetEndpointPoint = "point"
+	budgetEndpointStats = "stats"
 )
 
 // sendBudgetRejection answers a read-budget denial (02 §7.5): an atomic 503
@@ -330,7 +398,7 @@ func (s *Service) sendBudgetRejection(c echo.Context, endpoint string, cause err
 	p := problem{Problem: httpproblem.New(http.StatusServiceUnavailable,
 		httpproblem.CodeReadBudgetExhausted, "read memory budget exhausted", detail)}
 	if q != nil {
-		p.SuggestedFilters = suggestedFilters(*q)
+		p.SuggestedFilters = suggestedFilters(*q, true)
 	}
 	if disc != nil {
 		files, totalBytes, byClass := scanEstimate(disc.Files)
@@ -370,94 +438,33 @@ func parseLimit(raw string, cfg Config) (int, string) {
 	return v, ""
 }
 
+// blankKeepsFrozen are the legacy scalar parameters whose blank value counts
+// as not re-sent (02 §2.3.1).
+var blankKeepsFrozen = []string{"from", "to", "duration_min_ms", "duration_max_ms", "error_only"}
+
 // frozenQueryMismatch compares re-sent filter parameters against the frozen
-// query (02 §2.3.1): parameters the client omits fall back to the frozen
-// values; parameters it re-sends must match them exactly.
-func frozenQueryMismatch(frozen model.CallsQuery, params map[string][]string) string {
-	resent, errDetail := parseResent(frozen, params)
+// query (02 §2.3.1). A re-sent parameter replaces its frozen value and an
+// omitted or blank one keeps it; the result must hold the same window and
+// the same set of conditions, compared in canonical form, and the same order
+// (02 §2.3.5).
+func frozenQueryMismatch(frozen url.Values, frozenQ model.CallsQuery, params url.Values) string {
+	merged := url.Values{}
+	for name, vs := range frozen {
+		merged[name] = vs
+	}
+	for name, vs := range frozenParams(params) {
+		if slices.Contains(blankKeepsFrozen, name) && !slices.ContainsFunc(vs, func(v string) bool { return v != "" }) {
+			continue
+		}
+		merged[name] = vs
+	}
+	resent, errDetail := model.ParseCallsQuery(merged)
 	if errDetail != "" {
 		return errDetail
 	}
-	if !callsQueryEqual(frozen, resent) {
+	if resent.FromMs != frozenQ.FromMs || resent.ToMs != frozenQ.ToMs || resent.Order != frozenQ.Order ||
+		!slices.Equal(model.CanonicalConditions(resent.Filters), model.CanonicalConditions(frozenQ.Filters)) {
 		return "re-sent filters do not match the query frozen in the cursor; restart from page 1"
 	}
 	return ""
-}
-
-// parseResent overlays the parameters present in the request onto the frozen
-// query, so an omitted parameter never counts as a mismatch.
-func parseResent(frozen model.CallsQuery, params map[string][]string) (model.CallsQuery, string) {
-	out := frozen
-	get := func(name string) string {
-		if vs := params[name]; len(vs) > 0 {
-			return vs[0]
-		}
-		return ""
-	}
-	if raw := get("from"); raw != "" {
-		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil {
-			return out, "from must be Unix ms"
-		}
-		out.FromMs = v
-	}
-	if raw := get("to"); raw != "" {
-		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil {
-			return out, "to must be Unix ms"
-		}
-		out.ToMs = v
-	}
-	if vs, ok := params["pod"]; ok {
-		out.Pods = vs
-	}
-	if vs, ok := params["method"]; ok && len(vs) > 0 {
-		out.Method = vs[0]
-	}
-	if vs, ok := params["retention_class"]; ok {
-		out.RetentionClasses = vs
-	}
-	if raw := get("duration_min_ms"); raw != "" {
-		v, err := strconv.ParseInt(raw, 10, 32)
-		if err != nil {
-			return out, "duration_min_ms must be an integer"
-		}
-		out.DurationMinMs = int32(v)
-	}
-	if raw := get("duration_max_ms"); raw != "" {
-		v, err := strconv.ParseInt(raw, 10, 32)
-		if err != nil {
-			return out, "duration_max_ms must be an integer"
-		}
-		out.DurationMaxMs = int32(v)
-	}
-	if raw := get("error_only"); raw != "" {
-		v, err := strconv.ParseBool(raw)
-		if err != nil {
-			return out, "error_only must be a boolean"
-		}
-		out.ErrorOnly = v
-	}
-	return out, ""
-}
-
-func callsQueryEqual(a, b model.CallsQuery) bool {
-	if a.FromMs != b.FromMs || a.ToMs != b.ToMs || a.Method != b.Method ||
-		a.DurationMinMs != b.DurationMinMs || a.DurationMaxMs != b.DurationMaxMs ||
-		a.ErrorOnly != b.ErrorOnly {
-		return false
-	}
-	return stringsEqual(a.Pods, b.Pods) && stringsEqual(a.RetentionClasses, b.RetentionClasses)
-}
-
-func stringsEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

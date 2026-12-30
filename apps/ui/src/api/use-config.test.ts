@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ConfigResponse } from './types';
@@ -66,5 +66,18 @@ describe('useConfig', () => {
 
     await act(async () => response.reject(new DOMException('aborted', 'AbortError')));
     expect(result.current.kind).toBe('loading');
+  });
+
+  it('reports a failure with its message and fetches again on retry', async () => {
+    fetchConfig.mockRejectedValueOnce('offline').mockResolvedValueOnce(config);
+    const { result } = renderHook(() => useConfig());
+    await waitFor(() => expect(result.current.kind).toBe('error'));
+    const failed = result.current;
+    if (failed.kind !== 'error') throw new Error('unreachable');
+    expect(failed.message).toBe('offline');
+
+    act(() => failed.retry());
+    await waitFor(() => expect(result.current.kind).toBe('ready'));
+    expect(fetchConfig).toHaveBeenCalledTimes(2);
   });
 });

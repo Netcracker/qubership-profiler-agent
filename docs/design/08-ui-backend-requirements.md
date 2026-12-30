@@ -40,7 +40,7 @@ the read path simply does not project it. Those are cheap wins. The genuinely ne
 |----|-------|-------------|----------------------|
 | R1 | A | Expose the dropped call columns in `CallJSON`: `suspend_ms`, `queue_wait_ms`, `transactions`, `file_read`, `file_written`, `net_read`, `net_written`, `logs_generated`, `logs_written`. | `CallV2Projected` already reads them; add them to `CallRow` / `CallJSON` and to the hot SQLite index projection so both tiers agree. Additive JSON fields. |
 | R2 | C | `order=duration_desc` on `/calls` for "slowest calls" (goal #3). | Prune to `long_clean` + error classes (retention class is a duration band), k-way merge, sort by `duration_ms`, bound by the wide-query guard. No duration index today, so this scans and sorts within the pruned classes. |
-| R3 | C (deferred) | Richer query — `$param=value` and `+`/`-` boolean terms, as the old search box had. | `/calls` `method` is a substring match only today. Needs a parameter index. |
+| R3 | C (deferred) | Richer query — `$param=value` and `+`/`-` boolean terms, as the old search box had. | `/calls` `method` is a substring match only today. The filter model of `02-read-contract.md` §2.3.3 specifies param conditions (`$param=value` becomes `<param>=<value>`); stage A filters params by a row scan, with no parameter index. |
 | R4 | C (deferred) | `sql_count` / `rpc_count` columns for "most SQL/RPC" (goal #3). | Not captured by the agent today (`transactions` is the nearest: DB-access count). Derive from tree params, or add agent fields. |
 
 `trace_id` / `span_id` were columns in the old calls model (`C_TRACE_ID`, `C_SPAN_ID`). Confirm whether the
@@ -131,13 +131,14 @@ pass-through chain so a match inside one stays reachable (`tree/search.ts`).
   transforms it.
 - **Per-node suspension (R7): backend-computed** by intersecting each node's work interval with the global
   suspend timeline at tree build — not per-method agent deltas.
-- **Correlation and external links (provisioned, deferred).** The profiler captures tracing context as
-  params, so `trace_id` / `span_id` are already on calls and tree nodes (`brave.trace_id`, `brave.span_id`,
-  `x-request-id`). Provision a UI link-template seam — a configurable map from a param to an external URL,
-  interpolating the id plus pod, namespace, and time window — so a call or node deep-links out to a trace in
-  Tempo or VictoriaTraces and to logs in VictoriaLogs / Grafana. Implementing the wiring is deferred;
-  surfacing the params and the link seam now avoids a later rework. Inbound navigation (trace/log → profile)
-  needs the param-filter query (R3) to find calls by `trace_id`.
+- **Correlation and external links.** The profiler captures tracing context as params, so trace and span IDs
+  are already on calls and tree nodes (`02-read-contract.md` §2.8 names the params that fill the trace ID).
+  `/api/v1/config` carries operator-configured link templates as an optional `links` list
+  (`02-read-contract.md` §2.8): labeled templates with fixed placeholders for the trace ID, the pod identity, and
+  the call's time window, so a call deep-links out to a trace in Tempo or VictoriaTraces and to logs in
+  VictoriaLogs / Grafana, and one deployment can link to several systems. Still deferred: node-level links,
+  which need a `{span_id}` placeholder, and inbound navigation (trace/log → profile), which needs the
+  param-filter query (R3) to find calls by `trace_id`.
 
 ## 10. Deferred: dump analysis and the `apps/agent/parsers/` module
 

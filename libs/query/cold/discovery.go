@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,21 +60,27 @@ type (
 )
 
 // ClassesFor prunes the retention classes a query has to list (02 §2.3.2,
-// §5.5): an explicit retention_class filter selects key prefixes verbatim,
-// error_only keeps only the error classes, and duration_min_ms drops every
-// clean class whose duration range sits entirely below the threshold.
+// §5.5): a retention_class condition selects or excludes key prefixes
+// verbatim, error=true keeps only the error classes, and a lower duration
+// bound drops every clean class whose duration range sits entirely below it.
 func (s *Source) ClassesFor(q model.CallsQuery) []string {
 	cleanUpperMs := s.cleanClassUpperMs()
-	classes := q.RetentionClasses
-	if len(classes) == 0 {
+	classes, ok := q.RetentionClassSet()
+	if !ok {
 		classes = model.RetentionClasses
 	}
+	minMs, _ := q.DurationBounds()
+	errorOnly := q.ErrorRequired()
+	excluded := q.ExcludedRetentionClasses()
 	var out []string
 	for _, c := range classes {
-		if q.ErrorOnly && c != model.RetentionAnyError && c != model.RetentionCorrupted {
+		if slices.Contains(excluded, c) {
 			continue
 		}
-		if upper, clean := cleanUpperMs[c]; clean && int64(q.DurationMinMs) >= upper {
+		if errorOnly && c != model.RetentionAnyError && c != model.RetentionCorrupted {
+			continue
+		}
+		if upper, clean := cleanUpperMs[c]; clean && minMs >= upper {
 			continue
 		}
 		out = append(out, c)
@@ -87,8 +94,14 @@ func (s *Source) ClassesFor(q model.CallsQuery) []string {
 // AND timeMax >= from). No footer is read and no HEAD is issued. A failed
 // LIST becomes a partial reason instead of failing the query (§7.4).
 func (s *Source) Discover(ctx context.Context, q model.CallsQuery) (Discovery, error) {
+	return s.DiscoverClasses(ctx, q, s.ClassesFor(q))
+}
+
+// DiscoverClasses is Discover over the given classes only: the duration_desc
+// band walk lists one band at a time (02 §2.3.5).
+func (s *Source) DiscoverClasses(ctx context.Context, q model.CallsQuery, classes []string) (Discovery, error) {
 	var prefixes []string
-	for _, class := range s.ClassesFor(q) {
+	for _, class := range classes {
 		for _, hour := range hourWalk(q.FromMs, q.ToMs) {
 			prefixes = append(prefixes,
 				path.Join("parquet/v1", class, hour.Format("2006/01/02/15"))+"/")

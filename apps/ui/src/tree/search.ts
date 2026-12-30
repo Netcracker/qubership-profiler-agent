@@ -1,4 +1,5 @@
 import { formatDurationMs } from '../calls/format';
+import { formatShare, shareOf } from './row-metrics';
 import { totalExecutions } from './model';
 import type { TreeModel, TreeNode } from './model';
 import type { ParamWire } from '../msgpack/tree-wire';
@@ -15,9 +16,11 @@ export interface TreeSearchResult {
   matchCount: number;
 }
 
-function rowMatches(node: TreeNode, method: string, needle: string): boolean {
+function rowMatches(node: TreeNode, method: string, needle: string, callDurationMs: number): boolean {
   const texts = [
     method,
+    // The share the row prints, against the same whole call.
+    formatShare(shareOf(node.durationMs, callDurationMs)),
     formatDurationMs(node.durationMs),
     formatDurationMs(node.selfDurationMs),
     String(node.suspensionMs),
@@ -39,7 +42,11 @@ function paramsMatch(params: readonly ParamWire[], paramKeys: readonly string[],
   });
 }
 
-export function searchTree(model: TreeModel, query: string): TreeSearchResult | null {
+/**
+ * Searches the tree for `query`. `callDurationMs` is the whole call's
+ * duration, the base of the share a row prints; it defaults to the root's.
+ */
+export function searchTree(model: TreeModel, query: string, callDurationMs = model.root.durationMs): TreeSearchResult | null {
   const needle = query.trim().toLowerCase();
   if (needle === '') return null;
   const matched = new Set<number>();
@@ -48,7 +55,7 @@ export function searchTree(model: TreeModel, query: string): TreeSearchResult | 
   const visit = (node: TreeNode): boolean => {
     const method = model.methods[node.methodIdx] ?? '';
     const paramMatch = paramsMatch(node.params, model.paramKeys, needle);
-    const selfMatch = rowMatches(node, method, needle) || paramMatch;
+    const selfMatch = rowMatches(node, method, needle, callDurationMs) || paramMatch;
     if (selfMatch) matched.add(node.id);
     // A param match sits in this node's own row list, not a descendant node,
     // so this node needs expanding too, not just its ancestors.

@@ -1,0 +1,12 @@
+# Its own suite: with job.yaml rendered too, the error would come from
+# whichever template Helm renders first.
+suite: Run mode check
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: rejects an unknown mode
+    set:
+      mode: burst
+    asserts:
+      - failedTemplate:
+          errorMessage: mode "burst" is not one of controlled, constant

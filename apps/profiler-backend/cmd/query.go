@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	appenv "github.com/Netcracker/qubership-profiler-backend/apps/profiler-backend/pkg/envconfig"
 	"github.com/Netcracker/qubership-profiler-backend/apps/profiler-backend/pkg/health"
 	"github.com/Netcracker/qubership-profiler-backend/apps/profiler-backend/pkg/metrics"
 	ui "github.com/Netcracker/qubership-profiler-backend/apps/ui"
-	"github.com/Netcracker/qubership-profiler-backend/libs/log"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query"
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/model"
 	"github.com/Netcracker/qubership-profiler-backend/libs/s3"
@@ -111,6 +111,12 @@ func runQuery(cmd *cobra.Command, _ []string) error {
 		log.Warning(ctx, "collector service %q does not resolve yet: %s", cfg.CollectorService, err)
 	}
 
+	// A misspelled placeholder is valid URL text, so it does not stop the
+	// pod; the warning names it before a user clicks a broken link.
+	for _, w := range query.LinkWarnings(cfg.Links) {
+		log.Warning(ctx, "%s", w)
+	}
+
 	// The embedded UI (07 §6) is optional: a binary built without the npm
 	// step still serves /api/v1 and only warns.
 	uiAssets, uiErr := ui.Dist()
@@ -125,6 +131,7 @@ func runQuery(cmd *cobra.Command, _ []string) error {
 			PodsRangeLimit:     cfg.PodsRangeLimit,
 			MaxScanFiles:       cfg.MaxScanFiles,
 			MaxScanBytes:       int64(cfg.MaxScanBytes),
+			StatsMaxGroups:     cfg.StatsMaxGroups,
 			ReadMemoryBudget:   int64(cfg.ReadMemoryBudget),
 			ReadBudgetWait:     cfg.ReadBudgetWait,
 			DurationThresholds: cfg.DurationThresholds,
@@ -134,6 +141,7 @@ func runQuery(cmd *cobra.Command, _ []string) error {
 			FanoutTimeout:      cfg.FanoutTimeout,
 			OverlapMargin:      cfg.OverlapMargin,
 			DumpsCollectorURL:  cfg.DumpsCollectorURL,
+			Links:              cfg.Links,
 		},
 		ColdStore: query.NewS3ObjectReader(mc, cfg.S3.PathPrefix),
 		Metrics:   query.NewMetrics(reg),

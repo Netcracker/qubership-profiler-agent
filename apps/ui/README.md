@@ -22,6 +22,10 @@ npm run build      # tsc + vite build into dist/
 
 `VITE_QUERY_URL=http://host:8080 npm run dev` points the proxy at a remote query.
 
+`make dev-mock`, `make dev`, `make test`, `make typecheck`, and `make build` run the same scripts and install
+dependencies first when `package-lock.json` changed. From the repository root, use `make ui-dev-mock`, `make ui-dev`,
+`make ui-test`, `make ui-typecheck`, or `make ui-build`.
+
 ## Deployment
 
 `embed.go` embeds `dist/` into the query binary (`go:embed`), which serves it at `/ui` with an SPA
@@ -41,10 +45,11 @@ redirects there.
 | Path | Contents |
 |------|----------|
 | `src/api/` | Wire types mirroring `libs/query/model/wire.go`, PK path codec, typed fetch |
+| `src/agents/` | Draft agent-configuration API (wire types, typed calls; the mock is its only implementation) and the parts of the `/ui/agents` page |
 | `src/msgpack/` | Hand-written decoder for the `/tree` merged-v1 envelope (02 §2.5), mirror encoder for tests/mock |
 | `src/url/` | URL-as-state: parse/serialize the 09 §6 query scheme |
 | `src/mocks/` | MSW handlers + deterministic synthetic dataset; the mock mirrors the backend's RFC 7807 bodies |
-| `src/shell/`, `src/pages/` | App shell and the three routes: `/ui/calls`, `/ui/pods`, `/ui/tree/:pk` |
+| `src/shell/`, `src/pages/` | App shell and the routes: `/ui/calls`, `/ui/pods`, `/ui/tree/:pk`, and `/ui/agents` when `/api/v1/config` reports `features.agent_config` |
 
 ## Decisions
 

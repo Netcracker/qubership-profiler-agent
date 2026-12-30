@@ -1,0 +1,19 @@
+suite: profiler-backend collector agent Service name
+templates:
+  - templates/collector-agent-service.yaml
+release:
+  name: profiler
+  namespace: profiler
+tests:
+  # The gateway chart's default tcp.upstream,
+  # profiler-profiler-backend-collector-agent.profiler.svc:1715, depends on
+  # this name and port for release `profiler`. Change that default together
+  # with them.
+  - it: names the agent Service profiler-profiler-backend-collector-agent with port 1715
+    asserts:
+      - equal:
+          path: metadata.name
+          value: profiler-profiler-backend-collector-agent
+      - contains:
+          path: spec.ports
+          content: { name: agent, port: 1715, targetPort: agent, protocol: TCP }

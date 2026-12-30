@@ -207,4 +207,5 @@ Key requirements:
 
 - `<profile><id>` matching `target-store` value must exist for profile activation
 - Maven Central deploy requires Central Publishing Maven Plugin configured in the profile
+- Artifact signing requires `maven-gpg-plugin` 3.2.0 or later; older versions fail with `gpg: signing failed: No pinentry`
 - Forbidden `groupId` values: `org.qubership` and `com.netcracker` exactly (subpackages like `org.qubership.cloud` are allowed)

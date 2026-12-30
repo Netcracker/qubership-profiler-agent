@@ -101,7 +101,7 @@ profiler:
       PROFILER_MAX_SCAN_FILES: "10000"      # contract default, pinned (02-read-contract.md §9)
 k6query:
   installed: true
-  workload:                          # complete map — the scenario has no defaults
+  workload:                          # every knob, as overrides of profiles/query-baseline.env
     UI_VUS: "3"
     INCIDENT_VUS: "0"                # cluster.yaml defaults to "20"; the override IS the safe profile
     COLD_VUS: "0"

@@ -85,6 +85,9 @@ public class ConfigurationReloader implements Runnable {
             reloadStatus.setMessage("Error while reloading classes: " + t.getMessage() + ". Please, refer to the profiler.log for the details.");
             logger.log(Level.WARNING, "Error while reloading classes", t);
         } finally {
+            // Even a failed reload may have retransformed the classes whose hooks report a
+            // closed scope
+            TraceIds.forgetCurrentSpans();
             reloadStatus.setDone(true);
             reloadingSemaphore.release();
         }

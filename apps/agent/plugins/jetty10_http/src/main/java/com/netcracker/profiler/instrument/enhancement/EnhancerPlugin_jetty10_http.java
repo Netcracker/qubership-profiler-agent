@@ -1,6 +1,7 @@
 package com.netcracker.profiler.instrument.enhancement;
 
 import com.netcracker.profiler.agent.Configuration_01;
+import com.netcracker.profiler.agent.TraceIds;
 import com.netcracker.profiler.util.NaturalComparator;
 
 import org.slf4j.Logger;
@@ -28,6 +29,9 @@ public class EnhancerPlugin_jetty10_http extends EnhancerPlugin {
         configuration.getParameterInfo("x-request-id").index(true);
         configuration.getParameterInfo("x-version").index(true);
         configuration.getParameterInfo("x-version-name").index(true);
+        // HttpServletLogUtils records trace.id and parent.span.id from the propagation headers.
+        // span.id comes only from a tracer plugin, and is declared with them.
+        TraceIds.declareParameters(configuration);
     }
 
     @Override

@@ -17,7 +17,7 @@
 # docker run -i --rm -p 8080:8080 quarkus/micrometer-quickstart
 #
 ###
-FROM quay.io/quarkus/quarkus-micro-image:2.0@sha256:5f3b9c2c6868e14e899f682ebd42e2d0cd519e457dfe0698f58a81d6a26593c6
+FROM quay.io/quarkus/quarkus-micro-image:2.0@sha256:6ed1f964dfa8ea57fa73301ca16268c4b9ac6d076122a6a30643b2968eb0be53
 WORKDIR /work/
 RUN chown 1001 /work \
     && chmod "g+rwX" /work \
