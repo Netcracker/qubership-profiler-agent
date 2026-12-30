@@ -65,19 +65,27 @@ func (o *ObservedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 }
 
 // Close waits for any in-flight admitted reads to finish recording and then
-// stops future reads from recording. It does not close the wrapped reader, so
-// callers such as [OpenedObject.Close] can close the underlying object after
-// Close returns without an admitted read observing a closed-object error.
+// stops future reads from recording. It does not close the wrapped reader.
 func (o *ObservedReaderAt) Close() {
 	o.rw.Lock()
 	o.closed = true
 	o.rw.Unlock()
 }
 
+// closeWith marks the reader closed and invokes fn under the exclusive lock so
+// admitted reads finish before fn closes the underlying object and no later
+// read can slip through to a still-open underlying object unrecorded.
+func (o *ObservedReaderAt) closeWith(fn func() error) error {
+	o.rw.Lock()
+	defer o.rw.Unlock()
+	o.closed = true
+	return fn()
+}
+
 // OpenedObject is an S3 object opened for ranged reads through
 // [MinioClient.Open]. Each ReadAt that reaches S3 records under [OperationGet]
-// via [ObservedReaderAt], and Close stops recording before closing the
-// underlying minio object.
+// via [ObservedReaderAt], and Close stops recording and closes the underlying
+// minio object atomically under the reader lock.
 type OpenedObject struct {
 	obj    *minio.Object
 	reader *ObservedReaderAt
@@ -92,8 +100,7 @@ func (o *OpenedObject) Size() int64 { return o.size }
 
 // Close implements [io.Closer].
 func (o *OpenedObject) Close() error {
-	o.reader.Close()
-	return o.obj.Close()
+	return o.reader.closeWith(o.obj.Close)
 }
 
 // Open opens key in the client's bucket for ranged reads and verifies its

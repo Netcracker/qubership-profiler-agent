@@ -178,10 +178,14 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 	startTime := time.Now()
 	bucketName := m.Bucket()
 
-	pending := make(map[string]int, len(objList))
+	type deleteTarget struct {
+		key       string
+		versionID string
+	}
+	pending := make(map[deleteTarget]int, len(objList))
 	ch := make(chan minio.ObjectInfo, len(objList))
 	for _, obj := range objList {
-		pending[obj.Key]++
+		pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}]++
 		ch <- *obj
 	}
 	close(ch)
@@ -190,17 +194,18 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 	removed := 0
 	var firstErr error
 	for res := range resultCh {
+		target := deleteTarget{key: res.ObjectName, versionID: res.ObjectVersionID}
 		if res.Err != nil {
-			if res.ObjectName != "" && pending[res.ObjectName] > 0 {
-				pending[res.ObjectName]--
+			if res.ObjectName != "" && pending[target] > 0 {
+				pending[target]--
 			}
 			log.Error(ctx, res.Err, "[%s] couldn't remove object [%s]", bucketName, res.ObjectName)
 			errs[res.ObjectName] = res.Err
 			if firstErr == nil {
 				firstErr = res.Err
 			}
-		} else if pending[res.ObjectName] > 0 {
-			pending[res.ObjectName]--
+		} else if pending[target] > 0 {
+			pending[target]--
 			removed++
 		}
 	}
@@ -208,7 +213,7 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 	if _, hasReqErr := errs[""]; !hasReqErr {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			for _, obj := range objList {
-				if pending[obj.Key] > 0 {
+				if pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}] > 0 {
 					if _, exists := errs[obj.Key]; !exists {
 						errs[obj.Key] = ctxErr
 					}
@@ -217,7 +222,7 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 		} else {
 			noOutcomeErr := errors.New("bulk delete returned no outcome for object")
 			for _, obj := range objList {
-				if pending[obj.Key] > 0 {
+				if pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}] > 0 {
 					if _, exists := errs[obj.Key]; !exists {
 						errs[obj.Key] = noOutcomeErr
 					}

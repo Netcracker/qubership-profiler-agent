@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,7 +183,7 @@ func (r *blockingReaderAt) ReadAt([]byte, int64) (int, error) {
 	return 0, r.err
 }
 
-func TestObservedReaderAt_ConcurrentCloseWaitsForInFlightAndSuppressesLaterReads(t *testing.T) {
+func TestObservedReaderAt_ConcurrentCloseWaitsForInFlightOutcome(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
@@ -231,10 +232,11 @@ func TestObservedReaderAt_ConcurrentCloseWaitsForInFlightAndSuppressesLaterReads
 	}
 }
 
-func TestOpenedObject_ConcurrentCloseNeverRecordsClosedObjectError(t *testing.T) {
+func TestOpenedObject_ConcurrentCloseMatchesRequestsAndNeverErrors(t *testing.T) {
 	reg := newTestRegistry()
 	lastMod := time.Unix(0, 0).UTC().Format(http.TimeFormat)
 	payload := "0123456789"
+	var getRequests atomic.Int32
 	mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Last-Modified", lastMod)
 		w.Header().Set("ETag", `"etag-race"`)
@@ -243,6 +245,7 @@ func TestOpenedObject_ConcurrentCloseNeverRecordsClosedObjectError(t *testing.T)
 			w.WriteHeader(http.StatusOK)
 			return
 		}
+		getRequests.Add(1)
 		w.Header().Set("Content-Range", "bytes 0-3/10")
 		w.Header().Set("Content-Length", "4")
 		w.WriteHeader(http.StatusPartialContent)
@@ -254,13 +257,15 @@ func TestOpenedObject_ConcurrentCloseNeverRecordsClosedObjectError(t *testing.T)
 		require.NoError(t, err)
 
 		before := readCounts(t, reg, OperationGet)
+		getsBefore := getRequests.Load()
 		start := make(chan struct{})
+		var readErr error
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			<-start
-			_, _ = obj.ReadAt(make([]byte, 4), 0)
+			_, readErr = obj.ReadAt(make([]byte, 4), 0)
 		}()
 		go func() {
 			defer wg.Done()
@@ -271,7 +276,13 @@ func TestOpenedObject_ConcurrentCloseNeverRecordsClosedObjectError(t *testing.T)
 		wg.Wait()
 
 		delta := readCounts(t, reg, OperationGet).minus(before)
-		assert.Zero(t, delta.errors, "racing ReadAt and Close must never record a closed-object S3 error")
-		assert.LessOrEqual(t, delta.requests, float64(1))
+		getsDelta := getRequests.Load() - getsBefore
+		if readErr == nil {
+			assert.Equal(t, opCounts{requests: 1}, delta, "a completed ReadAt must record exactly one get")
+			assert.Equal(t, int32(1), getsDelta)
+		} else {
+			assert.Equal(t, opCounts{}, delta, "a ReadAt after Close must record neither a request nor an error")
+			assert.Zero(t, getsDelta)
+		}
 	}
 }

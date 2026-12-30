@@ -545,6 +545,24 @@ func TestMinioClient_RemoveObjectsMetrics(t *testing.T) {
 		assert.Equal(t, opCounts{requests: 1, objects: 1, errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
 	})
 
+	t.Run("duplicate versioned Deleted entry does not satisfy another requested version", func(t *testing.T) {
+		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Deleted><Key>a</Key><VersionId>v1</VersionId></Deleted>
+  <Deleted><Key>a</Key><VersionId>v1</VersionId></Deleted>
+</DeleteResult>`)
+		})
+		versioned := []*minio.ObjectInfo{{Key: "a", VersionID: "v1"}, {Key: "a", VersionID: "v2"}}
+		before := readCounts(t, reg, OperationRemoveMany)
+		errs := mc.RemoveObjects(context.Background(), versioned)
+		assert.Len(t, errs, 1)
+		assert.Contains(t, errs, "a")
+		assert.Equal(t, opCounts{requests: 1, objects: 1, errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
+	})
+
 	t.Run("empty 200 DeleteResult records one error and fails every key", func(t *testing.T) {
 		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
