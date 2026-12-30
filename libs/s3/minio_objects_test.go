@@ -592,6 +592,40 @@ func TestMinioClient_RemoveObjectsMetrics(t *testing.T) {
 		assert.Equal(t, opCounts{requests: 1, objects: 1, errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
 	})
 
+	t.Run("premature Deleted in batch 1 does not satisfy omitted key in batch 2", func(t *testing.T) {
+		var batch atomic.Int32
+		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/xml")
+			if batch.Add(1) == 1 {
+				var b strings.Builder
+				b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
+				for i := range 1000 {
+					b.WriteString(`<Deleted><Key>k-` + strconv.Itoa(i) + `</Key></Deleted>`)
+				}
+				// Prematurely acknowledge batch 2's key inside batch 1.
+				b.WriteString(`<Deleted><Key>k-1000</Key></Deleted></DeleteResult>`)
+				_, _ = io.WriteString(w, b.String())
+				return
+			}
+			// Batch 2 omits k-1000 and acknowledges only k-1001.
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Deleted><Key>k-1001</Key></Deleted>
+</DeleteResult>`)
+		})
+		objs := make([]*minio.ObjectInfo, 1002)
+		for i := range objs {
+			objs[i] = &minio.ObjectInfo{Key: "k-" + strconv.Itoa(i)}
+		}
+		before := readCounts(t, reg, OperationRemoveMany)
+		errs := mc.RemoveObjects(context.Background(), objs)
+		assert.Equal(t, int32(2), batch.Load())
+		assert.Len(t, errs, 1)
+		assert.Contains(t, errs, "k-1000")
+		assert.Equal(t, opCounts{requests: 1, objects: 1001, errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
+	})
+
 	t.Run("empty 200 DeleteResult records one error and fails every key", func(t *testing.T) {
 		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)

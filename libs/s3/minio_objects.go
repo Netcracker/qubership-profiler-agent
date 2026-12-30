@@ -178,52 +178,71 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 	startTime := time.Now()
 	bucketName := m.Bucket()
 
+	const maxDeleteBatch = 1000
 	type deleteTarget struct {
 		key       string
 		versionID string
 	}
-	pending := make(map[deleteTarget]int, len(objList))
-	ch := make(chan minio.ObjectInfo, len(objList))
-	for _, obj := range objList {
-		pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}]++
-		ch <- *obj
-	}
-	close(ch)
-	resultCh := m.Client.RemoveObjectsWithResult(ctx, bucketName, ch, minio.RemoveObjectsOptions{GovernanceBypass: true})
 
 	removed := 0
 	var firstErr error
-	for res := range resultCh {
-		target := deleteTarget{key: res.ObjectName, versionID: res.ObjectVersionID}
-		if res.Err != nil {
-			if res.ObjectName != "" && pending[target] > 0 {
-				pending[target]--
-			}
-			log.Error(ctx, res.Err, "[%s] couldn't remove object [%s]", bucketName, res.ObjectName)
-			errs[res.ObjectName] = res.Err
-			if firstErr == nil {
-				firstErr = res.Err
-			}
-		} else if pending[target] > 0 {
-			pending[target]--
-			removed++
-		}
-	}
-
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		for _, obj := range objList {
-			if pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}] > 0 {
+	for start := 0; start < len(objList); start += maxDeleteBatch {
+		batch := objList[start:min(start+maxDeleteBatch, len(objList))]
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			for _, obj := range objList[start:] {
 				if _, exists := errs[obj.Key]; !exists {
 					errs[obj.Key] = ctxErr
 				}
 			}
+			break
 		}
-	} else {
-		unackedErr := errs[""]
+
+		pending := make(map[deleteTarget]int, len(batch))
+		ch := make(chan minio.ObjectInfo, len(batch))
+		for _, obj := range batch {
+			pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}]++
+			ch <- *obj
+		}
+		close(ch)
+		resultCh := m.Client.RemoveObjectsWithResult(ctx, bucketName, ch, minio.RemoveObjectsOptions{GovernanceBypass: true})
+
+		var batchReqErr error
+		for res := range resultCh {
+			target := deleteTarget{key: res.ObjectName, versionID: res.ObjectVersionID}
+			if res.Err != nil {
+				if res.ObjectName == "" && batchReqErr == nil {
+					batchReqErr = res.Err
+				}
+				if res.ObjectName != "" && pending[target] > 0 {
+					pending[target]--
+				}
+				log.Error(ctx, res.Err, "[%s] couldn't remove object [%s]", bucketName, res.ObjectName)
+				errs[res.ObjectName] = res.Err
+				if firstErr == nil {
+					firstErr = res.Err
+				}
+			} else if pending[target] > 0 {
+				pending[target]--
+				removed++
+			}
+		}
+
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			for _, obj := range batch {
+				if pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}] > 0 {
+					if _, exists := errs[obj.Key]; !exists {
+						errs[obj.Key] = ctxErr
+					}
+				}
+			}
+			continue
+		}
+
+		unackedErr := batchReqErr
 		if unackedErr == nil {
 			unackedErr = errors.New("bulk delete returned no outcome for object")
 		}
-		for _, obj := range objList {
+		for _, obj := range batch {
 			if pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}] > 0 {
 				if _, exists := errs[obj.Key]; !exists {
 					errs[obj.Key] = unackedErr
