@@ -63,9 +63,9 @@ export interface ConfigEditor {
    * Saves the edits as the scope's own config, against the revision the page
    * loaded. Edits made while the save is on its way stay as edits on top of the
    * saved config. Resolves to whether the save went through with the scope
-   * still open since the save was sent: once the user opens another scope, the
-   * answer changes nothing on the page, even if the user comes back before it
-   * arrives.
+   * still open since the save was sent: once the user opens another scope or
+   * leaves the page, the answer changes nothing on the page, even if the user
+   * comes back before it arrives.
    */
   apply: () => Promise<boolean>;
   /**
@@ -102,6 +102,14 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     visitScope.current = scope;
     visit.current += 1;
   }
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      visit.current += 1;
+    };
+  }, []);
   // The visit whose write is on its way, so that no other visit shows it as saving.
   const [savingVisit, setSavingVisit] = useState<number | null>(null);
   // What the apply on its way sent, and from which visit.
@@ -160,17 +168,17 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     setError(null);
     try {
       const saved = await send();
-      if (visit.current !== sentIn) return false;
+      if (!mounted.current || visit.current !== sentIn) return false;
       set(saved);
       setStored((old) => (edited === 'drop' || old === sent ? { scope } : old));
       return true;
     } catch (e) {
-      if (visit.current !== sentIn) return false;
+      if (!mounted.current || visit.current !== sentIn) return false;
       if (isRevisionConflict(e)) setConflict(true);
       else setError(`${failure}: ${messageOf(e)}`);
       return false;
     } finally {
-      setSavingVisit((old) => (old === sentIn ? null : old));
+      if (mounted.current) setSavingVisit((old) => (old === sentIn ? null : old));
     }
   };
 
@@ -183,7 +191,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     try {
       return await write(() => saveAgentConfig(scope, body), 'Could not apply the changes', 'keep-later');
     } finally {
-      setSubmitted((old) => (old?.visit === sentIn ? null : old));
+      if (mounted.current) setSubmitted((old) => (old?.visit === sentIn ? null : old));
     }
   };
 

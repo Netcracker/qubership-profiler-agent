@@ -1,6 +1,7 @@
 import { Alert, Button, Layout, Modal, Popconfirm, Skeleton, Tabs } from 'antd';
-import { useEffect, useMemo, useRef } from 'react';
-import { useSearchParams } from 'react-router';
+import { useContext, useEffect, useMemo, useRef } from 'react';
+import { UNSAFE_DataRouterContext, matchPath, useSearchParams } from 'react-router';
+import type { DataRouter } from 'react-router';
 
 import { AgentsTable } from '../agents/agents-table';
 import { ApplyBar } from '../agents/apply-bar';
@@ -23,6 +24,7 @@ import { useConfigEditor } from '../agents/use-config-editor';
 import { useLoadable } from '../agents/use-loadable';
 import { useUnsavedGuard } from '../agents/use-unsaved-guard';
 import { useConfig, useRetryConfig } from '../api/use-config';
+import { AGENTS_PATH } from '../shell/nav-rail';
 import { agentsSearchToParams, parseAgentsSearch } from '../url/search-params';
 import type { AgentsTab } from '../url/search-params';
 import styles from './agents-page.module.css';
@@ -33,6 +35,34 @@ export const AGENT_POLL_INTERVAL_MS = 2000;
 function scopeKindText(scope: AgentConfigScopeId): string {
   if (scope === DEFAULT_SCOPE) return 'Applies to every agent without a more specific config';
   return scope.includes('/') ? 'Service' : 'Namespace';
+}
+
+function stripBasename(pathname: string, basename: string): string | null {
+  if (basename === '/' || basename === '') return pathname;
+  const prefix = basename.endsWith('/') ? basename.slice(0, -1) : basename;
+  if (!pathname.toLowerCase().startsWith(prefix.toLowerCase())) return null;
+  const nextChar = pathname.charAt(prefix.length);
+  if (nextChar !== '' && nextChar !== '/') return null;
+  return pathname.slice(prefix.length) || '/';
+}
+
+/**
+ * Whether the router is still idle on this scope's non-Agents tab with no
+ * navigation blocked or proceeding. Reads live router state rather than a
+ * render ref so a write that settles before React commits a router transition
+ * neither cancels a pending navigation nor pushes a duplicate Agents URL.
+ */
+function shouldOpenAgentsTab(router: DataRouter | undefined, scope: AgentConfigScopeId): boolean {
+  if (router === undefined) return false;
+  const { location, blockers, navigation } = router.state;
+  if (navigation.state !== 'idle') return false;
+  for (const blocker of blockers.values()) {
+    if (blocker.state !== 'unblocked') return false;
+  }
+  const pathname = stripBasename(location.pathname, router.basename ?? '/');
+  if (pathname === null || matchPath(AGENTS_PATH, pathname) === null) return false;
+  const live = parseAgentsSearch(new URLSearchParams(location.search));
+  return live.scope === scope && live.tab !== 'agents';
 }
 
 function LoadError({ what, message, onRetry }: { what: string; message: string; onRetry: () => void }) {
@@ -132,19 +162,16 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
   const managedAgents =
     agentRows === null || scopeRows === null ? null : countAgentsOwnedBy(scopeRows, agentRows, scope);
 
+  const dataRouter = useContext(UNSAFE_DataRouterContext);
   const guard = useUnsavedGuard(editor.dirty);
-  // The page as it is when a write answers, not as it was when the write was sent.
-  const now = useRef({ tab, asking: false });
-  now.current = { tab, asking: guard.state === 'blocked' };
 
-  // A save or a delete hands the agents a new revision: show them picking it up.
-  // Opening the tab is a navigation, so it is skipped while the page asks about
-  // leaving, which a navigation would cancel, and when Agents is already open,
-  // where it would only add a history entry.
+  // A save or a delete hands the agents a new revision: refresh them and the
+  // scope tree, and open the Agents tab only when the live router is still on
+  // this scope's Settings or Raw tab with no navigation blocked or in flight.
   const showRollout = (): void => {
     refetchAgents();
     refetchScopes();
-    if (!now.current.asking && now.current.tab !== 'agents') openTab('agents');
+    if (shouldOpenAgentsTab(dataRouter?.router, scope)) openTab('agents');
   };
   const apply = async (): Promise<void> => {
     if (await editor.apply()) showRollout();

@@ -1,7 +1,7 @@
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App as AntdApp, ConfigProvider } from 'antd';
 import { HttpResponse, http } from 'msw';
-import { RouterProvider, createMemoryRouter } from 'react-router';
+import { Route, RouterProvider, Routes, createBrowserRouter, createMemoryRouter } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchAgentConfig, renderAgentConfig, saveAgentConfig } from '../agents/api';
@@ -48,7 +48,7 @@ afterAll(() => server.close());
 function renderAgentsPage(
   path: string,
   pollIntervalMs = NO_POLL_MS,
-  history: { before?: string[]; after?: string[] } = {},
+  history: { before?: string[]; after?: string[]; basename?: string } = {},
 ) {
   const before = history.before ?? [];
   const router = createMemoryRouter(
@@ -56,7 +56,11 @@ function renderAgentsPage(
       { path: '/agents', element: <AgentsPage pollIntervalMs={pollIntervalMs} /> },
       { path: '/calls', element: <div>Calls screen</div> },
     ],
-    { initialEntries: [...before, path, ...(history.after ?? [])], initialIndex: before.length },
+    {
+      basename: history.basename,
+      initialEntries: [...before, path, ...(history.after ?? [])],
+      initialIndex: before.length,
+    },
   );
   render(
     // Without motion a closed dialog or popover leaves the DOM at once, not
@@ -345,14 +349,14 @@ async function toggleRecording(): Promise<void> {
 
 const applyBar = (): HTMLElement | null => screen.queryByRole('region', { name: 'Unsaved changes' });
 
-/** Holds every PUT until `release` is called; the mock then answers it. */
-function holdApplies(): () => void {
+/** Holds every write of the given method until `release` is called; the mock then answers it. */
+function holdWrites(method: 'put' | 'delete' = 'put'): () => void {
   let release = (): void => {};
   const released = new Promise<void>((resolve) => {
     release = resolve;
   });
   server.use(
-    http.put('/api/v1/agent-config/scopes/:scope', async () => {
+    http[method]('/api/v1/agent-config/scopes/:scope', async () => {
       await released;
     }),
   );
@@ -468,7 +472,7 @@ describe('applying changes', () => {
   });
 
   it('keeps "Delete own config" disabled while an apply is on its way', async () => {
-    const release = holdApplies();
+    const release = holdWrites('put');
     renderAgentsPage('/agents?scope=prod-orders%2Forder-processing');
     fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
     const remove = await screen.findByRole('button', { name: 'Delete own config' });
@@ -540,16 +544,7 @@ describe('applying changes', () => {
   });
 
   it('stays on the scope the user opened while a return to the inherited config was on its way', async () => {
-    let release = (): void => {};
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    // Held, then answered by the mock.
-    server.use(
-      http.delete('/api/v1/agent-config/scopes/:scope', async () => {
-        await released;
-      }),
-    );
+    const release = holdWrites('delete');
     let answered = false;
     server.events.on('response:mocked', ({ request }) => {
       if (request.method === 'DELETE') answered = true;
@@ -636,18 +631,76 @@ describe('applying changes', () => {
     expect(within(profiling).getByRole('spinbutton')).toHaveValue('77');
   });
 
-  it('adds no history entry when Agents is open as an apply goes through', async () => {
+  it('adds no history entry and refreshes agents when Agents is open as an apply goes through', async () => {
     const router = renderAgentsPage('/agents?scope=prod-billing');
+    expect(await screen.findByText('4 applied')).toBeInTheDocument();
     await toggleRecording();
     fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }));
     await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents'));
 
     fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
     expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(await screen.findByText('4 pending')).toBeInTheDocument();
     expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents');
 
     void router.navigate(-1);
     await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing'));
+  });
+
+  it('adds no history entry when Agents is opened while an apply is on its way', async () => {
+    const release = holdWrites('put');
+    const router = renderAgentsPage('/agents?scope=prod-billing');
+    expect(await screen.findByText('4 applied')).toBeInTheDocument();
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }));
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents'));
+
+    release();
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(await screen.findByText('4 pending')).toBeInTheDocument();
+    void router.navigate(-1);
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing'));
+  });
+
+  it('adds no history entry when Agents is selected right before an apply answers', async () => {
+    const release = holdWrites('put');
+    const router = renderAgentsPage('/agents?scope=prod-billing');
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+
+    // Router state switches to the Agents tab before React commits that render.
+    void router.navigate('/agents?scope=prod-billing&tab=agents');
+    release();
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents');
+
+    void router.navigate(-1);
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing'));
+  });
+
+  it('adds no history entry when Agents is open as a delete goes through', async () => {
+    const own = '?scope=prod-orders%2Forder-processing';
+    const router = renderAgentsPage(`/agents${own}`);
+    await screen.findByRole('button', { name: 'Use inherited config' });
+    fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }));
+    await waitFor(() => expect(router.state.location.search).toBe(`${own}&tab=agents`));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use inherited config' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
+    expect(await screen.findByText(/This scope has no config of its own/)).toBeInTheDocument();
+
+    void router.navigate(-1);
+    await waitFor(() => expect(router.state.location.search).toBe(own));
+  });
+
+  it('opens the Agents tab after an apply when mounted under a basename', async () => {
+    const router = renderAgentsPage('/ui/agents?scope=prod-billing', NO_POLL_MS, { basename: '/ui' });
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing&tab=agents'));
+    expect(router.state.location.pathname).toBe('/ui/agents');
   });
 
   it('says that the config changed when the scope it inherits from was saved', async () => {
@@ -717,7 +770,7 @@ describe('leaving with unsaved changes', () => {
   });
 
   it('asks before opening another scope when an edit undoes an apply on its way', async () => {
-    const release = holdApplies();
+    const release = holdWrites('put');
     const router = renderAgentsPage('/agents?scope=prod-billing');
     await toggleRecording();
     fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
@@ -731,9 +784,10 @@ describe('leaving with unsaved changes', () => {
     release();
   });
 
-  it('keeps the question about leaving open when an apply goes through meanwhile', async () => {
-    const release = holdApplies();
+  it('keeps the question about leaving open and refreshes agents when an apply goes through meanwhile', async () => {
+    const release = holdWrites('put');
     const router = renderAgentsPage('/agents?scope=prod-billing');
+    expect(await screen.findByText('4 applied')).toBeInTheDocument();
     await toggleRecording();
     fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
     await toggleRecording();
@@ -742,10 +796,138 @@ describe('leaving with unsaved changes', () => {
 
     release();
     expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(await screen.findByText('4 pending')).toBeInTheDocument();
     expect(router.state.location.search).toBe('?scope=prod-billing');
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing%2Fbilling-core'));
+  });
+
+  it('keeps a blocked navigation intact when an apply answers before the leave dialog renders', async () => {
+    const release = holdWrites('put');
+    const router = renderAgentsPage('/agents?scope=prod-billing');
+    await toggleRecording();
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+    await toggleRecording();
+
+    // The router blocks the move before React commits the blocked state.
+    void router.navigate('/agents?scope=prod-billing%2Fbilling-core');
+    release();
+
+    const dialog = await leaveDialog();
+    expect(await screen.findByText('revision 15')).toBeInTheDocument();
+    expect(router.state.location.search).toBe('?scope=prod-billing');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing%2Fbilling-core'));
+  });
+
+  it('keeps the pending destination when a delete goes through while the leave dialog is open', async () => {
+    const release = holdWrites('delete');
+    const router = renderAgentsPage('/agents?scope=prod-orders%2Forder-processing');
+    await toggleRecording();
+    fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
+    fireEvent.click(option(await openScopeList(), 'prod-billing'));
+    const dialog = await leaveDialog();
+
+    release();
+    expect(await screen.findByText(/This scope has no config of its own/)).toBeInTheDocument();
+    expect(router.state.location.search).toBe('?scope=prod-orders%2Forder-processing');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(router.state.location.search).toBe('?scope=prod-billing'));
+  });
+
+  it('stays on Calls when a delete finishes after the user leaves the page', async () => {
+    const release = holdWrites('delete');
+    let answered = false;
+    server.events.on('response:mocked', ({ request }) => {
+      if (request.method === 'DELETE') answered = true;
+    });
+    const router = createMemoryRouter(
+      [
+        {
+          path: '*',
+          element: (
+            <Routes>
+              <Route path="/agents" element={<AgentsPage pollIntervalMs={NO_POLL_MS} />} />
+              <Route path="/calls" element={<div>Calls screen</div>} />
+            </Routes>
+          ),
+        },
+      ],
+      { initialEntries: ['/agents?scope=prod-orders%2Forder-processing'] },
+    );
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <AntdApp>
+          <RouterProvider router={router} />
+        </AntdApp>
+      </ConfigProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
+
+    void router.navigate('/calls');
+    expect(await screen.findByText('Calls screen')).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(answered).toBe(true));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(router.state.location.pathname).toBe('/calls');
+    expect(router.state.location.search).toBe('');
+    expect(screen.getByText('Calls screen')).toBeInTheDocument();
+  });
+
+  it('stays on Calls after Back and "Discard changes" while an apply is on its way', async () => {
+    const release = holdWrites('put');
+    let answered = false;
+    server.events.on('response:mocked', ({ request }) => {
+      if (request.method === 'PUT') answered = true;
+    });
+    window.history.replaceState(null, '', '/calls');
+    const router = createBrowserRouter([
+      {
+        path: '*',
+        element: (
+          <Routes>
+            <Route path="/agents" element={<AgentsPage pollIntervalMs={NO_POLL_MS} />} />
+            <Route path="/calls" element={<div>Calls screen</div>} />
+          </Routes>
+        ),
+      },
+    ]);
+    try {
+      render(
+        <ConfigProvider theme={{ token: { motion: false } }}>
+          <AntdApp>
+            <RouterProvider router={router} />
+          </AntdApp>
+        </ConfigProvider>,
+      );
+      expect(await screen.findByText('Calls screen')).toBeInTheDocument();
+      await act(async () => {
+        await router.navigate('/agents?scope=prod-billing');
+      });
+      await toggleRecording();
+      fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+
+      void router.navigate(-1);
+      fireEvent.click(within(await leaveDialog()).getByRole('button', { name: 'Discard changes' }));
+      expect(await screen.findByText('Calls screen')).toBeInTheDocument();
+
+      release();
+      await waitFor(() => expect(answered).toBe(true));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+      expect(router.state.location.pathname).toBe('/calls');
+      expect(router.state.location.search).toBe('');
+      expect(window.location.pathname).toBe('/calls');
+    } finally {
+      router.dispose();
+      window.history.replaceState(null, '', '/');
+    }
   });
 
   it('asks before leaving for another screen', async () => {

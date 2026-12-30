@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { HttpResponse, http } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -276,5 +277,83 @@ describe('useConfigEditor', () => {
     expect(applied).toBe(false);
     expect(result.current.error).toBeNull();
     expect(result.current.conflict).toBe(false);
+  });
+
+  it('resolves an apply to false when the hook unmounts before the answer arrives', async () => {
+    const put = holdWrites('put');
+    const { result, unmount } = await loadedEditor('prod-billing');
+    const loaded = result.current.settings;
+    if (loaded === null) throw new Error('the settings did not load');
+    act(() => result.current.editSettings({ ...loaded, enabled: false }));
+
+    let applying: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      applying = result.current.apply();
+    });
+    unmount();
+
+    put.release();
+    let applied: boolean | undefined;
+    await act(async () => {
+      applied = await applying;
+    });
+    expect(applied).toBe(false);
+  });
+
+  it('resolves a delete to false when the hook unmounts before the answer arrives', async () => {
+    const del = holdWrites('delete');
+    const { result, unmount } = await loadedEditor('prod-orders/order-processing');
+
+    let reverting: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      reverting = result.current.revertToInherited();
+    });
+    unmount();
+
+    del.release();
+    let reverted: boolean | undefined;
+    await act(async () => {
+      reverted = await reverting;
+    });
+    expect(reverted).toBe(false);
+  });
+
+  it('resolves a failing write to false when the hook unmounts before the answer arrives', async () => {
+    const put = holdWrites('put', 503);
+    const { result, unmount } = await loadedEditor('prod-billing');
+    const loaded = result.current.settings;
+    if (loaded === null) throw new Error('the settings did not load');
+    act(() => result.current.editSettings({ ...loaded, enabled: false }));
+
+    let applying: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      applying = result.current.apply();
+    });
+    unmount();
+
+    put.release();
+    let applied: boolean | undefined;
+    await act(async () => {
+      applied = await applying;
+    });
+    expect(applied).toBe(false);
+  });
+
+  it('completes an apply under StrictMode', async () => {
+    const hook = renderHook(({ id }) => useConfigEditor(id), {
+      initialProps: { id: 'prod-billing' },
+      wrapper: StrictMode,
+    });
+    await waitFor(() => expect(hook.result.current.config.kind).toBe('ready'));
+    const loaded = hook.result.current.settings;
+    if (loaded === null) throw new Error('the settings did not load');
+    act(() => hook.result.current.editSettings({ ...loaded, enabled: false }));
+
+    let applied: boolean | undefined;
+    await act(async () => {
+      applied = await hook.result.current.apply();
+    });
+    expect(applied).toBe(true);
+    expect(hook.result.current.config).toMatchObject({ kind: 'ready', data: { revision: 15 } });
   });
 });
