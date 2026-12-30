@@ -626,6 +626,86 @@ func TestMinioClient_RemoveObjectsMetrics(t *testing.T) {
 		assert.Equal(t, opCounts{requests: 1, objects: 1001, errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
 	})
 
+	t.Run("unsolicited Error in batch 1 does not fail key deleted in batch 2", func(t *testing.T) {
+		var batch atomic.Int32
+		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/xml")
+			if batch.Add(1) == 1 {
+				var b strings.Builder
+				b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
+				for i := range 1000 {
+					b.WriteString(`<Deleted><Key>k-` + strconv.Itoa(i) + `</Key></Deleted>`)
+				}
+				// Unsolicited error for batch 2's key inside batch 1.
+				b.WriteString(`<Error><Key>k-1000</Key><Code>AccessDenied</Code><Message>Access Denied</Message></Error></DeleteResult>`)
+				_, _ = io.WriteString(w, b.String())
+				return
+			}
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Deleted><Key>k-1000</Key></Deleted>
+  <Deleted><Key>k-1001</Key></Deleted>
+</DeleteResult>`)
+		})
+		objs := make([]*minio.ObjectInfo, 1002)
+		for i := range objs {
+			objs[i] = &minio.ObjectInfo{Key: "k-" + strconv.Itoa(i)}
+		}
+		before := readCounts(t, reg, OperationRemoveMany)
+		errs := mc.RemoveObjects(context.Background(), objs)
+		assert.Equal(t, int32(2), batch.Load())
+		assert.Empty(t, errs)
+		assert.Equal(t, opCounts{requests: 1, objects: 1002}, readCounts(t, reg, OperationRemoveMany).minus(before))
+	})
+
+	t.Run("cancelled after batch 1 records removed count and skips batch 2", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var batch atomic.Int32
+		_, srv := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/xml")
+			if batch.Add(1) == 1 {
+				var b strings.Builder
+				b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
+				for i := range 1000 {
+					b.WriteString(`<Deleted><Key>k-` + strconv.Itoa(i) + `</Key></Deleted>`)
+				}
+				b.WriteString(`</DeleteResult>`)
+				_, _ = io.WriteString(w, b.String())
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+		c, err := minio.New(strings.TrimPrefix(srv.URL, "http://"), &minio.Options{
+			Creds:  credentials.NewStaticV4("access", "secret", ""),
+			Region: "us-east-1",
+			Transport: &cancelOnCloseTransport{
+				base: srv.Client().Transport,
+				onClose: func(req *http.Request) {
+					if req.Method == http.MethodPost && req.URL.Query().Has("delete") {
+						cancel()
+					}
+				},
+			},
+		})
+		require.NoError(t, err)
+		mc := &MinioClient{Client: c, Params: Params{BucketName: testBucket}}
+
+		objs := make([]*minio.ObjectInfo, 1002)
+		for i := range objs {
+			objs[i] = &minio.ObjectInfo{Key: "k-" + strconv.Itoa(i)}
+		}
+		before := readCounts(t, reg, OperationRemoveMany)
+		errs := mc.RemoveObjects(ctx, objs)
+		assert.Equal(t, int32(1), batch.Load())
+		assert.Len(t, errs, 2)
+		assert.ErrorIs(t, errs["k-1000"], context.Canceled)
+		assert.ErrorIs(t, errs["k-1001"], context.Canceled)
+		assert.Equal(t, opCounts{requests: 1, objects: 1000}, readCounts(t, reg, OperationRemoveMany).minus(before))
+	})
+
 	t.Run("empty 200 DeleteResult records one error and fails every key", func(t *testing.T) {
 		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)

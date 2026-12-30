@@ -210,16 +210,22 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 		for res := range resultCh {
 			target := deleteTarget{key: res.ObjectName, versionID: res.ObjectVersionID}
 			if res.Err != nil {
-				if res.ObjectName == "" && batchReqErr == nil {
-					batchReqErr = res.Err
-				}
-				if res.ObjectName != "" && pending[target] > 0 {
+				if res.ObjectName == "" {
+					if batchReqErr == nil {
+						batchReqErr = res.Err
+					}
+					log.Error(ctx, res.Err, "[%s] couldn't remove objects", bucketName)
+					errs[""] = res.Err
+					if firstErr == nil {
+						firstErr = res.Err
+					}
+				} else if pending[target] > 0 {
 					pending[target]--
-				}
-				log.Error(ctx, res.Err, "[%s] couldn't remove object [%s]", bucketName, res.ObjectName)
-				errs[res.ObjectName] = res.Err
-				if firstErr == nil {
-					firstErr = res.Err
+					log.Error(ctx, res.Err, "[%s] couldn't remove object [%s]", bucketName, res.ObjectName)
+					errs[res.ObjectName] = res.Err
+					if firstErr == nil {
+						firstErr = res.Err
+					}
 				}
 			} else if pending[target] > 0 {
 				pending[target]--
