@@ -15,15 +15,8 @@ import (
 	"github.com/Netcracker/qubership-profiler-agent/diagtools/log"
 )
 
-var (
-	isTest = false
-)
-
 func propFile(fileName string) string {
-	if isTest {
-		return filepath.FromSlash(fileName)
-	}
-	return filepath.Join(DefaultNcProfilerFolder, "properties", fileName)
+	return filepath.Join(DiagFolder(), "properties", fileName)
 }
 
 func readFullFile(filePath string) (body []byte, err error) {
@@ -34,8 +27,17 @@ func readFullFile(filePath string) (body []byte, err error) {
 	return body, err
 }
 
+// getProperty reports whether propertyName is enabled. The environment variable wins over the value that the bootstrap
+// cached from consul, the config server, or ZooKeeper, in the same order as get_option_value in diag-lib.sh.
+// A property that neither source sets is enabled.
 func getProperty(ctx context.Context, propertyName string) bool {
-	// Check file first
+	if envVal := os.Getenv(propertyName); envVal != "" {
+		val, err := strconv.ParseBool(envVal)
+		if err == nil {
+			return val
+		}
+		log.Errorf(ctx, err, "Error while parsing environment variable %s", propertyName)
+	}
 	if fileVal, fileErr := readFullFile(propFile(propertyName)); fileErr == nil {
 		if fileVal, fileErr := strconv.ParseBool(string(fileVal)); fileErr == nil {
 			return fileVal
@@ -45,11 +47,6 @@ func getProperty(ctx context.Context, propertyName string) bool {
 	} else {
 		log.Debugf(ctx, "Error while reading value from file %s", propertyName)
 	}
-	// Then check environment variable
-	if val, err := strconv.ParseBool(os.Getenv(propertyName)); err == nil {
-		return val
-	}
-	// ENABLED by default
 	return true
 }
 
@@ -236,12 +233,15 @@ func IdpUrl() (idpUrl string, err error) {
 	return
 }
 
+// DiagFolder returns the folder that the agent writes to at runtime: NC_DIAGNOSTIC_FOLDER, or the legacy
+// PROFILER_FOLDER, or /app/ncdiag. A blank variable counts as unset.
 func DiagFolder() string {
-	diagFolder, found := os.LookupEnv(NcDiagnosticFolder)
-	if !found {
-		diagFolder = DefaultNcProfilerFolder
+	for _, name := range []string{NcDiagnosticFolder, NcProfilerFolder} {
+		if folder := os.Getenv(name); strings.TrimSpace(folder) != "" {
+			return folder
+		}
 	}
-	return diagFolder
+	return DefaultNcProfilerFolder
 }
 
 func LogFolder() string {

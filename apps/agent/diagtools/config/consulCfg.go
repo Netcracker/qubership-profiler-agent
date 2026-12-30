@@ -63,7 +63,9 @@ func (consulCfg *ConsulCfg) ExportConfig(ctx context.Context) (err error) {
 		configValue, errProp := consulCfg.configFromConsul(property)
 		if errProp == nil {
 			log.Infof(ctx, "successfully read property from Consul: '%s'='%s'", property, configValue)
-			err = consulCfg.saveFile(ctx, property, configValue)
+			if errWrt := consulCfg.saveFile(ctx, property, configValue); errWrt != nil {
+				err = errors.Join(err, errWrt)
+			}
 		} else {
 			log.Errorf(ctx, errProp, "failed to get property '%s' from Consul ", property)
 		}

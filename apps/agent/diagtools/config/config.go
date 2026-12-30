@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/Netcracker/qubership-profiler-agent/diagtools/constants"
 	"github.com/Netcracker/qubership-profiler-agent/diagtools/log"
@@ -89,21 +90,51 @@ func (config *Config) MoveEscConfigFile(ctx context.Context, filename string, ne
 	}
 
 	if lines >= 2 {
-		diagFolder, found := os.LookupEnv(constants.NcDiagnosticFolder)
-		if found {
-			newPath := filepath.Join(diagFolder, newFilename)
-			err = os.Rename(escConfigFile, newPath)
-			if err != nil {
-				log.Errorf(ctx, err, "failed to move file from %s to %s", escConfigFile, newPath)
-			}
-		} else {
-			log.Errorf(ctx, err, "env variable %s is to be set", constants.NcDiagnosticFolder)
+		newPath := filepath.Join(constants.DiagFolder(), newFilename)
+		err = moveFile(escConfigFile, newPath)
+		if err != nil {
+			log.Errorf(ctx, err, "failed to move file from %s to %s", escConfigFile, newPath)
 		}
 	} else {
 		log.Infof(ctx, "configuration for %s is not set", escConfigFile)
 	}
 
 	return
+}
+
+// moveFile moves a file, also to another filesystem, such as a volume mounted at config/. When the
+// content cannot be written, the file at the destination stays as it was.
+func moveFile(from string, to string) error {
+	err := os.Rename(from, to)
+	if !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(to, data); err != nil {
+		return err
+	}
+	return os.Remove(from)
+}
+
+// writeFileAtomic writes data to a sibling temporary file and renames it onto to, so a failed
+// write leaves any existing file at to intact and removes the temporary file.
+func writeFileAtomic(to string, data []byte) error {
+	// The agent loads every *.xml in its config folders, so the temporary file uses a .tmp suffix.
+	tmp, err := os.CreateTemp(filepath.Dir(to), filepath.Base(to)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if err = errors.Join(err, tmp.Chmod(0644), tmp.Close()); err == nil {
+		err = os.Rename(tmp.Name(), to)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
+	}
+	return nil
 }
 
 func (config *Config) getServiceInfo(ctx context.Context) (err error) {
@@ -137,7 +168,7 @@ func (config *Config) saveFile(ctx context.Context, property string, val []byte)
 	log.Infof(ctx, "actual value for property '%s' : %v", property, string(val))
 
 	target := config.propFile(property)
-	err := os.WriteFile(target, val, 0644)
+	err := writeFileAtomic(target, val)
 	if err != nil {
 		log.Errorf(ctx, err, "failed to write property to file '%s/%s'", config.TargetFolder, property)
 	}

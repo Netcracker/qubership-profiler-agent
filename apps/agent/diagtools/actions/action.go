@@ -238,46 +238,13 @@ func (action *Action) GetPodName(ctx context.Context) (err error) {
 	return err
 }
 
+// getPodName reads the name that the agent reported to the collector, or takes the host name before the agent connects.
 func (action *Action) getPodName() (err error) {
-	var podName []byte
-	folder, found := os.LookupEnv(constants.NcDiagnosticFolder)
-	if !found {
-		folder, found = os.LookupEnv(constants.NcProfilerFolder)
-		if !found {
-			podName, err = os.ReadFile(constants.DefaultPodNameFilePath)
-			if err != nil {
-				action.PodName, err = os.Hostname()
-				if err != nil {
-					return
-				}
-			} else {
-				action.PodName = string(podName)
-			}
-
-		} else {
-			filename := filepath.Join(folder, constants.DefaultPodNameFile)
-			podName, err = os.ReadFile(filename)
-			if err != nil {
-				action.PodName, err = os.Hostname()
-				if err != nil {
-					return
-				}
-			} else {
-				action.PodName = string(podName)
-			}
-		}
-	} else {
-		filename := filepath.Join(folder, constants.DefaultPodNameFile)
-		podName, err = os.ReadFile(filename)
-		if err != nil {
-			action.PodName, err = os.Hostname()
-			if err != nil {
-				return
-			}
-		} else {
-			action.PodName = strings.TrimSpace(string(podName))
-		}
+	podName, err := os.ReadFile(filepath.Join(constants.DiagFolder(), constants.DefaultPodNameFile))
+	if err != nil {
+		action.PodName, err = os.Hostname()
+		return err
 	}
-
-	return
+	action.PodName = strings.TrimSpace(string(podName))
+	return nil
 }

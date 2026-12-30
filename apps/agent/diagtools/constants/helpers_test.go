@@ -3,6 +3,7 @@ package constants
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,7 +18,6 @@ var (
 
 func init() {
 	log.SetupTestLogger()
-	isTest = true
 }
 
 func TestParseByteSize(t *testing.T) {
@@ -77,31 +77,6 @@ func TestPendingMaxBytes(t *testing.T) {
 	assert.Equal(t, DefaultDiagnosticPendingMaxBytes, PendingMaxBytes(testCtx))
 }
 
-func saveFile(property string, val []byte) error {
-	if val == nil {
-		return nil
-	}
-	if len(val) == 0 {
-
-		return nil
-	}
-	target := propFile(property)
-	err := os.WriteFile(target, val, 0644)
-	if err != nil {
-		log.Errorf(testCtx, err, "failed to save file")
-	}
-	return err
-}
-
-func deleteFile(property string) error {
-	target := propFile(property)
-	err := os.Remove(target)
-	if err != nil {
-		log.Errorf(testCtx, err, "failed to delete file")
-	}
-	return err
-}
-
 func TestIsDcdEnabled(t *testing.T) {
 	assert.True(t, IsDcdEnabled())
 
@@ -131,45 +106,44 @@ func TestIsLongListeningEnabled(t *testing.T) {
 }
 
 func TestIsThreadDumpEnabled(t *testing.T) {
-	assert.True(t, IsThreadDumpEnabled(testCtx))
-
-	os.Setenv("NC_DIAGNOSTIC_THREADDUMP_ENABLED", "true")
-	assert.True(t, IsThreadDumpEnabled(testCtx))
-
-	os.Setenv("NC_DIAGNOSTIC_THREADDUMP_ENABLED", "false")
-	assert.False(t, IsThreadDumpEnabled(testCtx))
-
-	os.Setenv(NcDiagThreadDumpEnabled, "true")
-	saveFile("NC_DIAGNOSTIC_THREADDUMP_ENABLED", []byte("true"))
-	assert.True(t, IsThreadDumpEnabled(testCtx))
-
-	saveFile("NC_DIAGNOSTIC_THREADDUMP_ENABLED", []byte("false"))
-	assert.False(t, IsThreadDumpEnabled(testCtx))
-
-	deleteFile("NC_DIAGNOSTIC_THREADDUMP_ENABLED")
-	assert.True(t, IsThreadDumpEnabled(testCtx))
-	assert.Equal(t, "NC_DIAGNOSTIC_THREADDUMP_ENABLED", NcDiagThreadDumpEnabled)
+	assertEnvironmentWinsOverStoredSetting(t, "NC_DIAGNOSTIC_THREADDUMP_ENABLED", IsThreadDumpEnabled)
 }
 
 func TestIsTopDumpEnabled(t *testing.T) {
-	assert.True(t, IsTopDumpEnabled(testCtx))
+	assertEnvironmentWinsOverStoredSetting(t, "NC_DIAGNOSTIC_TOP_ENABLED", IsTopDumpEnabled)
+}
 
-	os.Setenv("NC_DIAGNOSTIC_TOP_ENABLED", "true")
-	assert.True(t, IsTopDumpEnabled(testCtx))
+func TestIsGcLogEnabled(t *testing.T) {
+	assertEnvironmentWinsOverStoredSetting(t, "NC_DIAGNOSTIC_GC_ENABLED", IsGcLogEnabled)
+}
 
-	os.Setenv("NC_DIAGNOSTIC_TOP_ENABLED", "false")
-	assert.False(t, IsTopDumpEnabled(testCtx))
-
-	saveFile("NC_DIAGNOSTIC_TOP_ENABLED", []byte("true"))
-	assert.True(t, IsTopDumpEnabled(testCtx))
-
-	saveFile("NC_DIAGNOSTIC_TOP_ENABLED", []byte("false"))
-	assert.False(t, IsTopDumpEnabled(testCtx))
-
-	deleteFile("NC_DIAGNOSTIC_TOP_ENABLED")
-	os.Setenv(NcDiagTopEnabled, "true")
-	assert.True(t, IsTopDumpEnabled(testCtx))
-	assert.Equal(t, "NC_DIAGNOSTIC_TOP_ENABLED", NcDiagTopEnabled)
+func assertEnvironmentWinsOverStoredSetting(t *testing.T, property string, isEnabled func(context.Context) bool) {
+	t.Helper()
+	cases := []struct {
+		name   string
+		env    string
+		stored string
+		want   bool
+	}{
+		{"neither is set", "", "", true},
+		{"only the environment disables", "false", "", false},
+		{"only the stored setting disables", "", "false", false},
+		{"the environment disables what the stored setting enables", "false", "true", false},
+		{"the environment enables what the stored setting disables", "true", "false", true},
+		{"an environment value that is not a boolean is skipped", "maybe", "false", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			folder := t.TempDir()
+			t.Setenv(NcDiagnosticFolder, folder)
+			t.Setenv(property, c.env)
+			if c.stored != "" {
+				assert.NoError(t, os.Mkdir(filepath.Join(folder, "properties"), 0o755))
+				assert.NoError(t, os.WriteFile(filepath.Join(folder, "properties", property), []byte(c.stored), 0o644))
+			}
+			assert.Equal(t, c.want, isEnabled(testCtx), "env %q, stored %q", c.env, c.stored)
+		})
+	}
 }
 
 func TestIsZookeeperEnabled(t *testing.T) {
@@ -301,9 +275,25 @@ func TestIdpUrl(t *testing.T) {
 }
 
 func TestDiagFolder(t *testing.T) {
-	assert.Equal(t, "/app/ncdiag", DiagFolder())
-	os.Setenv("NC_DIAGNOSTIC_FOLDER", "/app/ncdiag/test")
-	assert.Equal(t, "/app/ncdiag/test", DiagFolder())
+	cases := []struct {
+		name     string
+		folder   string
+		profiler string
+		want     string
+	}{
+		{"neither is set", "", "", "/app/ncdiag"},
+		{"only the legacy variable is set", "", "/data", "/data"},
+		{"the legacy variable is shadowed", "/runtime", "/data", "/runtime"},
+		{"a blank value counts as unset", " ", "/data", "/data"},
+		{"both are blank", " ", " ", "/app/ncdiag"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("NC_DIAGNOSTIC_FOLDER", c.folder)
+			t.Setenv("PROFILER_FOLDER", c.profiler)
+			assert.Equal(t, c.want, DiagFolder())
+		})
+	}
 }
 
 func TestScanInterval(t *testing.T) {

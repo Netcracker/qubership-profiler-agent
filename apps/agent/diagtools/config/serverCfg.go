@@ -65,7 +65,9 @@ func (serverCfg *ServerCfg) ExportConfig(ctx context.Context) (err error) {
 		}
 		stringValue := value.(string)
 		log.Infof(ctx, "successfully read property from Config Server: '%s'='%s'", property, value)
-		err = serverCfg.saveFile(ctx, property, []byte(stringValue))
+		if errWrt := serverCfg.saveFile(ctx, property, []byte(stringValue)); errWrt != nil {
+			err = errors.Join(err, errWrt)
+		}
 	}
 
 	return

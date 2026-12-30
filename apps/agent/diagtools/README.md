@@ -23,7 +23,9 @@ Supported features:
   - "dump" subcommand is responsible for collecting java thread dump (`jstack -l "{{.Pid}}"`) and
     CPU usage for java pid (`top -Hb -p{{.Pid}} -oTIME+ -d60 -n1`)
     NC_DIAGNOSTIC_THREADDUMP_ENABLED and NC_DIAGNOSTIC_TOP_ENABLED is responsible for turning on/off collecting
-    data. If environment variable is absent it is treated as on.
+    data. If the environment variable is absent, empty, or not a boolean, the value from consul, the config server,
+    or ZooKeeper applies. Without either, collecting is on. NC_DIAGNOSTIC_GC_ENABLED controls GC logs in
+    `diagtools schedule` the same way.
 
 - `diagtools scan /tmp/diagnostic/*.hprof* ./core* ./hs_err*`
   - "scan" subcommand is responsible for finding files matching patterns, zipping (if necessary) ".hprof" and
@@ -36,10 +38,10 @@ Supported features:
     Interval can be changed via DIAGNOSTIC_DUMP_INTERVAL(default 1m), DIAGNOSTIC_SCAN_INTERVAL(default 3m) and
     KEEP_LOGS_INTERVAL(default 2 days) environment variables.
 
-- `diagtools zkConfig "${NC_DIAGNOSTIC_FOLDER}/zkproperties" esc.config NC_DIAGNOSTIC_ESC_ENABLED ...`
-  - "zkConfig" subcommand is responsible for changing nc-diagnostic-agent settings in case when ZOOKEEPER_ENABLED=true
-    The first parameter is a path to zookeeper property file.
-    The second and further ones are the zookeeper properties which are to be changed.
+- `diagtools zkCfg "${NC_DIAGNOSTIC_FOLDER}/properties" esc.config NC_DIAGNOSTIC_ESC_ENABLED ...`
+  - "zkCfg" subcommand reads nc-diagnostic-agent settings from ZooKeeper when ZOOKEEPER_ENABLED=true.
+    The first parameter is the folder where it saves each setting as a file.
+    The second and further ones are the ZooKeeper properties to read.
 
 Building from source:
 
@@ -58,7 +60,8 @@ Building from source:
 
 Environment variables used by tool:
 
-- NC_DIAGNOSTIC_FOLDER path - to diagnostic folder. Default is `/tmp/diagnostic`.
+- NC_DIAGNOSTIC_FOLDER - path to the folder the agent writes at runtime: `properties/`, `pod.name`, the lock file.
+  Default is `/app/ncdiag`.
 - NC_DIAGNOSTIC_LOGS_FOLDER - path to logs. Default is `/tmp/diagnostic/log`.
 - LOG_FILE_SIZE - size of log file in MB. Default is 1.
 - LOG_FILE_BACKUPS - number of log file backups. Default is 5.
@@ -70,7 +73,8 @@ Environment variables used by tool:
 - DIAGNOSTIC_DUMP_INTERVAL - dump interval used in case of schedule. Default is 1 minute. Support go Duration format.
 - DIAGNOSTIC_SCAN_INTERVAL - scan interval used in case of schedule. Default is 1 minutes. Support go Duration format.
 - NC_DIAGNOSTIC_AGENT_SERVICE - diagnostic agent service name. Default is `nc-diagnostic-agent`.
-- PROFILER_FOLDER -path to profiler folder. Default is `/app/diag`
+- PROFILER_FOLDER - legacy name of NC_DIAGNOSTIC_FOLDER. diag-bootstrap.sh and diagtools use it when
+  NC_DIAGNOSTIC_FOLDER is unset.
 - ZOOKEEPER_ENABLED - used to check if zookeeper enabled. Default is false.
 - CLOUD_NAMESPACE - contains actual microservice namespace. Can't be empty.
 - MICROSERVICE_NAME - contains actual microservice name. Can't be empty.
