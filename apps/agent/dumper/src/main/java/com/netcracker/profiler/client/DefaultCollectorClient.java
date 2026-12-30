@@ -360,24 +360,13 @@ public class DefaultCollectorClient implements DumperCollectorClient {
     private boolean dispatchCommand(UUID id, String command) {
         log.info("Executing command {}: {}", id, command);
         try {
-            String execCommand = null;
-            String diagtoolsFolder = diagtoolsFolder(System.getenv());
-            if (diagtoolsFolder == null) {
+            if (diagtoolsFolder(System.getenv()) == null) {
                 log.warn("Command {} requires environment variable NC_DIAGNOSTIC_HOME or NC_DIAGNOSTIC_FOLDER that points to the folder with diagtools", command);
                 return false;
             }
-
-            if ("heap".equals(command)) {
-                log.info("run heap request");
-                execCommand = diagtoolsFolder + "/diagtools heap";
-            } else if ("td".equals(command)) {
-                log.info("run td request");
-                execCommand = diagtoolsFolder + "/diagtools dump";
-            } else if ("top".equals(command)) {
-                log.info("run top request");
-                execCommand = diagtoolsFolder + "/diagtools dump";
-            }
+            String execCommand = diagtoolsCommand(System.getenv(), command);
             if (execCommand != null) {
+                log.info("run {} request", command);
                 runningCommands.put(id, Runtime.getRuntime().exec(execCommand));
                 return true;
             }
@@ -385,6 +374,27 @@ public class DefaultCollectorClient implements DumperCollectorClient {
             log.error("Failed to execute command {}: {}", id, command, t);
         }
         return false;
+    }
+
+    /**
+     * Returns the command line that serves a collector command, or {@code null} when the command is unknown or
+     * {@link #diagtoolsFolder(Map)} finds no folder.
+     *
+     * @param command heap, td or top
+     */
+    static String diagtoolsCommand(Map<String, String> env, String command) {
+        String folder = diagtoolsFolder(env);
+        if (folder == null) {
+            return null;
+        }
+        if ("heap".equals(command)) {
+            return folder + "/diagtools heap";
+        }
+        // "diagtools dump" collects both the thread dump and the top output
+        if ("td".equals(command) || "top".equals(command)) {
+            return folder + "/diagtools dump";
+        }
+        return null;
     }
 
     /**
