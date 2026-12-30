@@ -42,28 +42,62 @@ and its Role grants the pod deletes and the scale updates.
 **Start from a steady baseline.** A stand redeploy (collector env change, topology switch) rolls every collector
 through WAL recovery, and the re-seal burst that follows looks exactly like backlog growth to the run's own
 detectors — a t7-s3-slow attempt died on `pending-parquet-growth` twelve minutes into its baseline, before the
-toxics even engaged. After any redeploy, wait until `pending_parquet_bytes` is back to its near-zero sawtooth and
-the WAL band is flat before starting the runner; the drain typically takes 5–15 minutes on the accelerated
-timers.
+toxics even engaged. Apply the stand beforehand with the same environment and `--state-values-set` overrides that
+`svt-run` will pass, then wait until `pending_parquet_bytes` is back to its near-zero sawtooth and the WAL band is
+flat before starting the runner (typically 5–15 minutes on the accelerated timers). When the environment and overrides
+match, the `helmfile apply` inside `svt-run` changes no backend pod.
 
 1. Give the spec a `checker:` block with every source enabled plus the fault log and the target-to-pod mapping
-   (the scrape-gap allowance is scoped to mapped targets only, `checker.md`). The runner starts the checker after
-   preflight and stops it when the hold ends:
+   (the scrape-gap allowance is scoped to mapped targets only, `checker.md`). The Job replaces `endpoints:` only and
+   passes `checker:` arguments as written, so a spec run via `make svt-run` must use in-cluster service addresses:
 
    ```yaml
    checker:
+     - -targets=http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-1.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-2.profiler-backend-collector-headless.profiler-load.svc:8081/metrics
+     - -query-url=http://profiler-backend-query.profiler-load.svc:8080
      - -faults-log=$RUN_DIR/faults.jsonl
-     - -target-pods=http://localhost:8081/metrics=profiler-backend-collector-0,http://localhost:8082/metrics=profiler-backend-collector-1
-     # ... the sources of checker.md
+     - -target-pods=http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081/metrics=profiler-backend-collector-0,http://profiler-backend-collector-1.profiler-backend-collector-headless.profiler-load.svc:8081/metrics=profiler-backend-collector-1,http://profiler-backend-collector-2.profiler-backend-collector-headless.profiler-load.svc:8081/metrics=profiler-backend-collector-2
+     # ... the remaining sources and accelerated timers from checker.md / soak-runs.md
    ```
 
-2. Start the run with the fault spec (`make svt-run SPEC=...`, or `go run ./runner` from a laptop). Preflight takes
-   the stand Lease, reverts anything a dead run left in the ConfigMap `load-active-faults`, and verifies the
-   workload fingerprint before the first scale.
+   For a laptop run over port-forwards (`go run ./runner`), use the `localhost` URLs instead (for example
+   `http://localhost:8081/metrics=profiler-backend-collector-0,...` and `-query-url=http://localhost:8080`).
+
+2. Start the run with the matching environment and stand overrides so `svt-run`'s `helmfile apply` keeps the fault
+   stand intact:
+
+   ```bash
+   cd tools/load-generator
+   # T5 (reconnect-storm, restart, crashloop):
+   make svt-run SPEC=specs/t5-restart.yaml ENV=local-soak RUN_IMAGE=qubership-profiler-load-generator:dev
+   # T7 S3 outage (keeps the 256 MiB pending-upload budget):
+   make svt-run SPEC=specs/t7-s3-outage.yaml ENV=local-soak \
+     STAND_SET=profiler.collector.extraEnv.PROFILER_PENDING_UPLOAD_MAX_BYTES=268435456 \
+     RUN_IMAGE=qubership-profiler-load-generator:dev
+   # T7 small PV (keeps the 256 MiB segment staging budget):
+   make svt-run SPEC=specs/t7-small-pv.yaml ENV=local-soak \
+     STAND_SET=profiler.collector.chunksStagingMaxBytes=268435456 \
+     RUN_IMAGE=qubership-profiler-load-generator:dev
+   # T7 toxics (t7-s3-slow, t7-agent-net):
+   make svt-run SPEC=specs/t7-s3-slow.yaml ENV=local-faults RUN_IMAGE=qubership-profiler-load-generator:dev
+   ```
+
+   From a laptop against port-forwards, build the local checker binary first and pass `RUNNER_CHECKER_BIN`, `-testid`
+   (matching the k6 release's `k6.testid`), and `-namespace profiler-load` ([run-orchestration.md](run-orchestration.md),
+   "Runner CLI"):
+
+   ```bash
+   make build
+   RUNNER_CHECKER_BIN=./bin/checker go run ./runner -spec /tmp/fault.yaml -testid <id> -namespace profiler-load
+   ```
+
+   Preflight takes the stand Lease, reverts anything a dead run left in the ConfigMap `load-active-faults`, and
+   verifies the workload fingerprint before the first scale.
 
 3. After the run: `result.json` verdict and checker exit code, `faults.jsonl` timeline (per-injection `readyAt`
    for crashloops), `steps.jsonl`, the expected/unexpected report in `checker.log`, dashboards over the fault
-   windows.
+   windows. To abort a running fault Job safely, delete the Job with `--cascade=foreground --wait` before
+   `helm uninstall` ([deploy/README.md](../deploy/README.md)).
 
 A crashed or SIGKILL-ed runner cannot leave the stand faulted: the next preflight (or a manual
 `go run ./runner -revert-faults -namespace profiler-load`) restores scaled-down replicas and deletes leftover toxics.

@@ -242,12 +242,14 @@ securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
 
 ### 8.2 Runner Job
 
-- `command: [runner, -spec, /run/spec.yaml]`. The ConfigMap mounts at `/run`.
+- `command: [runner, -spec, /etc/load-run/spec/spec.yaml, -testid, <testid>, -helm-values, /etc/load-run/spec/values-snapshot.yaml]`.
+  The ConfigMap mounts at `/etc/load-run/spec`.
 - Endpoints come from in-cluster service DNS: the k6 Service, `vmsingle-k8s.<monitoring>`, and the collector's
   internal port through the headless Service. They replace the spec's `endpoints:` block, which names a laptop's
   port-forwards; the block stays for laptop runs.
-- `make svt-run` passes the backend release's values (`helm get values --all`) to the Job, which archives them as
-  `values-snapshot.yaml` in place of the spec's `helmValues` file.
+- `make svt-run` passes the backend release's values (`helm get values --all`, with plaintext S3 credentials stripped
+  by `runner sanitize-values`) to the Job, which archives them as `values-snapshot.yaml` in place of the spec's
+  `helmValues` file.
 - The runner substitutes `$TESTID` in detector, context, and guard queries, so specs stop repeating the test ID.
 - `images:` becomes optional. The runner records the image digests from the running pods' `containerStatuses`
   `imageID` and refuses the run if the spec pins a digest that differs.
@@ -256,10 +258,11 @@ securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
   fails the run. This replaces the manual "stop the checker when the runner exits" step and removes the post-run
   false positives that step guards against. The checker inherits the `PROFILER_RETENTION_*` values of the stand's
   pods, so marker TTLs follow the stand's retention. The runner's artifact store reads `ARTIFACTS_S3_*`, so the
-  checker's `S3_*` stay free for the backend's bucket; the chart's `checkerEnv` sets them for `-s3`.
+  checker's `S3_*` stay free for the backend's bucket; the chart's `checkerS3` sets them for `-s3` (on by default),
+  and `checkerEnv` adds overrides or extra variables.
 - RBAC (namespaced Role): pods `get`/`list`/`watch`/`delete`; `deployments/scale` and
-  `statefulsets/scale` `get`/`update`/`patch`; Leases and ConfigMaps `get`/`create`/`update`/`delete`.
-  Nothing cluster-scoped.
+  `statefulsets/scale` `get`/`update`/`patch`; Leases `get`/`create`/`update`/`delete`; ConfigMaps
+  `get`/`create`/`update`. Nothing cluster-scoped.
 - The runner bounds itself by the spec (preflight, each level and profiling hold at its maximum, plus 15 minutes)
   and cancels the run past it, which still scales the fleet to 0, reverts faults, and releases the Lease. The Job's
   `activeDeadlineSeconds` stays a backstop for a runner that hangs outside that bound; `make svt-run` sets it and the
@@ -271,7 +274,7 @@ securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
 | --- | --- | --- |
 | Stand lock | `runs/.stand-lock` file, TTL 90 s | Lease `load-stand`, `holderIdentity = <testid>/<attempt>`, same TTL and renew cadence |
 | Active faults | `runs/.active-faults/<testid>.json` | ConfigMap `load-active-faults`, one key per test ID |
-| Artifacts | `runs/<started>-<name>/` on the laptop | written to an `emptyDir`, synced to `s3://load-runs/<started>-<name>/` after every step and at exit |
+| Artifacts | `runs/<started>-<name>/` on the laptop | written to an `emptyDir`, synced to `s3://load-runs/<testid>/<started>-<name>/` after every step and at exit |
 
 The Lease and the ConfigMap are the only backend: laptop mode reaches them through kubeconfig, so there is one
 implementation and one recovery path. Recovery runs only under the Lease: preflight reverts every entry, an earlier
@@ -297,7 +300,7 @@ make -C tools/load-generator stand-up ENV=local
 
 # SVT run on the current kube context
 make -C tools/load-generator svt-run SPEC=specs/t2-bytes.yaml ENV=local
-make -C tools/load-generator fetch-run TESTID=t2-bytes-20261215T120000Z
+make -C tools/load-generator fetch-run TESTID=t2-bytes-20261215t120000z
 ```
 
 The compose service sits behind `profiles: [load]`, so `docker compose up` and `make smoke` are unaffected. It runs

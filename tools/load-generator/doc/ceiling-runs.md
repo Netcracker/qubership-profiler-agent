@@ -62,7 +62,8 @@ other axes from it by changing only the workload block:
 cd tools/load-generator
 cp specs/t2-bytes.yaml /tmp/run.yaml   # set images (digests), values snapshot, levels
 make svt-run SPEC=/tmp/run.yaml ENV=cluster STAND_SET=profiler.collector.replicas=1
-# or, from a laptop: go run ./runner -spec /tmp/run.yaml -namespace profiler-load
+# or, from a laptop (matching k6.testid on the k6 release):
+# go run ./runner -spec /tmp/run.yaml -testid <id> -namespace profiler-load
 ```
 
 The run directory (`runs/<ts>-t2-bytes/`) holds the frozen spec, `steps.jsonl`, the exported series, the CPU/heap/
@@ -104,6 +105,6 @@ the runner to dedicated nodes and size it with several CPUs before trusting any 
    svt-run` applies it from the spec).
 2. Images pinned by digest in the spec; Helm values snapshot saved next to it.
 3. `make svt-run SPEC=...` (`STAND_SET=profiler.collector.replicas=1` on `cluster`), or port-forwards up and
-   `go run ./runner -spec ... -namespace profiler-load`.
+   `go run ./runner -spec ... -testid <id> -namespace profiler-load` (matching `k6.testid` on the k6 release).
 4. After the run: `result.json` verdict, `steps.jsonl` sanity (confirmed timestamps, generator shares), dashboards
    (`k6-load-generator`, `profiler-ingest`, `profiler-backpressure`, `profiler-pipeline`) over the run window.

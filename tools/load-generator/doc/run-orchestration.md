@@ -279,12 +279,16 @@ stand namespace in preflight (`holderIdentity` is `<testid>/<attempt>`, a random
 runner under the same test ID included, and so does an update that loses a race to another starting runner. Only the
 holder runs recovery, so it reverts every registry entry: none belongs to a live run, and an entry under the run's own
 test ID was left by an earlier attempt that died. `-revert-faults` takes the Lease the same way and refuses while a
-run holds it. A runner that cannot renew for 60 s, or finds the Lease held by someone else, stops the run: past 90 s
-another runner may take the stand. It still reverts its own faults but leaves the k6 fleet alone, which may belong to
-the new holder. `make svt-run` checks the Lease (`runner stand-free`) before it applies the stand, so a second run
-does not reconfigure the fleet under a live one; the check and the apply are not atomic, and the runner's own Lease
-stays the guarantee. The Lease and the ConfigMap are reached through kubeconfig from a laptop and through the service
-account from the runner Job, so both kinds of run share one lock and one registry.
+run holds it. A runner that cannot renew for 60 s, or finds the Lease held by someone else, stops the run: past 90 s another
+runner may take the stand. Before scaling the fleet to 0 or reverting faults and updating the fault registry, cleanup
+reads the Lease fresh (checking elapsed wall-clock time against the 90 s TTL): it leaves the fleet alone when another
+live holder owns the stand or the Lease is unreadable past the TTL, and it skips fault reverts and registry updates
+when another holder (live or expired) is named in the Lease or the Lease is unreadable past the TTL, because the
+successor's preflight recovery owns stale faults. `make svt-run` and `make stand-up` check the Lease
+(`runner stand-free`) before applying the stand, so a second run or stand redeploy does not reconfigure the fleet
+under a live run; the check and the apply are not atomic, and the runner's own Lease stays the guarantee. The Lease
+and the ConfigMap are reached through kubeconfig from a laptop and through the service account from the runner Job,
+so both kinds of run share one lock and one registry.
 
 **Detectors during faults.** The spec's `expects` list is the single mechanism for expected failures. The checker
 maps it to scoped allowances (`doc/checker.md`); the runner applies the same windows to its own detectors — a
@@ -315,9 +319,9 @@ backend's `S3_*`), the runner also copies the directory to that bucket (`load-ru
 `<testid>/<started-UTC>-<name>/` after every step and at exit, uploading only the files that changed. The prefix
 keeps the supervised checker's `S3_*` for the backend's own bucket. The upload after a step is best effort: a
 failure is logged, the run goes on, and the next sync retries what is missing, so a lost pod loses the steps since
-the last successful sync. The final sync, after the run has scaled the fleet down and released the stand, has no
-retry: its failure fails the runner. `make fetch-run TESTID=<id>` copies a run back into
-`runs/`.
+the last successful sync. The final sync, after the run has scaled the fleet down and released the stand, retries
+transient store errors with a short wait up to `syncTimeout` (2 minutes) before failing the runner.
+`make fetch-run TESTID=<id>` copies a run back into `runs/`.
 
 A spec image pinned by digest (`images.backend: profiler-backend@sha256:...`) must appear in `images.json`, or the
 run is refused; entries without a digest are labels.
@@ -338,20 +342,33 @@ reported, because past that point the harness measures the generator, not the co
 ## Runner CLI
 
 In the cluster, `make svt-run SPEC=specs/<name>.yaml ENV=<env>` does everything (`deploy/README.md`): it applies
-the stand with the spec's workload and a fresh test ID, installs a Job of `charts/load-run` that runs the runner with
-the spec and the backend release's values (`helm get values --all`, archived as `values-snapshot.yaml`), and follows
-the Job until it ends. The Job's environment points the runner at the stand's services and replaces the spec's
-`endpoints:`, which name a laptop's port-forwards. `STAND_SET` carries stand values the run needs (`STAND_SET=
-profiler.collector.replicas=1` for a ceiling run on `cluster`), and `SVT_HOURS` (default 30) bounds the k6 fleet's
-`DURATION` and the Job deadline; raise it for a soak longer than a day. The runner's log lives only in its pod, and
-the Job and its pod are deleted 7 days after the run ends (`ttlSecondsAfterFinished` of the chart), whatever happens
-to the release. Save the log before that with `kubectl -n profiler-load logs job/load-run-<test ID>`. After
-`make fetch-run`, `helm uninstall load-run-<test ID> -n profiler-load` removes the release.
+the stand with the spec's workload and a fresh test ID, strips plaintext S3 credentials from the backend release's
+values (`helm get values --all | runner sanitize-values`, archived as `values-snapshot.yaml`), installs a Job of
+`charts/load-run` that runs the runner, and follows the Job until it ends. The Job's environment points the runner
+at the stand's services and replaces the spec's `endpoints:`, which name a laptop's port-forwards. `STAND_SET`
+carries stand values the run needs (`STAND_SET=profiler.collector.replicas=1` for a ceiling run on `cluster`),
+`RUN_VALUES` (a values file) and `RUN_SET` (`--set` overrides) pass extra values such as `checkerEnv`, `checkerS3`,
+or `endpoints` to `charts/load-run`, and `SVT_HOURS` (default 30) bounds the k6 fleet's `DURATION` and the Job
+deadline; raise it for a soak longer than a day. The runner's log lives only in its pod, and the Job and its pod are
+deleted 7 days after the run ends (`ttlSecondsAfterFinished` of the chart), whatever happens to the release. Save the
+log before that with `kubectl -n profiler-load logs job/load-run-<test ID>`. To abort a running Job safely so its
+Role stays intact while it scales down k6 and reverts faults, run
+`kubectl -n profiler-load delete job load-run-<test ID> --cascade=foreground --wait` before
+`helm uninstall load-run-<test ID> -n profiler-load`. After `make fetch-run`,
+`helm uninstall load-run-<test ID> -n profiler-load` removes the finished release.
 
 From a laptop, against port-forwards (`doc/ceiling-runs.md` lists them):
 
 ```bash
 go run ./tools/load-generator/runner -spec t2-bytes.yaml -testid t2-bytes-20261215t120000z -namespace profiler-load
+```
+
+For a laptop run whose spec includes a `checker:` block, build the local checker binary first and point
+`RUNNER_CHECKER_BIN` at it (or put `checker` on `PATH`):
+
+```bash
+make -C tools/load-generator build
+RUNNER_CHECKER_BIN=./bin/checker go run ./runner -spec /tmp/run.yaml -testid <id> -namespace profiler-load
 ```
 
 - `-testid` replaces `run.testid`. Every query of the spec may write `$TESTID` for it.
@@ -373,11 +390,13 @@ aborted (`invalid` step, endpoint failure, spec error, a run cut short by its bo
 did not reach the bucket.
 
 **Checker.** A spec's `checker:` block is the argument list of `checker` (`doc/checker.md`); `$TESTID` and
-`$RUN_DIR` expand in it. The runner starts the checker after preflight and stops it with SIGINT as soon as the last
-hold ends, before the profiling holds, so the checker never judges the drained stand. Its exit code lands in
+`$RUN_DIR` expand in it. The runner starts the checker after preflight, stops the hold as soon as the checker exits
+early, and otherwise stops the checker with SIGINT as soon as the last hold ends, before fault reverts finish and
+before the profiling holds, so the checker never judges a reverting or drained stand. Its exit code lands in
 `result.json`; a violation (exit 1), a checker that could not judge (any other non-zero code), or a checker that
 exited before the runner stopped it (`exitedEarly`: part of the hold went unchecked) makes the run `invalid`. The
 checker inherits the runner's environment plus the `PROFILER_RETENTION_*` values the stand's pods run with, so it
 judges marker TTLs by the stand's retention (an accelerated soak shrinks them to minutes); the runner's own
 environment wins. In the Job, `checkerS3` of `charts/load-run` sets the backend's `S3_*` for `-s3`, with the
-credentials of the artifacts Secret, and `checkerEnv` adds what neither the stand nor `checkerS3` provides.
+credentials of the artifacts Secret, and `checkerEnv` (set via `RUN_VALUES` or `RUN_SET`) adds what neither the stand
+nor `checkerS3` provides.

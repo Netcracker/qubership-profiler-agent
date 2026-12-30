@@ -25,8 +25,9 @@ the run as `saturated` with the reason named.
 ```bash
 cd tools/load-generator
 make svt-run SPEC=specs/t1-contract.yaml ENV=cluster STAND_SET=profiler.collector.replicas=3
-# or, after the port-forwards: helmfile -e cluster apply --state-values-set profiler.collector.replicas=3, then
-# go run ./runner -spec specs/t1-contract.yaml -namespace profiler-load
+# or, after the port-forwards:
+# helmfile -e cluster apply --state-values-set profiler.collector.replicas=3,k6.testid=<id>
+# go run ./runner -spec specs/t1-contract.yaml -testid <id> -namespace profiler-load
 ```
 
 `svt-run` applies the stand itself, so stand values go through `STAND_SET`: a separate `helmfile apply` before it
@@ -76,12 +77,42 @@ seal → upload → janitor eviction → maintain compaction → TTL deletion se
 The overlay keeps the un-enforced invariant `hot_retention ≥ time_bucket + grace + overlap_margin`
 (3m ≥ 1m + 10s + 1m) — breaking it gaps hot reads.
 
-Run it:
+Run it in the cluster with `make svt-run` (put the checker arguments into the spec's `checker:` block using
+in-cluster service URLs, because the Job cannot reach `localhost` port-forwards):
+
+```yaml
+checker:
+  - -targets=http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-1.profiler-backend-collector-headless.profiler-load.svc:8081/metrics,http://profiler-backend-collector-2.profiler-backend-collector-headless.profiler-load.svc:8081/metrics
+  - -warmup=5m
+  - -window=30m
+  - -max-hot-lag=7m
+  - -max-scrape-gap=8
+  - -s3
+  - -s3-interval=1m
+  - -time-bucket=1m
+  - -time-bucket-grace=10s
+  - -seal-check-interval=5s
+  - -upload-check-interval=10s
+  - -maintain-check-interval=1m
+  - -compaction-min-age=3m
+  - -compaction-delete-grace=1m
+  - -query-url=http://profiler-backend-query.profiler-load.svc:8080
+  - -expect-ttl-deletion
+  - -kube-namespace=profiler-load
+  - -rss-limit-bytes=<collector limit from values>
+```
 
 ```bash
-cd tools/load-generator/deploy && helmfile -e local-soak apply
-# port-forwards: ceiling-runs.md, plus the query service for the checker probe
-cd .. && go run ./runner -spec specs/t4-soak-accelerated.yaml -namespace profiler-load &
+cd tools/load-generator
+make svt-run SPEC=/tmp/t4-soak-accelerated.yaml ENV=local-soak RUN_IMAGE=qubership-profiler-load-generator:dev
+```
+
+Or run it from a laptop over port-forwards (`ceiling-runs.md`, plus the query service on `:8080`), passing the same
+`-testid` that `k6.testid` carries on the k6 release:
+
+```bash
+cd tools/load-generator/deploy && helmfile -e local-soak apply --state-values-set k6.testid=<id>
+cd .. && go run ./runner -spec specs/t4-soak-accelerated.yaml -testid <id> -namespace profiler-load &
 go run ./checker \
   -targets http://localhost:8081/metrics,... \
   -warmup 5m -window 30m -max-hot-lag 7m \
@@ -98,9 +129,10 @@ marker TTLs (§8.7) read them. A checker the runner supervises gets them from th
 The checker must stop as soon as the hold ends. Two invariants presuppose a live feed — §8.7 freshness and the §8.5
 small-file trend — and turn meaningless once the generator scales to 0: a checker left running past the hold latches
 "no calls in the last N minutes" and drain-shaped share growth that are post-run artifacts, not findings. The phase-5
-step-0 re-run demonstrated exactly that tail. Put the checker arguments above into the spec's `checker:` block, one
-per item, and the runner stops it with SIGINT at the end of the hold (`run-orchestration.md`, "Runner CLI"); a
-checker started by hand needs the same SIGINT when the runner exits.
+step-0 re-run demonstrated exactly that tail. With a `checker:` block in the spec, the runner stops it with SIGINT as
+soon as the last hold ends ([run-orchestration.md](run-orchestration.md), "Runner CLI"; for a laptop run with a
+`checker:` block, build `bin/checker` with `make build` and set `RUNNER_CHECKER_BIN=./bin/checker`, using `localhost`
+targets in `checker:`). A checker started by hand needs the same SIGINT when the runner exits.
 
 The accelerated run cannot see slow leaks (plan §10); the real-timer 24–48 h soak stays mandatory on the cluster.
 
