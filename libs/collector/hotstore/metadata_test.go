@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sync"
@@ -427,4 +428,32 @@ func TestCallsPageDurationAboveTheInt32Maximum(t *testing.T) {
 		require.NoError(t, err, text)
 		assert.Len(t, page, want, text)
 	}
+}
+
+func TestHotWindowReadErrorNamesTheFailingSource(t *testing.T) {
+	storeWithOneCall := func(t *testing.T) (store *Store, bucket int64) {
+		store, err := Open(Config{DataDir: t.TempDir()})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = store.Close() })
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod", RestartTimeMs: janitorCallTs}
+		return store, seedSealedCall(t, store, key, janitorCallTs)
+	}
+
+	t.Run("partition file", func(t *testing.T) {
+		store, bucket := storeWithOneCall(t)
+		require.NoError(t, store.db.withPartition(bucket, func(db *gorm.DB) error {
+			return db.Exec(`DROP TABLE call_index`).Error
+		}))
+		_, _, err := store.HotWindowOldestMs()
+		// janitorCallTs is 2023-11-14T22:13:20Z, in the 5m bucket that starts at 22:10.
+		assert.ErrorContains(t, err, "read the oldest call in "+
+			filepath.Join(store.cfg.DataDir, "calls-20231114T221000Z.sqlite")+": ")
+	})
+
+	t.Run("partition catalog", func(t *testing.T) {
+		store, _ := storeWithOneCall(t)
+		require.NoError(t, store.db.meta.Exec(`ALTER TABLE call_partitions RENAME TO call_partitions_gone`).Error)
+		_, _, err := store.HotWindowOldestMs()
+		assert.ErrorContains(t, err, "list call partitions: ")
+	})
 }
