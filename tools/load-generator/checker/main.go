@@ -248,10 +248,16 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 	started := time.Now()
 	var lastS3 time.Time
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		now := time.Now()
 		pastWarmup := now.Sub(started) >= cfg.warmup
 
 		s, errs := scrapeAll(ctx, cfg.targets)
+		if ctx.Err() != nil {
+			return
+		}
 		for _, err := range errs {
 			fmt.Printf("%s scrape: %v\n", now.Format(time.RFC3339), err)
 		}
@@ -265,6 +271,9 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 		if cfg.lister != nil && now.Sub(lastS3) >= cfg.s3Interval {
 			lastS3 = now
 			objects, err := cfg.lister.List(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 			st.gaps.observe("s3", err == nil)
 			if err != nil {
 				fmt.Printf("%s s3 list: %v\n", now.Format(time.RFC3339), err)
@@ -277,6 +286,9 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 
 		if st.api != nil {
 			err := st.api.poll(ctx, now, pastWarmup)
+			if ctx.Err() != nil {
+				return
+			}
 			st.gaps.observe("query-api", err == nil)
 			if err != nil {
 				fmt.Printf("%s query probe: %v\n", now.Format(time.RFC3339), err)
@@ -285,6 +297,9 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 
 		if cfg.pods != nil {
 			pods, err := cfg.pods.list(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 			st.gaps.observe("kubernetes", err == nil)
 			if err != nil {
 				fmt.Printf("%s pod list: %v\n", now.Format(time.RFC3339), err)
