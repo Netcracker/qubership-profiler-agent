@@ -1,12 +1,15 @@
 package metrics
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/hotstore"
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/ingest"
 	"github.com/Netcracker/qubership-profiler-backend/libs/maintain"
 	"github.com/Netcracker/qubership-profiler-backend/libs/s3"
+	"github.com/Netcracker/qubership-profiler-backend/libs/tests/helpers/wire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -100,6 +103,82 @@ func TestRegisterCollectSeries(t *testing.T) {
 	for _, name := range []string{"profiler_janitor_segments_evicted_total", "profiler_janitor_evicted_bytes_total"} {
 		assert.ElementsMatch(t, []string{"zero_ref", "referenced", "owed_seal", "live"}, cases[name], "case labels of %s", name)
 	}
+}
+
+// TestCollectEvictionCountersReportPerCaseValues pins that both eviction
+// families expose exact numeric values across all eight (family, case) series
+// and accumulate across passes without swapping counts and bytes.
+func TestCollectEvictionCountersReportPerCaseValues(t *testing.T) {
+	ctx := context.Background()
+	store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 1})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+
+	reg := NewRegistry()
+	RegisterCollect(reg, store, nil)
+
+	pr, err := store.OpenPodRestart(hotstore.PodRestartKey{
+		Namespace: "ns", Service: "svc", PodName: "pod-ev", RestartTimeMs: 1,
+	})
+	require.NoError(t, err)
+
+	gatherEvictions := func() map[string]float64 {
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		got := map[string]float64{}
+		for _, mf := range families {
+			name := mf.GetName()
+			if name != "profiler_janitor_segments_evicted_total" && name != "profiler_janitor_evicted_bytes_total" {
+				continue
+			}
+			for _, m := range mf.GetMetric() {
+				for _, l := range m.GetLabel() {
+					if l.GetName() == "case" {
+						got[name+" "+l.GetValue()] = m.GetCounter().GetValue()
+					}
+				}
+			}
+		}
+		return got
+	}
+
+	evictOne := func(seq int) hotstore.JanitorStats {
+		valueBytes, _ := wire.ValueStream([]string{"SELECT 1"})
+		seg, err := pr.OpenSegment(hotstore.StreamSql, seq)
+		require.NoError(t, err)
+		_, err = seg.Write(valueBytes)
+		require.NoError(t, err)
+		require.NoError(t, pr.FinalizeSegment(seg))
+		stats, err := store.JanitorPass(ctx, time.Now().UnixMilli())
+		require.NoError(t, err)
+		require.EqualValues(t, 1, stats.SegmentsEvicted)
+		require.Greater(t, stats.EvictedBytes, int64(1))
+		return stats
+	}
+
+	stats1 := evictOne(1)
+	assert.Equal(t, map[string]float64{
+		"profiler_janitor_segments_evicted_total zero_ref":   0,
+		"profiler_janitor_segments_evicted_total referenced": 0,
+		"profiler_janitor_segments_evicted_total owed_seal":  0,
+		"profiler_janitor_segments_evicted_total live":       1,
+		"profiler_janitor_evicted_bytes_total zero_ref":      0,
+		"profiler_janitor_evicted_bytes_total referenced":    0,
+		"profiler_janitor_evicted_bytes_total owed_seal":     0,
+		"profiler_janitor_evicted_bytes_total live":          float64(stats1.EvictedBytes),
+	}, gatherEvictions())
+
+	stats2 := evictOne(2)
+	assert.Equal(t, map[string]float64{
+		"profiler_janitor_segments_evicted_total zero_ref":   0,
+		"profiler_janitor_segments_evicted_total referenced": 0,
+		"profiler_janitor_segments_evicted_total owed_seal":  0,
+		"profiler_janitor_segments_evicted_total live":       2,
+		"profiler_janitor_evicted_bytes_total zero_ref":      0,
+		"profiler_janitor_evicted_bytes_total referenced":    0,
+		"profiler_janitor_evicted_bytes_total owed_seal":     0,
+		"profiler_janitor_evicted_bytes_total live":          float64(stats1.EvictedBytes + stats2.EvictedBytes),
+	}, gatherEvictions())
 }
 
 // TestRegisterIngestSeries pins the ingest metric names, including the

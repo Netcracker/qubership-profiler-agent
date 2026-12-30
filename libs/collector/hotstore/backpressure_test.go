@@ -110,9 +110,12 @@ func TestBackpressureGateThresholds(t *testing.T) {
 	assert.Empty(t, out, "a refresh that leaves the seal gate engaged")
 
 	pathC := seedPendingParquet(t, store, key, 2, 400)
-	refresh()
+	out = log.CaptureAsString(refresh, true)
 	assert.True(t, store.SealPaused())
 	assert.True(t, store.IngestPaused(), "1000 ≥ the full budget stops accept")
+	assert.Equal(t, []string{
+		"ingest paused: the whole backlog (pending parquet, partitions, WALs) holds 1000 bytes, at or over PROFILER_PENDING_UPLOAD_MAX_BYTES=1000",
+	}, gateMessages(logLines(out, "WARNING", "backpressure:")), "output:\n%s", out)
 
 	parquetBytes, partitionBytes, budget := store.PendingUploadUsage()
 	assert.EqualValues(t, 1000, parquetBytes)
@@ -123,9 +126,13 @@ func TestBackpressureGateThresholds(t *testing.T) {
 	for _, p := range []string{pathA, pathB, pathC} {
 		require.NoError(t, store.db.MarkUploaded(p, now))
 	}
-	refresh()
+	out = log.CaptureAsString(refresh, true)
 	assert.False(t, store.SealPaused(), "confirmed uploads lift the gates")
 	assert.False(t, store.IngestPaused())
+	assert.Equal(t, []string{
+		"seal resumed: pending parquet holds 0 bytes, under 500 (half of PROFILER_PENDING_UPLOAD_MAX_BYTES=1000)",
+		"ingest resumed: the whole backlog (pending parquet, partitions, WALs) holds 0 bytes, under PROFILER_PENDING_UPLOAD_MAX_BYTES=1000",
+	}, gateMessages(logLines(out, "INFO", "backpressure:")), "output:\n%s", out)
 }
 
 // TestWalBytesCountTowardIngestGate pins the finding-4 fix: WAL files share

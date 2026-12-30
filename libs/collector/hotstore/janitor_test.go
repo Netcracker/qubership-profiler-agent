@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol/data"
 	"github.com/Netcracker/qubership-profiler-backend/libs/tests/helpers/wire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -603,11 +605,12 @@ func TestDiskBudgetSparesLivePodValueSegments(t *testing.T) {
 		"a later dedup reference must resolve against the protected segment")
 }
 
-// Evicting a live pod-restart's segment loses data, so the pass summary is a
-// WARNING and the eviction counts under EvictLive. The segment budget logs
-// one WARNING when a pass finds the segments over
-// PROFILER_CHUNKS_STAGING_MAX_BYTES and one INFO when a later pass finds them
-// within it; a pass that finds the state unchanged logs neither.
+// Evicting a live pod-restart's segment can lose data, so the pass summary is
+// a WARNING and the eviction counts under EvictLive. The segment budget logs
+// one WARNING when a pass enters over PROFILER_CHUNKS_STAGING_MAX_BYTES, logs
+// nothing on a consecutive over-budget pass, logs one INFO when a pass finds
+// segments within budget, and logs neither when unchanged or at the exact
+// budget boundary.
 func TestDiskBudgetLiveEvictionLogsTransitions(t *testing.T) {
 	ctx := log.SetLevel(context.Background(), log.INFO)
 	store, err := Open(Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 1})
@@ -615,14 +618,17 @@ func TestDiskBudgetLiveEvictionLogsTransitions(t *testing.T) {
 	defer func() { _ = store.Close() }()
 	pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-live", RestartTimeMs: janitorCallTs})
 	require.NoError(t, err)
-	valueBytes, _ := wire.ValueStream([]string{"SELECT * FROM dedup"})
-	seg, err := pr.OpenSegment(StreamSql, 1)
-	require.NoError(t, err)
-	_, err = seg.Write(valueBytes)
-	require.NoError(t, err)
-	require.NoError(t, pr.FinalizeSegment(seg))
-	info, err := os.Stat(filepath.Join(pr.dir, StreamSql, SegmentFileName(1)))
-	require.NoError(t, err)
+	writeFinalized := func(seq int) int64 {
+		valueBytes, _ := wire.ValueStream([]string{fmt.Sprintf("SELECT %d", seq)})
+		seg, err := pr.OpenSegment(StreamSql, seq)
+		require.NoError(t, err)
+		_, err = seg.Write(valueBytes)
+		require.NoError(t, err)
+		require.NoError(t, pr.FinalizeSegment(seg))
+		info, err := os.Stat(filepath.Join(pr.dir, StreamSql, SegmentFileName(seq)))
+		require.NoError(t, err)
+		return info.Size()
+	}
 	pass := func() (JanitorStats, string) {
 		var stats JanitorStats
 		out := log.CaptureAsString(func() {
@@ -633,15 +639,25 @@ func TestDiskBudgetLiveEvictionLogsTransitions(t *testing.T) {
 		return stats, out
 	}
 
+	size1 := writeFinalized(1)
 	stats, out := pass()
 	assert.Equal(t, [numEvictionCases]int64{EvictLive: 1}, stats.SegmentsEvictedByCase)
-	assert.Equal(t, [numEvictionCases]int64{EvictLive: info.Size()}, stats.EvictedBytesByCase)
+	assert.Equal(t, [numEvictionCases]int64{EvictLive: size1}, stats.EvictedBytesByCase)
 	assert.Len(t, logLines(out, "WARNING", "over PROFILER_CHUNKS_STAGING_MAX_BYTES=1"), 1, "output:\n%s", out)
 	summary := logLines(out, "WARNING", "janitor: evicted 1 segments under the disk budget")
 	if assert.Len(t, summary, 1, "output:\n%s", out) {
-		assert.Contains(t, summary[0], fmt.Sprintf("live 1 (%d bytes)", info.Size()))
+		assert.Contains(t, summary[0], fmt.Sprintf("live 1 (%d bytes)", size1))
 		assert.Contains(t, summary[0], "truncate calls")
 	}
+
+	// Second consecutive over-budget pass: no second budget WARNING, no recovery INFO.
+	size2 := writeFinalized(2)
+	stats, out = pass()
+	assert.Equal(t, [numEvictionCases]int64{EvictLive: 1}, stats.SegmentsEvictedByCase)
+	assert.Equal(t, [numEvictionCases]int64{EvictLive: size2}, stats.EvictedBytesByCase)
+	assert.Empty(t, logLines(out, "WARNING", "over PROFILER_CHUNKS_STAGING_MAX_BYTES"), "output:\n%s", out)
+	assert.Empty(t, logLines(out, "INFO", "within PROFILER_CHUNKS_STAGING_MAX_BYTES"), "output:\n%s", out)
+	assert.Len(t, logLines(out, "WARNING", "janitor: evicted 1 segments under the disk budget"), 1, "output:\n%s", out)
 
 	_, out = pass()
 	assert.Len(t, logLines(out, "INFO", "within PROFILER_CHUNKS_STAGING_MAX_BYTES=1"), 1, "output:\n%s", out)
@@ -651,9 +667,170 @@ func TestDiskBudgetLiveEvictionLogsTransitions(t *testing.T) {
 	assert.NotContains(t, out, "PROFILER_CHUNKS_STAGING_MAX_BYTES")
 }
 
-// JanitorCountersSnapshot returns a copy: a later pass does not change the
-// per-case eviction counts of a snapshot taken before it. Run with -race,
-// this also guards the Prometheus scrape against the janitor goroutine.
+// Evicting a segment of a closed pod-restart with unsealed calls counts under
+// EvictOwedSeal and writes a WARNING summary.
+func TestDiskBudgetOwedSealEvictionLogsWarning(t *testing.T) {
+	ctx := log.SetLevel(context.Background(), log.INFO)
+	store, err := Open(Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 1})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+
+	pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-owed", RestartTimeMs: janitorCallTs})
+	require.NoError(t, err)
+	require.NoError(t, pr.AppendCall(janitorCallTs, data.Call{
+		Method: 0, Duration: 10, ThreadName: "main", TraceFileIndex: 1,
+	}))
+	valueBytes, _ := wire.ValueStream([]string{"SELECT * FROM owed"})
+	seg, err := pr.OpenSegment(StreamSql, 1)
+	require.NoError(t, err)
+	_, err = seg.Write(valueBytes)
+	require.NoError(t, err)
+	require.NoError(t, pr.FinalizeSegment(seg))
+	info, err := os.Stat(filepath.Join(pr.dir, StreamSql, SegmentFileName(1)))
+	require.NoError(t, err)
+	require.NoError(t, pr.Close())
+
+	var stats JanitorStats
+	out := log.CaptureAsString(func() {
+		stats, err = store.JanitorPass(ctx, time.Now().UnixMilli())
+		require.NoError(t, err)
+	}, true)
+	assert.Equal(t, [numEvictionCases]int64{EvictOwedSeal: 1}, stats.SegmentsEvictedByCase)
+	assert.Equal(t, [numEvictionCases]int64{EvictOwedSeal: info.Size()}, stats.EvictedBytesByCase)
+	summary := logLines(out, "WARNING", "janitor: evicted 1 segments under the disk budget")
+	if assert.Len(t, summary, 1, "output:\n%s", out) {
+		assert.Contains(t, summary[0], fmt.Sprintf("owed_seal 1 (%d bytes)", info.Size()))
+	}
+}
+
+// Over-budget edge cases: an open-only pass logs no eviction summary; a total
+// exactly equal to the budget logs nothing; and a pass that errors mid-loop
+// still logs the summary for segments already evicted.
+func TestDiskBudgetEvictionEdgeCases(t *testing.T) {
+	ctx := log.SetLevel(context.Background(), log.INFO)
+
+	t.Run("over budget with only open segments logs no eviction summary", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 1})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-open", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		path := filepath.Join(store.cfg.DataDir, "open-seg.gz")
+		require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte{0xAB}, 100), 0o644))
+		require.NoError(t, store.db.UpsertSegment(key.String(), StreamTrace, 1, path, janitorCallTs))
+
+		var stats JanitorStats
+		out := log.CaptureAsString(func() {
+			stats, err = store.JanitorPass(ctx, janitorCallTs)
+			require.NoError(t, err)
+		}, true)
+		assert.Zero(t, stats.SegmentsEvicted)
+		assert.Len(t, logLines(out, "WARNING", "over PROFILER_CHUNKS_STAGING_MAX_BYTES=1"), 1, "output:\n%s", out)
+		assert.NotContains(t, out, "janitor: evicted")
+	})
+
+	t.Run("total equal to budget stays within budget and logs nothing", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 100})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-eq", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		require.NoError(t, store.db.ClosePodRestart(key, janitorCallTs))
+		path := filepath.Join(store.cfg.DataDir, "eq-seg.gz")
+		require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte{0xAB}, 100), 0o644))
+		require.NoError(t, store.db.UpsertSegment(key.String(), StreamTrace, 1, path, janitorCallTs))
+		require.NoError(t, store.db.FinalizeSegment(key.String(), StreamTrace, 1, 100, nil, nil))
+
+		var stats JanitorStats
+		out := log.CaptureAsString(func() {
+			stats, err = store.JanitorPass(ctx, janitorCallTs)
+			require.NoError(t, err)
+		}, true)
+		assert.Zero(t, stats.SegmentsEvicted)
+		assert.Empty(t, out)
+	})
+
+	t.Run("early error mid-eviction still logs summary for already evicted segments", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 1})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-err", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		for seq := 1; seq <= 3; seq++ {
+			path := filepath.Join(store.cfg.DataDir, fmt.Sprintf("seg-%06d.gz", seq))
+			require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte{0xAB}, 100), 0o644))
+			require.NoError(t, store.db.UpsertSegment(key.String(), StreamTrace, seq, path, int64(seq)))
+			require.NoError(t, store.db.FinalizeSegment(key.String(), StreamTrace, seq, 100, nil, nil))
+		}
+		require.NoError(t, store.db.meta.Exec(`CREATE TRIGGER boom BEFORE UPDATE ON segments
+			WHEN NEW.rolling_seq = 3 BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`).Error)
+
+		var stats JanitorStats
+		var passErr error
+		out := log.CaptureAsString(func() {
+			stats, passErr = store.JanitorPass(ctx, janitorCallTs)
+		}, true)
+		require.Error(t, passErr)
+		assert.Equal(t, [numEvictionCases]int64{EvictLive: 2}, stats.SegmentsEvictedByCase)
+		summary := logLines(out, "WARNING", "janitor: evicted 2 segments under the disk budget")
+		if assert.Len(t, summary, 1, "output:\n%s", out) {
+			assert.Contains(t, summary[0], "live 2 (200 bytes)")
+		}
+		bytesLeft, _ := store.SegmentsDiskUsage()
+		assert.EqualValues(t, 100, bytesLeft, "gauge reflects the 2 already evicted segments")
+	})
+}
+
+// Per-file seal and aged-parquet deletion records stay silent at INFO.
+func TestSealAndParquetDeletionAreDebugOnly(t *testing.T) {
+	ctx := log.SetLevel(context.Background(), log.INFO)
+
+	t.Run("deleted aged local parquet logs nothing at INFO", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir()})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-del", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		bucket := store.cfg.Bucket(janitorCallTs)
+		sealedPath := seedSealedFile(t, store, key, bucket, 0)
+		now := time.Now().UnixMilli()
+		require.NoError(t, store.db.MarkUploaded(sealedPath, now-30*minute))
+
+		var stats JanitorStats
+		out := log.CaptureAsString(func() {
+			stats, err = store.JanitorPass(ctx, now)
+			require.NoError(t, err)
+		}, true)
+		assert.EqualValues(t, 1, stats.ParquetDeleted)
+		assert.NotContains(t, out, "deleted local parquet")
+	})
+
+	t.Run("sealed parquet logs nothing at INFO", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir()})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-seal", RestartTimeMs: janitorCallTs})
+		require.NoError(t, err)
+		_, err = pr.AppendDictionaryWord("com.example.Svc.run")
+		require.NoError(t, err)
+		require.NoError(t, pr.AppendCall(janitorCallTs, data.Call{
+			Method: 0, Duration: 10, ThreadName: "main", TraceFileIndex: 1,
+		}))
+		bucket := store.cfg.Bucket(janitorCallTs)
+
+		var res SealResult
+		out := log.CaptureAsString(func() {
+			res, err = store.Seal(ctx, pr.Key, bucket)
+			require.NoError(t, err)
+		}, true)
+		assert.Len(t, res.Files, 1)
+		assert.NotContains(t, out, "sealed parquet/")
+	})
+}
+
+// JanitorCountersSnapshot returns a value copy under janitorMu: a later pass
+// does not mutate an earlier snapshot, and concurrent scrapes while janitor
+// passes run are race-free under -race.
 func TestJanitorCountersSnapshotIsACopy(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 150})
@@ -675,11 +852,30 @@ func TestJanitorCountersSnapshotIsACopy(t *testing.T) {
 	first := store.JanitorCountersSnapshot()
 	require.EqualValues(t, 1, first.SegmentsEvictedByCase[EvictZeroRef], "200 bytes over a 150 budget evict one segment")
 
-	seed(3)
-	_, err = store.JanitorPass(ctx, janitorCallTs)
-	require.NoError(t, err)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = store.JanitorCountersSnapshot()
+			}
+		}
+	}()
+	for seq := 3; seq <= 6; seq++ {
+		seed(seq)
+		_, err = store.JanitorPass(ctx, janitorCallTs)
+		require.NoError(t, err)
+	}
+	close(stop)
+	wg.Wait()
+
 	assert.EqualValues(t, 1, first.SegmentsEvictedByCase[EvictZeroRef], "the earlier snapshot")
-	assert.EqualValues(t, 2, store.JanitorCountersSnapshot().SegmentsEvictedByCase[EvictZeroRef], "a snapshot after the second pass")
+	assert.EqualValues(t, 5, store.JanitorCountersSnapshot().SegmentsEvictedByCase[EvictZeroRef], "a snapshot after the later passes")
 }
 
 // TestJanitorSweepsOrphanSealedParquet pins the finding-7 fix: a crash between

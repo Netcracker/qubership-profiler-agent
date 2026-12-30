@@ -147,6 +147,7 @@ func TestMemBudgetLogsTransitions(t *testing.T) {
 	warnings := logLines(out, "WARNING", "mem budget:")
 	if assert.Len(t, warnings, 1, "two passes over the budget; a live pod-restart is not evictable; output:\n%s", out) {
 		assert.Contains(t, warnings[0], "over PROFILER_MEM_BUDGET=1")
+		assert.Contains(t, warnings[0], "live connections or closed pod-restarts with unsealed calls hold the rest")
 	}
 
 	// Closing the pod-restart makes its dictionary evictable, so the next
@@ -155,6 +156,60 @@ func TestMemBudgetLogsTransitions(t *testing.T) {
 	out = pass() + pass()
 	assert.Len(t, logLines(out, "INFO", "within PROFILER_MEM_BUDGET=1"), 1, "output:\n%s", out)
 	assert.Empty(t, logLines(out, "WARNING", "PROFILER_MEM_BUDGET"), "output:\n%s", out)
+}
+
+// A footprint exactly equal to PROFILER_MEM_BUDGET stays within the budget and
+// logs nothing, and a closed pod-restart pinned by an unsealed call while the
+// seal gate holds names closed pod-restarts with unsealed calls in the WARNING.
+func TestMemBudgetBoundaryAndUnsealedClosedWarning(t *testing.T) {
+	ctx := log.SetLevel(context.Background(), log.INFO)
+
+	t.Run("footprint equal to budget logs nothing", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), MemBudgetBytes: 1 << 20})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		pr, err := store.OpenPodRestart(PodRestartKey{
+			Namespace: "ns", Service: "svc", PodName: "pod-eq", RestartTimeMs: 1})
+		require.NoError(t, err)
+		_, err = pr.AppendDictionaryWord("com.example.Svc.exact")
+		require.NoError(t, err)
+		store.cfg.MemBudgetBytes = pr.memFootprint()
+		require.Greater(t, store.cfg.MemBudgetBytes, int64(0))
+
+		out := log.CaptureAsString(func() {
+			_, err := store.JanitorPass(ctx, time.Now().UnixMilli())
+			require.NoError(t, err)
+		}, true)
+		assert.Empty(t, logLines(out, "WARNING", "mem budget:"), "output:\n%s", out)
+		assert.Empty(t, logLines(out, "INFO", "mem budget:"), "output:\n%s", out)
+	})
+
+	t.Run("closed pod-restart with unsealed call under seal gate logs accurate WARNING", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), MemBudgetBytes: 1})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		pr, err := store.OpenPodRestart(PodRestartKey{
+			Namespace: "ns", Service: "svc", PodName: "pod-closed-unsealed", RestartTimeMs: 1})
+		require.NoError(t, err)
+		require.NoError(t, pr.AppendCall(1_700_000_000_000, data.Call{
+			Method: 0, Duration: 10, ThreadName: "main",
+			TraceFileIndex: 1, BufferOffset: 0, RecordIndex: 0,
+		}))
+		pr.mu.Lock()
+		pr.chunks[7] = []ChunkRef{{RollingSeq: 1, Offset: 0, Length: 10}}
+		pr.mu.Unlock()
+		require.NoError(t, pr.Close())
+		store.sealPaused.Store(true)
+
+		out := log.CaptureAsString(func() {
+			_, err := store.JanitorPass(ctx, time.Now().UnixMilli())
+			require.NoError(t, err)
+		}, true)
+		warnings := logLines(out, "WARNING", "mem budget:")
+		if assert.Len(t, warnings, 1, "output:\n%s", out) {
+			assert.Contains(t, warnings[0], "live connections or closed pod-restarts with unsealed calls hold the rest")
+		}
+	})
 }
 
 // TestMemBudgetKeepsUnsealedChunkIndex pins the seal guard and the §6.1
