@@ -229,3 +229,60 @@ func (c *cancelOnCallLister) List(ctx context.Context) ([]s3Object, error) {
 	}
 	return nil, nil
 }
+
+func TestRunTimesOutStalledScrape(t *testing.T) {
+	origTimeout := scrapeTimeout
+	scrapeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { scrapeTimeout = origTimeout })
+
+	t.Run("stalled endpoint returns DeadlineExceeded while parent ctx stays active", func(t *testing.T) {
+		stalledSrv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		t.Cleanup(stalledSrv.Close)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_, err := scrape(ctx, stalledSrv.URL)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.NoError(t, ctx.Err(), "parent context must remain active when a single scrape times out")
+	})
+
+	t.Run("stalled endpoint latches target-available without blocking other targets", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		stalledSrv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		t.Cleanup(stalledSrv.Close)
+
+		var healthyCalls atomic.Int32
+		healthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if healthyCalls.Add(1) >= 2 {
+				cancel()
+				<-r.Context().Done()
+				return
+			}
+			_, _ = w.Write([]byte("up 1\n"))
+		}))
+		t.Cleanup(healthySrv.Close)
+
+		st := &state{metrics: newHistory(0, time.Minute), gaps: newGapTracker(0)}
+		invs := allInvariants(invariantConfig{maxScrapeGap: 0})
+		l := newLatch()
+
+		run(ctx, runConfig{
+			targets:  []string{stalledSrv.URL, healthySrv.URL},
+			interval: 5 * time.Millisecond,
+		}, st, invs, l)
+
+		require.Equal(t, int32(2), healthyCalls.Load(), "stalled scrape must time out so subsequent targets still run")
+		require.Equal(t, 1, l.unexpectedLen(), "stalled scrape must count as a failed poll instead of reporting a false pass")
+		for _, rec := range l.recs {
+			assert.Equal(t, "target-available", rec.invariant)
+			assert.Equal(t, stalledSrv.URL, rec.subject)
+		}
+	})
+}

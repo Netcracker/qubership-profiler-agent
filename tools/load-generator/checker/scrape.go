@@ -107,8 +107,15 @@ func scrapeAll(ctx context.Context, targets []string) (sample, []string, []error
 	return s, completed, errs
 }
 
+// scrapeTimeout bounds each /metrics scrape (connect, headers, and body read)
+// so a stalled target fails as a missed poll instead of blocking the poll loop
+// until shutdown. It is a variable so tests can shorten it.
+var scrapeTimeout = 10 * time.Second
+
 func scrape(ctx context.Context, url string) (metrics, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	reqCtx, cancel := context.WithTimeout(ctx, scrapeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}

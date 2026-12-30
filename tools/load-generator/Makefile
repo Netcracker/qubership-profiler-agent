@@ -160,7 +160,8 @@ svt-run:
 	cd deploy && helmfile -e $(ENV) apply \
 		--state-values-set 'spec=$(abspath $(SPEC)),k6.duration=$(SVT_HOURS)h' \
 		--state-values-set-string 'testid=$(SVT_TESTID)' \
-		$(if $(STAND_SET),--state-values-set '$(STAND_SET)')
+		$(if $(STAND_SET),--state-values-set '$(STAND_SET)') \
+		--state-values-set 'stand.namespace=$(STAND_NS)'
 	@set -e; raw=$$(mktemp "$${TMPDIR:-/tmp}/values-raw-XXXXXX"); snap=$$(mktemp "$${TMPDIR:-/tmp}/values-snapshot-XXXXXX"); trap 'rm -f "$$raw" "$$snap"' EXIT; \
 	helm get values $(BACKEND_REL) --all --namespace $(STAND_NS) -o yaml > "$$raw"; \
 	go run ./runner sanitize-values < "$$raw" > "$$snap"; rm -f "$$raw"; \
