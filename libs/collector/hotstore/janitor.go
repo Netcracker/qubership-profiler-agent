@@ -9,6 +9,7 @@ package hotstore
 
 import (
 	"context"
+	stderrors "errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -131,15 +132,17 @@ func (s *Store) JanitorPass(ctx context.Context, nowMs int64) (JanitorStats, err
 	if err := s.sweepOrphanParquet(ctx, nowMs, &stats); err != nil {
 		return stats, err
 	}
-	if err := s.enforceMemBudget(ctx, &stats); err != nil {
-		return stats, err
+	memErr := s.enforceMemBudget(ctx, &stats)
+	if memErr != nil && stats.MemPressureSeals == 0 {
+		return stats, memErr
 	}
 	if err := s.measureEvictedChunkRefs(); err != nil {
-		return stats, err
+		return stats, stderrors.Join(memErr, err)
 	}
 	// Everything above can change the pending backlog (dropped partitions,
-	// dropped quarantine rows), so the №2 gates recompute last.
-	return stats, s.refreshBackpressure(ctx)
+	// dropped quarantine rows, early memory-pressure seals), so the №2 gates
+	// recompute last even when enforceMemBudget also hit a sibling seal error.
+	return stats, stderrors.Join(memErr, s.refreshBackpressure(ctx))
 }
 
 // refreshBackpressure recomputes the №2 pending backlog — sealed parquet
@@ -327,15 +330,17 @@ func (s *Store) enforceMemBudget(ctx context.Context, stats *JanitorStats) error
 	if total > budget {
 		// Trigger 3: flush the oldest dirty bucket, then re-try the release —
 		// a chunk index an unsealed call pinned is now releasable.
-		sealedPods, err := s.sealOldestUnsealedBucket(ctx)
-		if err != nil {
-			return err
-		}
+		sealedPods, sealErr := s.sealOldestUnsealedBucket(ctx)
 		if sealedPods > 0 {
 			stats.MemPressureSeals += int64(sealedPods)
 			if err := release(); err != nil {
-				return err
+				s.inRamBytes.Store(total)
+				return stderrors.Join(sealErr, err)
 			}
+		}
+		if sealErr != nil {
+			s.inRamBytes.Store(total)
+			return sealErr
 		}
 	}
 	s.inRamBytes.Store(total)

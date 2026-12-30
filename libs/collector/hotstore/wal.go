@@ -2,6 +2,7 @@ package hotstore
 
 import (
 	"encoding/binary"
+	stderrors "errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -11,6 +12,12 @@ import (
 
 	"github.com/pkg/errors"
 )
+
+// errCorruptWal marks a WAL data or framing error — a missing or truncated
+// record, a torn length varint, an offset pointing at the footer, a CRC
+// mismatch, or an undecodable record body — as distinct from an OS or storage
+// I/O error such as EIO.
+var errCorruptWal = stderrors.New("corrupt wal")
 
 // Wal is an append-only write-ahead log per 01-write-contract.md §3.2-§3.3:
 // length-prefixed records, fsync every N records or T elapsed (whichever
@@ -159,7 +166,7 @@ func ReplayWal(path string, apply func(offset int64, body []byte) error) (clean 
 			}
 			stored := binary.BigEndian.Uint32(data[pos+n:])
 			if stored != crc {
-				return false, fmt.Errorf("wal %s: footer CRC mismatch: stored %08x, computed %08x", path, stored, crc)
+				return false, fmt.Errorf("%w: wal %s: footer CRC mismatch: stored %08x, computed %08x", errCorruptWal, path, stored, crc)
 			}
 			return true, nil
 		}
@@ -199,23 +206,32 @@ func ReadWalRecordAt(r io.ReaderAt, offset int64) (body []byte, read int64, err 
 	var hdr [binary.MaxVarintLen64]byte
 	hn, err := r.ReadAt(hdr[:], offset)
 	if hn == 0 && err != nil {
+		if stderrors.Is(err, io.EOF) {
+			return nil, 0, fmt.Errorf("%w: wal record at %d: %w", errCorruptWal, offset, err)
+		}
 		return nil, 0, errors.Wrapf(err, "wal record at %d", offset)
+	}
+	if err != nil && !stderrors.Is(err, io.EOF) {
+		return nil, int64(hn), errors.Wrapf(err, "wal record at %d", offset)
 	}
 	recLen, n := binary.Uvarint(hdr[:hn])
 	if n <= 0 {
-		return nil, int64(hn), errors.Errorf("wal record at %d: torn length varint", offset)
+		return nil, int64(hn), fmt.Errorf("%w: wal record at %d: torn length varint", errCorruptWal, offset)
 	}
 	if recLen == 0 {
-		return nil, int64(hn), errors.Errorf("wal record at %d: offset points at the footer", offset)
+		return nil, int64(hn), fmt.Errorf("%w: wal record at %d: offset points at the footer", errCorruptWal, offset)
 	}
 	buf := make([]byte, int(recLen)+4)
 	if _, err := io.ReadFull(io.NewSectionReader(r, offset+int64(n), int64(len(buf))), buf); err != nil {
-		return nil, int64(hn), errors.Wrapf(err, "wal record at %d: torn body", offset)
+		if stderrors.Is(err, io.EOF) || stderrors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, int64(hn), fmt.Errorf("%w: wal record at %d: torn body: %w", errCorruptWal, offset, err)
+		}
+		return nil, int64(hn), errors.Wrapf(err, "wal record at %d: read body", offset)
 	}
 	crc := crc32.Update(crc32.Checksum(hdr[:n], crc32.IEEETable), crc32.IEEETable, buf[:recLen])
 	if stored := binary.BigEndian.Uint32(buf[recLen:]); stored != crc {
-		return nil, int64(hn) + int64(len(buf)), errors.Errorf(
-			"wal record at %d: CRC mismatch: stored %08x, computed %08x", offset, stored, crc)
+		return nil, int64(hn) + int64(len(buf)), fmt.Errorf(
+			"%w: wal record at %d: CRC mismatch: stored %08x, computed %08x", errCorruptWal, offset, stored, crc)
 	}
 	return buf[:recLen], int64(hn) + int64(len(buf)), nil
 }
