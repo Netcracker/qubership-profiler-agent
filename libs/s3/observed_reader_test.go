@@ -167,3 +167,52 @@ func TestObservedReaderAt_ReadAfterCloseRecordsNothing(t *testing.T) {
 	assert.Equal(t, 10, n, "ReadAt after Close is still delegated")
 	assert.Equal(t, opCounts{}, readCounts(t, reg, OperationGet).minus(before))
 }
+
+type blockingReaderAt struct {
+	entered chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (r *blockingReaderAt) ReadAt([]byte, int64) (int, error) {
+	close(r.entered)
+	<-r.release
+	return 0, r.err
+}
+
+func TestObservedReaderAt_ConcurrentCloseDoesNotSuppressInFlightOutcome(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want opCounts
+	}{
+		{"S3 error", errors.New("503 slow down"), opCounts{errors: 1}},
+		{"NoSuchKey", minio.ErrorResponse{Code: "NoSuchKey", StatusCode: 404}, opCounts{requests: 1}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &blockingReaderAt{
+				entered: make(chan struct{}),
+				release: make(chan struct{}),
+				err:     c.err,
+			}
+			reg := newTestRegistry()
+			r := NewObservedReaderAt(context.Background(), fake, observedSize)
+			before := readCounts(t, reg, OperationGet)
+
+			done := make(chan readResult, 1)
+			go func() {
+				n, err := r.ReadAt(make([]byte, 10), 0)
+				done <- readResult{n: n, err: err}
+			}()
+
+			<-fake.entered
+			r.Close()
+			close(fake.release)
+
+			res := <-done
+			assert.Equal(t, readResult{n: 0, err: c.err}, res)
+			assert.Equal(t, c.want, readCounts(t, reg, OperationGet).minus(before))
+		})
+	}
+}

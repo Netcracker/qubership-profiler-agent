@@ -60,6 +60,16 @@ func (m *MinioClient) listObjects(ctx context.Context, prefix string) ([]*minio.
 func (m *MinioClient) GetObject(ctx context.Context, objectName, localPath string) error {
 	bucketName := m.Bucket()
 
+	startTime := time.Now()
+	opts := minio.GetObjectOptions{}
+	object, err := m.Client.GetObject(ctx, bucketName, objectName, opts)
+	if err != nil {
+		log.Error(ctx, err, "[%s] couldn't get object [%s]", bucketName, objectName)
+		ObserveResult(ctx, OperationGet, startTime, 0, err)
+		return err
+	}
+	defer object.Close()
+
 	if err := os.MkdirAll(localPath, 0700); err != nil && !os.IsExist(err) {
 		log.Error(ctx, err, "[%s] couldn't create local directory '%s'", bucketName, localPath)
 		return err
@@ -72,16 +82,7 @@ func (m *MinioClient) GetObject(ctx context.Context, objectName, localPath strin
 	}
 	defer localFile.Close()
 
-	startTime := time.Now()
-	opts := minio.GetObjectOptions{}
-	object, err := m.Client.GetObject(ctx, bucketName, objectName, opts)
-	if err != nil {
-		log.Error(ctx, err, "[%s] couldn't get object [%s]", bucketName, objectName)
-		ObserveResult(ctx, OperationGet, startTime, 0, err)
-		return err
-	}
-	defer object.Close()
-
+	startTime = time.Now()
 	if _, err = io.Copy(localFile, object); err != nil {
 		log.Error(ctx, err, "[%s] couldn't save local file '%s' for object [%s/%s]", bucketName, localFile, objectName)
 		var pathErr *os.PathError
@@ -206,7 +207,11 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 	case ctx.Err() != nil:
 		ObserveResult(ctx, OperationRemoveMany, startTime, 0, ctx.Err())
 	default:
-		ObserveResult(ctx, OperationRemoveMany, startTime, 0, nil)
+		noOutcomeErr := errors.New("bulk delete returned no object outcomes")
+		for _, obj := range objList {
+			errs[obj.Key] = noOutcomeErr
+		}
+		ObserveResult(ctx, OperationRemoveMany, startTime, 0, noOutcomeErr)
 	}
 
 	ts := time.Since(startTime)

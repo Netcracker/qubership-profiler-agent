@@ -26,8 +26,9 @@ type ObservedReaderAt struct {
 	r    io.ReaderAt
 	size int64
 
-	mu      sync.Mutex
-	stopped bool
+	mu     sync.Mutex
+	closed bool
+	failed bool
 }
 
 // NewObservedReaderAt wraps r, an object of size bytes opened under ctx.
@@ -49,30 +50,34 @@ func (o *ObservedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		ObserveResult(o.ctx, OperationGet, start, 0, nil)
 		return n, err
 	}
-	if o.stop() {
+	if o.markFailed() {
 		ObserveResult(o.ctx, OperationGet, start, 0, err)
 	}
 	return n, err
 }
 
-// Close stops recording. It does not close the wrapped reader.
+// Close stops future reads from recording without suppressing the outcome of
+// an in-flight read that already started. It does not close the wrapped reader.
 func (o *ObservedReaderAt) Close() {
-	_ = o.stop()
+	o.mu.Lock()
+	o.closed = true
+	o.mu.Unlock()
 }
 
 func (o *ObservedReaderAt) isStopped() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.stopped
+	return o.closed || o.failed
 }
 
-// stop reports whether this call stopped the reader, so that of two
-// concurrent reads failing with the same error only one records it.
-func (o *ObservedReaderAt) stop() bool {
+// markFailed reports whether this call is the first failure on this reader, so
+// that of two concurrent reads failing with the same error only one records it
+// while a concurrent Close cannot suppress an in-flight failure.
+func (o *ObservedReaderAt) markFailed() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	first := !o.stopped
-	o.stopped = true
+	first := !o.failed
+	o.failed = true
 	return first
 }
 

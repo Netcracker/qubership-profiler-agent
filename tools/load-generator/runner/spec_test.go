@@ -166,9 +166,10 @@ var (
 
 // Every label referenced on a cdt_minio_* query in the load-test specs and
 // dashboards must be a label those series carry (with operations spelled
-// [s3.OperationLabel]), and every operation matcher value must be one of the
-// exported operation constants. A legend line is checked with the query line
-// above it, since the legend names the label the query grouped by.
+// [s3.OperationLabel]), and every literal (`=` or `!=`) operation matcher
+// value must be one of the exported operation constants. A legend line is
+// checked with the query line above it, since the legend names the label the
+// query grouped by.
 func TestMinioQueriesUseMetricLabel(t *testing.T) {
 	var files []string
 	for _, pattern := range []string{"../specs/*.yaml", "../dashboards/*.json"} {

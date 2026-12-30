@@ -2,7 +2,6 @@ package s3
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -304,6 +303,24 @@ func TestMinioClient_GetObjectMetrics(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, opCounts{}, readCounts(t, reg, OperationGet).minus(before))
 	})
+
+	t.Run("invalid bucket fails before truncating an existing destination file", func(t *testing.T) {
+		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		mc.Params.BucketName = ""
+		dir := t.TempDir()
+		dest := filepath.Join(dir, "obj.bin")
+		require.NoError(t, os.WriteFile(dest, []byte("sentinel"), 0o600))
+
+		before := readCounts(t, reg, OperationGet)
+		err := mc.GetObject(context.Background(), "obj.bin", dir)
+		require.Error(t, err)
+		assert.Equal(t, opCounts{errors: 1}, readCounts(t, reg, OperationGet).minus(before))
+		got, readErr := os.ReadFile(dest)
+		require.NoError(t, readErr)
+		assert.Equal(t, "sentinel", string(got))
+	})
 }
 
 func TestMinioClient_PutObjectMetrics(t *testing.T) {
@@ -464,17 +481,32 @@ func TestMinioClient_RemoveObjectsMetrics(t *testing.T) {
 		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			w.Header().Set("Content-Type", "application/xml")
-			_, _ = io.WriteString(w, fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
 <DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
   <Deleted><Key>a</Key></Deleted>
   <Error><Key>b</Key><Code>AccessDenied</Code><Message>Access Denied</Message></Error>
-</DeleteResult>`))
+</DeleteResult>`)
 		})
 		before := readCounts(t, reg, OperationRemoveMany)
 		errs := mc.RemoveObjects(context.Background(), twoObjs)
 		assert.Len(t, errs, 1)
 		assert.Contains(t, errs, "b")
 		assert.Equal(t, opCounts{requests: 1, objects: 1, errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
+	})
+
+	t.Run("empty 200 DeleteResult records one error and fails every key", func(t *testing.T) {
+		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></DeleteResult>`)
+		})
+		before := readCounts(t, reg, OperationRemoveMany)
+		errs := mc.RemoveObjects(context.Background(), twoObjs)
+		assert.Len(t, errs, 2)
+		assert.Contains(t, errs, "a")
+		assert.Contains(t, errs, "b")
+		assert.Equal(t, opCounts{errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
 	})
 
 	t.Run("200 refusing every object records one error and no completed call", func(t *testing.T) {
