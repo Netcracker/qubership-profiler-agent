@@ -3,11 +3,12 @@ package com.netcracker.profiler.test.spring
 import com.github.dockerjava.api.exception.NotFoundException
 import com.google.inject.Guice
 import com.netcracker.profiler.cli.DumpTrace
+import com.netcracker.profiler.dump.DataInputStreamEx
 import com.netcracker.profiler.guice.ParsersModule
 import net.sourceforge.argparse4j.inf.Namespace
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.fail
+import org.junit.jupiter.api.assertAll
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -17,6 +18,7 @@ import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.images.builder.ImageFromDockerfile
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
+import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -43,6 +45,9 @@ class SpringBoot4TomcatProfilingTest {
     private class Marker(val description: String, val matches: (TraceRow) -> Boolean)
 
     private class TraceRow(val eventType: String, val tag: String, val value: String, val line: String)
+
+    /** The last read of the dump, with the markers it lacks and a [description] of the read for a failure message. */
+    private class Trace(val rows: List<TraceRow>, val missingMarkers: List<String>, val description: String)
 
     @ParameterizedTest
     @ValueSource(strings = ["jdk21", "jdk25"])
@@ -96,15 +101,19 @@ class SpringBoot4TomcatProfilingTest {
                         assertGet(baseUrl, "/demo/db", "profiler-it-sb4")
                         assertGet(baseUrl, "/demo/outgoing", "pong")
 
-                        val rows = awaitTrace(app, tempDir)
-                        val pluginExceptions = rows.filter { it.tag == "profiler.plugin.exception" }
-                        assertEquals(
-                            emptyList<String>(),
-                            pluginExceptions.map { it.line },
-                            "profiler.plugin.exception rows in the dump",
+                        val trace = awaitTrace(app, tempDir)
+                        // Report all three together: a missing marker is often explained by the agent log
+                        assertAll(
+                            { assertEquals(emptyList<String>(), trace.missingMarkers, trace.description) },
+                            {
+                                assertEquals(
+                                    emptyList<String>(),
+                                    trace.rows.filter { it.tag == "profiler.plugin.exception" }.map { it.line },
+                                    "profiler.plugin.exception rows in the dump",
+                                )
+                            },
+                            { assertEquals(emptyList<String>(), agentFailureLines(readAgentLog(app)), "agent log failures") },
                         )
-
-                        assertEquals(emptyList<String>(), agentFailureLines(readAgentLog(app)), "agent log failures")
                     }
                 }
         }
@@ -119,10 +128,10 @@ class SpringBoot4TomcatProfilingTest {
     }
 
     /**
-     * Polls the agent's dump until every marker in [MARKERS] is present, and returns the rows of the last read.
-     * Fails with the missing markers and the relevant rows when the dump is incomplete after [TRACE_TIMEOUT].
+     * Polls the agent's dump until every marker in [MARKERS] is present or [TRACE_TIMEOUT] passes, and returns the
+     * last read.
      */
-    private fun awaitTrace(app: GenericContainer<*>, tempDir: Path): List<TraceRow> {
+    private fun awaitTrace(app: GenericContainer<*>, tempDir: Path): Trace {
         val deadline = System.nanoTime() + TRACE_TIMEOUT.toNanos()
         var rows = emptyList<TraceRow>()
         var missing = MARKERS.map { it.description }
@@ -143,7 +152,7 @@ class SpringBoot4TomcatProfilingTest {
                     rows = result
                     missing = MARKERS.filterNot { marker -> rows.any(marker.matches) }.map { it.description }
                     if (missing.isEmpty()) {
-                        return rows
+                        return Trace(rows, missing, "all markers are present")
                     }
                 }
             } catch (e: NotFoundException) {
@@ -156,10 +165,11 @@ class SpringBoot4TomcatProfilingTest {
             Thread.sleep(POLL_INTERVAL.toMillis())
         }
         val relevant = rows.filter { row -> RELEVANT_TEXT.any { row.tag.contains(it) } }
-        return fail(
+        return Trace(
+            rows,
+            missing,
             buildString {
-                appendLine("Timed out after ${TRACE_TIMEOUT.seconds} s waiting for the agent's dump in $DUMP_DIR")
-                appendLine("Missing: $missing")
+                appendLine("Markers missing ${TRACE_TIMEOUT.seconds} s after the requests from the dump in $DUMP_DIR")
                 lastCopyError?.let { appendLine("Last copy error: $it") }
                 lastReaderCode?.let { appendLine("DumpTrace.accept returned $it on at least one poll, see its log") }
                 appendLine("Last ${minOf(relevant.size, 200)} of ${relevant.size} relevant rows out of ${rows.size}:")
@@ -192,12 +202,33 @@ class SpringBoot4TomcatProfilingTest {
         assertEquals(0, code, "DumpTrace.accept($dumpRoot)")
         val lines = Files.readAllLines(tsv)
         val header = lines.first().split('\t')
+        val root = header.indexOf("root")
         val eventType = header.indexOf("eventType")
         val tag = header.indexOf("tag")
         val value = header.indexOf("value")
         return lines.drop(1).map { line ->
             val columns = line.split('\t')
-            TraceRow(columns[eventType], columns[tag], columns.getOrElse(value) { "" }, line)
+            val text = columns.getOrElse(value) { "" }
+            val statement = sqlText(dumpRoot.resolve(columns[root]), text)
+            TraceRow(columns[eventType], columns[tag], statement ?: text, if (statement == null) line else "$line\t$statement")
+        }
+    }
+
+    /**
+     * Returns the statement that [value] refers to in the `sql` stream of [dumpDir], or `null` when [value] is not a
+     * `sql:<file index>/<offset>` reference or the agent has not flushed the statement yet.
+     */
+    private fun sqlText(dumpDir: File, value: String): String? {
+        val (fileIndex, offset) = SQL_REFERENCE.matchEntire(value)?.destructured ?: return null
+        return try {
+            // Returns null when the sql file is not in the copy yet
+            DataInputStreamEx.openDataInputStream(dumpDir, "sql", fileIndex.toInt())?.use { sql ->
+                sql.skipBytes(offset.toInt())
+                sql.readString()
+            }
+        } catch (e: IOException) {
+            // The application is still running, so the stream can end before the statement
+            null
         }
     }
 
@@ -231,6 +262,10 @@ class SpringBoot4TomcatProfilingTest {
         val TRACE_TIMEOUT: Duration = Duration.ofSeconds(60)
         val POLL_INTERVAL: Duration = Duration.ofSeconds(2)
 
+        /** The statement that `/demo/db` runs. */
+        const val DEMO_STATEMENT = "select 'profiler-it-sb4'"
+        val SQL_REFERENCE = Regex("""sql:(\d+)/(\d+)""")
+
         val MARKERS = listOf(
             Marker("enter StandardEngineValve.invoke") {
                 it.eventType == "enter" && it.tag.contains("org.apache.catalina.core.StandardEngineValve.invoke")
@@ -242,7 +277,8 @@ class SpringBoot4TomcatProfilingTest {
             Marker("enter QueryExecutorImpl.execute") {
                 it.eventType == "enter" && it.tag.contains("org.postgresql.core.v3.QueryExecutorImpl.execute")
             },
-            Marker("sql tag") { it.eventType == "tag" && it.tag == "sql" },
+            // pgjdbc runs statements of its own when a connection opens, so only the text identifies /demo/db
+            Marker("sql $DEMO_STATEMENT") { it.eventType == "tag" && it.tag == "sql" && it.value == DEMO_STATEMENT },
             Marker("resttemplate.url /demo/ping") {
                 it.eventType == "tag" && it.tag == "resttemplate.url" && it.value.contains("/demo/ping")
             },

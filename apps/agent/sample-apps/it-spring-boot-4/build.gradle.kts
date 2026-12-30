@@ -37,6 +37,8 @@ dependencies {
     testImplementation("org.testcontainers:testcontainers")
     testImplementation("org.testcontainers:testcontainers-junit-jupiter")
     testImplementation("org.testcontainers:testcontainers-postgresql")
+    // DataInputStreamEx reads the statements that the dump refers to
+    testImplementation(projects.common)
     // DumpTrace reads the agent's dump back as TSV
     testImplementation(projects.cli)
     testImplementation(projects.parsers)

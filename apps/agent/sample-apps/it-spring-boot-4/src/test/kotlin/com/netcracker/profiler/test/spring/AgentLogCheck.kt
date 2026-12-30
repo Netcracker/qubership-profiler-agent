@@ -10,16 +10,13 @@ private val FAILURE_PATTERNS = listOf(
     Regex("""Exception in profiler plugin"""),
     // ProfilingTransformer: a rule names an if-enhancer filter that does not exist
     Regex("""Filter \S+ is not found"""),
-    // ClassInfoImpl: the jar of a hooked class has no readable manifest, so a version-gated enhancer skips it
+    // ClassInfoImpl: the jar of a hooked class cannot be read, so version-gated enhancers see the version "unknown"
     Regex("""Unable to open jar file """),
 )
 
 /**
  * Returns the lines of the agent log that report an instrumentation or plugin failure, each followed by the next
- * [CONTEXT_LINES] lines of the log.
- *
- * The agent logs these messages only for a class that matched a rule, so every returned line concerns a hooked
- * class. Returns an empty list for a log with no such line.
+ * [CONTEXT_LINES] lines of the log, whatever they concern. Returns an empty list for a log with no such line.
  */
 fun agentFailureLines(log: String): List<String> {
     val lines = log.lines()
