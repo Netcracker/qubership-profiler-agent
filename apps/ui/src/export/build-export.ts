@@ -17,23 +17,59 @@ import type { RestorePayload } from './restore';
 // font stacks end in. Inlining all 13 subsets would add about 410 KB to every
 // export for glyphs that a Java stack trace rarely contains.
 
-/**
- * Fetches one file of the built app. The server answers an unknown path under
- * the base with index.html and HTTP 200 (the SPA fallback), for example on a
- * replica that runs a different build during a rollout. That HTML is never a
- * script, a stylesheet, or a font, so only the index itself may be HTML.
- */
-async function fetchFile(url: string, html: 'html' | 'not-html'): Promise<Response> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`cannot read ${url}: ${res.status} ${res.statusText}`);
-  if (html === 'not-html' && (res.headers.get('content-type') ?? '').startsWith('text/html')) {
-    throw new Error(`cannot read ${url}: the server returned an HTML page, not the file`);
-  }
-  return res;
+/** Whole-export deadline covering asset fetches and body reads, in milliseconds. */
+const EXPORT_TIMEOUT_MS = 60_000;
+
+interface ExportFetcher {
+  text(url: string, html?: 'html' | 'not-html'): Promise<string>;
+  bytes(url: string): Promise<Uint8Array>;
 }
 
-async function fetchText(url: string, html: 'html' | 'not-html' = 'not-html'): Promise<string> {
-  return (await fetchFile(url, html)).text();
+/**
+ * Builds a fetcher bound to one export's AbortSignal and pending-URL map.
+ *
+ * Every request stays in `pending` until its response body finishes reading so
+ * a deadline error names the stalled file URLs. The server responds to an
+ * unknown path under the base with index.html and HTTP 200 (the SPA fallback),
+ * for example on a replica running a different build during a rollout; only
+ * the index itself may be HTML.
+ */
+function createExportFetcher(signal: AbortSignal, pending: Map<string, number>): ExportFetcher {
+  const fetchResponse = async (url: string, html: 'html' | 'not-html'): Promise<Response> => {
+    const res = await fetch(url, { signal });
+    if (!res.ok) throw new Error(`cannot read ${url}: ${res.status} ${res.statusText}`);
+    if (html === 'not-html' && (res.headers.get('content-type') ?? '').startsWith('text/html')) {
+      throw new Error(`cannot read ${url}: the server returned an HTML page, not the file`);
+    }
+    return res;
+  };
+
+  const track = async <T>(url: string, read: () => Promise<T>): Promise<T> => {
+    pending.set(url, (pending.get(url) ?? 0) + 1);
+    try {
+      return await read();
+    } finally {
+      const left = (pending.get(url) ?? 1) - 1;
+      if (left <= 0) pending.delete(url);
+      else pending.set(url, left);
+    }
+  };
+
+  return {
+    text: (url, html = 'not-html') => track(url, async () => (await fetchResponse(url, html)).text()),
+    bytes: (url) => track(url, async () => new Uint8Array(await (await fetchResponse(url, 'not-html')).arrayBuffer())),
+  };
+}
+
+function timeoutMessage(pending: ReadonlyMap<string, number>, timeoutMs: number): string {
+  const seconds = timeoutMs / 1000;
+  const urls = [...pending.keys()];
+  if (urls.length === 0) {
+    return `export did not finish within ${seconds} s; try again`;
+  }
+  const rest = urls.length - 1;
+  const target = rest === 0 ? urls[0]! : `${urls[0]!} and ${rest} other ${rest === 1 ? 'file' : 'files'}`;
+  return `cannot read ${target}: no complete response within ${seconds} s; try again`;
 }
 
 function escapeHtml(s: string): string {
@@ -52,10 +88,6 @@ function escapeForInlineScript(json: string): string {
     .join('\\u2028')
     .split(String.fromCharCode(0x2029))
     .join('\\u2029');
-}
-
-async function fetchBytes(url: string): Promise<Uint8Array> {
-  return new Uint8Array(await (await fetchFile(url, 'not-html')).arrayBuffer());
 }
 
 const FONT_FACE = /@font-face\s*\{[^}]*\}/g;
@@ -85,7 +117,7 @@ function coversBasicLatin(fontFace: string): boolean {
  * the font's URL and the HTTP status, rather than leaving the file with a font
  * it cannot load or silently replacing it.
  */
-async function inlineFonts(css: string, cssUrl: string): Promise<string> {
+async function inlineFonts(css: string, cssUrl: string, fetcher: ExportFetcher): Promise<string> {
   const rules = [...new Set(css.match(FONT_FACE) ?? [])];
   const replacements = await Promise.all(
     rules.map(async (rule): Promise<[string, string]> => {
@@ -93,7 +125,7 @@ async function inlineFonts(css: string, cssUrl: string): Promise<string> {
       const urls = [...rule.matchAll(FONT_URL)].map((m) => m[2]!).filter((u) => !u.startsWith('data:'));
       let inlined = rule;
       for (const url of new Set(urls)) {
-        const bytes = await fetchBytes(new URL(url, cssUrl).href);
+        const bytes = await fetcher.bytes(new URL(url, cssUrl).href);
         const type = url.endsWith('.woff') ? 'font/woff' : 'font/woff2';
         inlined = inlined.split(url).join(`data:${type};base64,${bytesToBase64(bytes)}`);
       }
@@ -141,7 +173,7 @@ function assertSameBuild(entryUrls: string[]): void {
  * Falls back to a plain inline when there is a single chunk and nothing to
  * rewrite, matching the pre-split output.
  */
-async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<string[]> {
+async function inlineModuleGraph(doc: Document, indexUrl: string, fetcher: ExportFetcher): Promise<string[]> {
   const entryUrls = [...doc.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')].map(
     (s) => new URL(s.getAttribute('src')!, indexUrl).href,
   );
@@ -162,7 +194,7 @@ async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<strin
   const nameToUrl = new Map<string, string>();
   await Promise.all(
     chunkUrls.map(async (url) => {
-      sources.set(url, await fetchText(url));
+      sources.set(url, await fetcher.text(url));
       nameToUrl.set(url.slice(url.lastIndexOf('/') + 1), url);
     }),
   );
@@ -200,24 +232,49 @@ async function inlineModuleGraph(doc: Document, indexUrl: string): Promise<strin
 }
 
 /**
- * Assembles the export HTML. Styles inline as <style>, with their fonts made
- * to work offline (see inlineFonts); the module bundle inlines
- * as base64 data: URLs rather than inline text, because the minified bundle
+ * Assembles the export HTML. Styles inline as `<style>`, with their Basic Latin
+ * fonts made to work offline (see inlineFonts); the module bundle inlines as
+ * base64 data: URLs rather than inline text, because the minified bundle
  * contains `<script` and `<!--` substrings that would derail the HTML parser's
- * script-data states — a data: URL sidesteps all of them.
+ * script-data states.
+ *
+ * One deadline, `timeoutMs` (60 s by default), covers every request and the
+ * reading of its body across the whole export. When the deadline passes, the
+ * build aborts every open request and rejects with the stalled file URLs. A
+ * failed file also aborts sibling requests still in flight.
  */
-export async function buildExportHtml(payload: RestorePayload): Promise<string> {
+export async function buildExportHtml(payload: RestorePayload, timeoutMs = EXPORT_TIMEOUT_MS): Promise<string> {
+  const controller = new AbortController();
+  const pending = new Map<string, number>();
+  const fetcher = createExportFetcher(controller.signal, pending);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(timeoutMessage(pending, timeoutMs));
+      reject(error);
+      controller.abort(error);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([assembleExportHtml(payload, fetcher), deadline]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort(); // a failed file leaves sibling requests in flight; stop them
+  }
+}
+
+async function assembleExportHtml(payload: RestorePayload, fetcher: ExportFetcher): Promise<string> {
   const base = import.meta.env.BASE_URL; // the build-time UI base: '/' by default, or '/ui/' under a sub-path
   const indexUrl = new URL(`${base}index.html`, location.origin).href;
-  const doc = new DOMParser().parseFromString(await fetchText(indexUrl, 'html'), 'text/html');
+  const doc = new DOMParser().parseFromString(await fetcher.text(indexUrl, 'html'), 'text/html');
 
   const styles: string[] = [];
   for (const link of doc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]')) {
     const cssUrl = new URL(link.getAttribute('href')!, indexUrl).href;
-    styles.push(`<style>${await inlineFonts(await fetchText(cssUrl), cssUrl)}</style>`);
+    styles.push(`<style>${await inlineFonts(await fetcher.text(cssUrl), cssUrl, fetcher)}</style>`);
   }
 
-  const scripts = await inlineModuleGraph(doc, indexUrl);
+  const scripts = await inlineModuleGraph(doc, indexUrl, fetcher);
 
   const json = escapeForInlineScript(JSON.stringify(payload));
 

@@ -71,7 +71,11 @@ function payload(overrides: Partial<RestorePayload> = {}): RestorePayload {
 }
 
 describe('buildExportHtml', () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('inlines the CSS, inlines the JS as a data: URL, and embeds the payload', async () => {
     stubFetch(INDEX);
@@ -244,5 +248,167 @@ describe('buildExportHtml', () => {
     const entryJs = new TextDecoder().decode(Uint8Array.from(atob(entryB64), (c) => c.charCodeAt(0)));
     expect(entryJs).toContain('from"data:text/javascript;base64,');
     expect(entryJs).not.toContain('./vendor.js');
+  });
+
+  it('rejects 60 s after starting with the default deadline, including the index read', async () => {
+    vi.useFakeTimers();
+    let cssSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (!u.endsWith('index.html')) {
+          cssSignal = init?.signal ?? undefined;
+          return new Promise<Response>(() => undefined);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 40_000));
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => INDEX } as Response;
+      }),
+    );
+    const rejected = vi.fn();
+    buildExportHtml(payload()).catch(rejected);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(cssSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rejected).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringMatching(/^cannot read https?:\/\/\S+\/app\.css: no complete response within 60 s; try again$/),
+      }),
+    );
+    expect(cssSignal?.aborted).toBe(true);
+  });
+
+  it('aborts pending sibling requests and preserves the HTTP error when an asset fails', async () => {
+    const SPLIT_INDEX = `<!doctype html><html><head>
+<script type="module" crossorigin src="/ui/assets/index.js"></script>
+<link rel="modulepreload" crossorigin href="/ui/assets/vendor.js">
+<link rel="stylesheet" crossorigin href="/ui/assets/app.css">
+</head><body><div id="root"></div></body></html>`;
+    let siblingSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (u.endsWith('index.js')) {
+          return { ok: false, status: 500, statusText: 'Internal Server Error', headers: new Headers() } as Response;
+        }
+        if (u.endsWith('vendor.js')) {
+          siblingSignal = init?.signal ?? undefined;
+          return new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+          });
+        }
+        const body = u.endsWith('index.html') ? SPLIT_INDEX : '.a{}';
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
+      }),
+    );
+    await expect(buildExportHtml(payload())).rejects.toThrow(/cannot read .*\/index\.js: 500 Internal Server Error/);
+    expect(siblingSignal).toBeDefined();
+    expect(siblingSignal?.aborted).toBe(true);
+  });
+
+  it.each(['index.html', '.css', '.js', '.woff2'])(
+    'aborts a stalled %s request and names it in the deadline error',
+    async (suffix) => {
+      let signal: AbortSignal | undefined;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const u = String(url);
+          if (u.endsWith(suffix)) {
+            signal = init?.signal ?? undefined;
+            return new Promise<Response>(() => undefined); // stalls, as a hung connection would
+          }
+          const body = u.endsWith('index.html')
+            ? INDEX
+            : u.endsWith('.css')
+              ? '@font-face{src:url(./slow.woff2)}'
+              : APP_JS;
+          return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            headers: new Headers(),
+            text: async () => body,
+            arrayBuffer: async () => new TextEncoder().encode('FNT').buffer,
+          } as Response;
+        }),
+      );
+      const err = await buildExportHtml(payload(), 50).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(
+        new RegExp(`^cannot read https?:\\/\\/\\S+${suffix.replace('.', '\\.')}: no complete response within 0\\.05 s; try again$`),
+      );
+      expect(signal).toBeDefined();
+      expect(signal?.aborted).toBe(true);
+    },
+  );
+
+  it('rejects with the stylesheet URL and aborts it when the response body never finishes', async () => {
+    let cssSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        if (u.endsWith('.css')) cssSignal = init?.signal ?? undefined;
+        const text = u.endsWith('index.html')
+          ? async () => INDEX
+          : () => new Promise<string>(() => undefined); // headers arrived, the body never finishes
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text } as Response;
+      }),
+    );
+    const err = await buildExportHtml(payload(), 50).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(/^cannot read .*\/app\.css: no complete response within 0\.05 s; try again$/);
+    expect(msg).not.toContain('index.html');
+    expect(cssSignal?.aborted).toBe(true);
+  });
+
+  it('names one stalled font and counts the other when two fonts time out together', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (u.endsWith('.woff2')) return new Promise<Response>(() => undefined);
+        const body = u.endsWith('index.html') ? INDEX : u.endsWith('.css') ? FONT_CSS : APP_JS;
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
+      }),
+    );
+    const err = await buildExportHtml(payload(), 50).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(
+      /^cannot read .*inter-latin-wght-normal-BBBB\.woff2 and 1 other file: no complete response within 0\.05 s; try again$/,
+    );
+    expect(msg).not.toContain('index.html');
+    expect(msg).not.toContain('app.css');
+  });
+
+  it('pluralizes the remaining stalled file count when three script chunks time out', async () => {
+    const THREE_CHUNK_INDEX = `<!doctype html><html><head>
+<script type="module" crossorigin src="/ui/assets/index.js"></script>
+<link rel="modulepreload" crossorigin href="/ui/assets/vendor-a.js">
+<link rel="modulepreload" crossorigin href="/ui/assets/vendor-b.js">
+<link rel="stylesheet" crossorigin href="/ui/assets/app.css">
+</head><body><div id="root"></div></body></html>`;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (u.endsWith('.js')) return new Promise<Response>(() => undefined);
+        const body = u.endsWith('index.html') ? THREE_CHUNK_INDEX : '.a{}';
+        return { ok: true, status: 200, statusText: 'OK', headers: new Headers(), text: async () => body } as Response;
+      }),
+    );
+    const err = await buildExportHtml(payload(), 50).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(
+      /^cannot read .*\/index\.js and 2 other files: no complete response within 0\.05 s; try again$/,
+    );
+    expect(msg).not.toContain('index.html');
+    expect(msg).not.toContain('app.css');
   });
 });
