@@ -3,7 +3,6 @@ package com.netcracker.profiler.instrument.enhancement;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.jar.Attributes;
@@ -62,30 +61,24 @@ public class ClassInfoImpl extends ClassInfo {
 
     /**
      * Reads the manifest of a jar named the way {@code TypeUtils.getFullJarName} names it, or returns {@code null}
-     * when the jar has no manifest.
+     * when the jar has no manifest. {@link JarLocation#of} describes how a jar nested in another one is found.
      *
-     * <p>A jar nested in another one is named {@code outer.jar!/BOOT-INF/lib/x.jar} by the Spring Boot loader before
-     * 3.2 and {@code outer.jar/!BOOT-INF/lib/x.jar} by the loader since 3.2. Either name is read from the outer jar
-     * when the part before the separator is a file; any other name is opened as a plain jar.
+     * @throws IOException if there is no such jar on disk or in the outer jar, or if it cannot be read
      */
     static Manifest readManifest(String fullJarName) throws IOException {
-        int separator = fullJarName.indexOf("!/");
-        if (separator == -1) {
-            separator = fullJarName.indexOf("/!");
+        JarLocation location = JarLocation.of(fullJarName);
+        if (location == null) {
+            throw new FileNotFoundException(fullJarName);
         }
-        if (separator == -1 || !new File(fullJarName.substring(0, separator)).isFile()) {
-            try (JarFile jarFile = new JarFile(fullJarName)) {
+        try (JarFile jarFile = new JarFile(location.file)) {
+            if (location.nestedJar == null) {
                 return jarFile.getManifest();
             }
-        }
-        String outerJarName = fullJarName.substring(0, separator);
-        String nestedJarName = fullJarName.substring(separator + 2);
-        try (JarFile outerJar = new JarFile(outerJarName)) {
-            JarEntry nestedJar = outerJar.getJarEntry(nestedJarName);
+            JarEntry nestedJar = jarFile.getJarEntry(location.nestedJar);
             if (nestedJar == null) {
-                throw new FileNotFoundException(nestedJarName + " is not found in " + outerJarName);
+                throw new FileNotFoundException(location.nestedJar + " is not found in " + location.file);
             }
-            try (ZipInputStream nestedJarStream = new ZipInputStream(outerJar.getInputStream(nestedJar))) {
+            try (ZipInputStream nestedJarStream = new ZipInputStream(jarFile.getInputStream(nestedJar))) {
                 for (ZipEntry entry; (entry = nestedJarStream.getNextEntry()) != null; ) {
                     if (JarFile.MANIFEST_NAME.equalsIgnoreCase(entry.getName())) {
                         return new Manifest(nestedJarStream);
