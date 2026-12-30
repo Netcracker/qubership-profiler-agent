@@ -9,6 +9,7 @@ package hotstore
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,6 +34,12 @@ type JanitorStats struct {
 	WalsFastPurged  int64
 	SegmentsEvicted int64
 	EvictedBytes    int64
+	// SegmentsEvictedByCase / EvictedBytesByCase split SegmentsEvicted and
+	// EvictedBytes by EvictionCase. They are arrays, not maps, so a
+	// snapshot copies them by value and the zero JanitorStats stays
+	// comparable.
+	SegmentsEvictedByCase [numEvictionCases]int64
+	EvictedBytesByCase    [numEvictionCases]int64
 	// QuarantineDropped counts quarantined parquet files removed by the
 	// age/size cap (№2) — bounded, loudly-logged data loss.
 	QuarantineDropped int64
@@ -48,6 +55,51 @@ type JanitorStats struct {
 	// between the seal rename and its commit — removed by the janitor sweep
 	// (re-review finding 7); their rows re-seal from the watermark.
 	OrphanParquetRemoved int64
+}
+
+// EvictionCase classifies a disk-budget segment eviction (01 §4.6) by what it
+// can cost. Cases are assigned in precedence order: EvictOwedSeal, EvictLive,
+// EvictZeroRef, EvictReferenced. EvictZeroRef and EvictReferenced segments
+// belong to closed, fully sealed pod-restarts, so the sealed parquet already
+// holds their data. EvictOwedSeal and EvictLive evictions can lose data
+// (whole segments are counted, and a segment may hold data no call still
+// needs): any call that still needed the segment seals with trace_blob = NULL
+// and truncated_reason = disk_budget.
+type EvictionCase int
+
+const (
+	// EvictZeroRef is a segment of a closed, fully sealed pod-restart that no
+	// pending parquet references.
+	EvictZeroRef EvictionCase = iota
+	// EvictReferenced is a segment of a closed, fully sealed pod-restart that
+	// sealed parquet not yet uploaded still references.
+	EvictReferenced
+	// EvictOwedSeal is a segment of a pod-restart with unsealed calls, whether
+	// its connection is live or closed.
+	EvictOwedSeal
+	// EvictLive is a segment of a pod-restart whose connection is live and
+	// that has no unsealed calls.
+	EvictLive
+	numEvictionCases
+)
+
+// EvictionCases lists every EvictionCase in order, for the metrics that
+// materialize one series per case.
+var EvictionCases = []EvictionCase{EvictZeroRef, EvictReferenced, EvictOwedSeal, EvictLive}
+
+// String returns the case label value of the eviction metrics.
+func (c EvictionCase) String() string {
+	switch c {
+	case EvictZeroRef:
+		return "zero_ref"
+	case EvictReferenced:
+		return "referenced"
+	case EvictOwedSeal:
+		return "owed_seal"
+	case EvictLive:
+		return "live"
+	}
+	return fmt.Sprintf("EvictionCase(%d)", int(c))
 }
 
 // JanitorCountersSnapshot returns the process-lifetime janitor counters.
@@ -66,6 +118,10 @@ func (s *Store) countJanitor(stats JanitorStats) {
 	s.janitorCounters.WalsFastPurged += stats.WalsFastPurged
 	s.janitorCounters.SegmentsEvicted += stats.SegmentsEvicted
 	s.janitorCounters.EvictedBytes += stats.EvictedBytes
+	for c := range stats.SegmentsEvictedByCase {
+		s.janitorCounters.SegmentsEvictedByCase[c] += stats.SegmentsEvictedByCase[c]
+		s.janitorCounters.EvictedBytesByCase[c] += stats.EvictedBytesByCase[c]
+	}
 	s.janitorCounters.QuarantineDropped += stats.QuarantineDropped
 	s.janitorCounters.DictionariesUnloaded += stats.DictionariesUnloaded
 	s.janitorCounters.ChunkIndexesReleased += stats.ChunkIndexesReleased
@@ -184,21 +240,22 @@ func (s *Store) refreshBackpressure(ctx context.Context) error {
 	// grows the partitions and the WALs whether or not sealing runs, and the
 	// WALs purge only after upload + retention + grace.
 	backlog := pending + partitions + walBytes
-	s.setGate(ctx, &s.sealPaused, pending >= budget/2, "seal", pending, budget/2)
-	s.setGate(ctx, &s.ingestPaused, backlog >= budget, "ingest", backlog, budget)
+	s.setGate(ctx, &s.sealPaused, pending >= budget/2, "seal", "pending parquet", pending,
+		fmt.Sprintf("%d (half of PROFILER_PENDING_UPLOAD_MAX_BYTES=%d)", budget/2, budget))
+	s.setGate(ctx, &s.ingestPaused, backlog >= budget, "ingest", "the whole backlog (pending parquet, partitions, WALs)", backlog,
+		fmt.Sprintf("PROFILER_PENDING_UPLOAD_MAX_BYTES=%d", budget))
 	return nil
 }
 
 // setGate flips one backpressure gate, logging only the transitions.
-func (s *Store) setGate(ctx context.Context, gate *atomic.Bool, engaged bool, name string, total, budget int64) {
-	if gate.Swap(engaged) == engaged {
-		return
-	}
-	if engaged {
-		log.Warning(ctx, "backpressure: %s paused — pending backlog holds %d bytes against the %d budget", name, total, budget)
-	} else {
-		log.Info(ctx, "backpressure: %s resumed (%d of %d budget)", name, total, budget)
-	}
+func (s *Store) setGate(ctx context.Context, gate *atomic.Bool, engaged bool, name, measure string, total int64, limit string) {
+	flipState(gate, engaged, func() {
+		log.Warning(ctx, "backpressure: %s paused: %s holds %d bytes, at or over %s",
+			name, measure, total, limit)
+	}, func() {
+		log.Info(ctx, "backpressure: %s resumed: %s holds %d bytes, under %s",
+			name, measure, total, limit)
+	})
 }
 
 // capQuarantine bounds the upload-failed/ quarantine (№2). Quarantined
@@ -283,8 +340,17 @@ func (s *Store) enforceMemBudget(ctx context.Context, stats *JanitorStats) error
 	for _, pr := range pods {
 		total += pr.memFootprint()
 	}
+	noteBudget := func() {
+		flipState(&s.memOverBudget, total > budget, func() {
+			log.Warning(ctx, "mem budget: in-RAM pod-restart state holds %d bytes after evicting closed pod-restarts, over PROFILER_MEM_BUDGET=%d; live connections or closed pod-restarts with unsealed calls hold the rest",
+				total, budget)
+		}, func() {
+			log.Info(ctx, "mem budget: in-RAM pod-restart state holds %d bytes, within PROFILER_MEM_BUDGET=%d", total, budget)
+		})
+	}
 	if total <= budget {
 		s.inRamBytes.Store(total)
+		noteBudget()
 		return nil
 	}
 
@@ -339,10 +405,22 @@ func (s *Store) enforceMemBudget(ctx context.Context, stats *JanitorStats) error
 		}
 	}
 	s.inRamBytes.Store(total)
-	if total > budget {
-		log.Warning(ctx, "mem budget: %d bytes still held against the %d budget after evicting closed pod-restarts; live connections hold the rest", total, budget)
-	}
+	noteBudget()
 	return nil
+}
+
+// flipState stores over in flag and runs enter or leave when that changes
+// the stored value, so a budget logs its transitions and not every pass
+// that finds it unchanged.
+func flipState(flag *atomic.Bool, over bool, enter, leave func()) {
+	if flag.Swap(over) == over {
+		return
+	}
+	if over {
+		enter()
+	} else {
+		leave()
+	}
 }
 
 // dropAgedParquet implements 01-write-contract.md §6.3: a local parquet file
@@ -369,7 +447,7 @@ func (s *Store) dropAgedParquet(ctx context.Context, nowMs int64, stats *Janitor
 			return err
 		}
 		stats.ParquetDeleted++
-		log.Info(ctx, "janitor: deleted local parquet %s (uploaded %s ago)",
+		log.Debug(ctx, "janitor: deleted local parquet %s (uploaded %s ago)",
 			f.S3Key, time.Duration(nowMs-*f.UploadedAtMs)*time.Millisecond)
 	}
 	return nil
@@ -668,11 +746,16 @@ func (s *Store) enforceDiskBudget(ctx context.Context, nowMs int64, stats *Janit
 	if err != nil {
 		return err
 	}
-	unsealed, err := s.db.UnsealedPodRestarts()
+	// Query live BEFORE unsealed: a pod-restart transitions monotonically from
+	// live to closed (after appending its final calls). Reading live first
+	// guarantees a pod-restart that appends a call and closes between the two
+	// queries is already in live, so its segments are never misclassified as a
+	// safe zero_ref/referenced eviction.
+	live, err := s.db.LivePodRestarts()
 	if err != nil {
 		return err
 	}
-	live, err := s.db.LivePodRestarts()
+	unsealed, err := s.db.UnsealedPodRestarts()
 	if err != nil {
 		return err
 	}
@@ -700,11 +783,24 @@ func (s *Store) enforceDiskBudget(ctx context.Context, nowMs int64, stats *Janit
 			referenced = append(referenced, candidate{row, size})
 		}
 	}
+	// The state follows the pre-eviction measurement, so consecutive passes
+	// that enter over budget log one WARNING. A later pass that finds segments
+	// within budget (including after eviction when ingest has not refilled the
+	// gap) logs the recovery.
+	flipState(&s.segmentsOverBudget, total > budget, func() {
+		log.Warning(ctx, "janitor: hot-store segments hold %d bytes, over PROFILER_CHUNKS_STAGING_MAX_BYTES=%d; evicting segments until they fit",
+			total, budget)
+	}, func() {
+		log.Info(ctx, "janitor: hot-store segments hold %d bytes, within PROFILER_CHUNKS_STAGING_MAX_BYTES=%d", total, budget)
+	})
 	if total <= budget {
 		s.segmentsDiskBytes.Store(total)
 		return nil
 	}
-	log.Warning(ctx, "janitor: hot-store segments hold %d bytes over the %d budget; evicting", total, budget)
+	defer func() {
+		s.segmentsDiskBytes.Store(total)
+		logEvictionSummary(ctx, stats, total, budget)
+	}()
 	for _, c := range append(append(zeroRef, referenced...), owedSeal...) {
 		if total <= budget {
 			break
@@ -721,30 +817,66 @@ func (s *Store) enforceDiskBudget(ctx context.Context, nowMs int64, stats *Janit
 		if status != c.row.Status || refcount != c.row.Refcount {
 			continue // stale snapshot; the next pass re-classifies it
 		}
-		if err := os.Remove(c.row.Path); err != nil && !os.IsNotExist(err) {
+		if s.beforeEvictRemove != nil {
+			s.beforeEvictRemove(c.row.Path)
+		}
+		if err := os.Remove(c.row.Path); err != nil {
+			if os.IsNotExist(err) {
+				// Already unlinked concurrently (e.g. by uploader.sweepSegments):
+				// drop its bytes from the disk total without counting it as a
+				// disk-budget eviction or marking the swept row evicted.
+				total -= c.size
+				continue
+			}
 			log.Error(ctx, err, "janitor: cannot evict segment %s", c.row.Path)
 			continue
 		}
+		// Account for the eviction immediately after unlink: the bytes are
+		// already gone from disk even if MarkSegmentEvicted fails below.
+		total -= c.size
+		evCase := EvictReferenced
+		switch {
+		case unsealed[c.row.PodRestart]:
+			evCase = EvictOwedSeal
+		case live[c.row.PodRestart]:
+			evCase = EvictLive
+		case c.row.Refcount == 0:
+			evCase = EvictZeroRef
+		}
+		stats.SegmentsEvicted++
+		stats.EvictedBytes += c.size
+		stats.SegmentsEvictedByCase[evCase]++
+		stats.EvictedBytesByCase[evCase] += c.size
+		log.Debug(ctx, "janitor: evicted segment %s/%s/%d (%d bytes, refcount %d, %s) under the disk budget",
+			c.row.PodRestart, c.row.Stream, c.row.RollingSeq, c.size, c.row.Refcount, evCase)
 		if err := s.db.MarkSegmentEvicted(c.row.PodRestart, c.row.Stream, c.row.RollingSeq, nowMs); err != nil {
 			return err
 		}
-		total -= c.size
-		stats.SegmentsEvicted++
-		stats.EvictedBytes += c.size
-		switch {
-		case unsealed[c.row.PodRestart]:
-			log.Warning(ctx, "janitor: evicted segment %s/%s/%d (%d bytes) that an OWED SEAL still needed — its calls will seal truncated (disk_budget)",
-				c.row.PodRestart, c.row.Stream, c.row.RollingSeq, c.size)
-		case live[c.row.PodRestart]:
-			log.Warning(ctx, "janitor: evicted segment %s/%s/%d (%d bytes) of a LIVE pod-restart — a later dedup reference or long call loses it (disk_budget)",
-				c.row.PodRestart, c.row.Stream, c.row.RollingSeq, c.size)
-		default:
-			log.Warning(ctx, "janitor: evicted segment %s/%s/%d (%d bytes, refcount %d) under the disk budget",
-				c.row.PodRestart, c.row.Stream, c.row.RollingSeq, c.size, c.row.Refcount)
-		}
 	}
-	s.segmentsDiskBytes.Store(total)
 	return nil
+}
+
+// logEvictionSummary writes one record for the segments a disk-budget pass
+// evicted, by case. It is a WARNING when an owed_seal or live eviction ran
+// (which can lose data if a call still needed the segment), and INFO otherwise.
+func logEvictionSummary(ctx context.Context, stats *JanitorStats, left, budget int64) {
+	if stats.SegmentsEvicted == 0 {
+		return
+	}
+	var cases strings.Builder
+	for _, c := range EvictionCases {
+		if cases.Len() > 0 {
+			cases.WriteString(", ")
+		}
+		fmt.Fprintf(&cases, "%s %d (%d bytes)", c, stats.SegmentsEvictedByCase[c], stats.EvictedBytesByCase[c])
+	}
+	format := "janitor: evicted %d segments under the disk budget: %s; segments now hold %d bytes against PROFILER_CHUNKS_STAGING_MAX_BYTES=%d"
+	if stats.SegmentsEvictedByCase[EvictOwedSeal] > 0 || stats.SegmentsEvictedByCase[EvictLive] > 0 {
+		log.Warning(ctx, format+"; owed_seal and live evictions can truncate calls that still needed them (disk_budget)",
+			stats.SegmentsEvicted, cases.String(), left, budget)
+	} else {
+		log.Info(ctx, format, stats.SegmentsEvicted, cases.String(), left, budget)
+	}
 }
 
 // orphanSealedMinAge guards the orphan sweep against an in-flight seal pass:

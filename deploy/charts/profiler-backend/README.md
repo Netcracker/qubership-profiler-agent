@@ -271,7 +271,7 @@ client setup.
 
 ## Metrics contract
 
-Series names are stable — dashboards and the shipped alerts reference them; renames are breaking changes (a Go test, `pkg/metrics/collect_test.go`, pins them). Labels stay low-cardinality: `reason`, `kind`, `layer`, `result` — never pod, PK, or replica.
+Series names are stable — dashboards and the shipped alerts reference them; renames are breaking changes (a Go test, `pkg/metrics/collect_test.go`, pins them). Labels stay low-cardinality: `reason`, `kind`, `layer`, `result`, `case` — never pod, PK, or replica.
 
 `collect` serves `/metrics` on the internal port (`:8081`), scrapable through LOADING/RECOVERY; `query` on its dedicated metrics port (`PROFILER_METRICS_PORT`, default `:8081`), kept off the external port so the ingress cannot reach `/metrics` or `/debug/pprof` (reports2#15) and scraped pod-directly by a PodMonitor; `maintain` on `PROFILER_METRICS_PORT` in deployment mode (CronJob pods exit too fast to scrape).
 
@@ -293,8 +293,8 @@ Upgrade note: `metrics.serviceMonitor.enabled` now creates a PodMonitor for `que
 | `profiler_janitor_partitions_dropped_total` | counter | Call-index partitions dropped from the hot tier. |
 | `profiler_janitor_wals_purged_total` | counter | Pod-restarts whose WALs were purged. |
 | `profiler_janitor_wals_fast_purged_total` | counter | The `wals_purged_total` subset purged by the near-empty fast path (03 §3.9 step 18a). |
-| `profiler_janitor_segments_evicted_total` | counter | Segments evicted under the disk budget. |
-| `profiler_janitor_evicted_bytes_total` | counter | Bytes freed by evictions. |
+| `profiler_janitor_segments_evicted_total{case}` | counter | Segments evicted under the disk budget, classified in precedence order: `owed_seal` (pod-restart has unsealed calls, live or closed), `live` (live connection with no unsealed calls), `zero_ref` (closed, fully sealed, no pending parquet references), `referenced` (closed, fully sealed, pending parquet still references the segment). `owed_seal` and `live` evictions can lose data when a call still needed the segment (it seals with a NULL blob and `disk_budget`). |
+| `profiler_janitor_evicted_bytes_total{case}` | counter | Bytes freed by disk-budget evictions, by the same `case`; `owed_seal` and `live` count whole segments, which can also hold data no call still needs. |
 | `profiler_hotstore_segments_disk_bytes` | gauge | Segment bytes on disk (measured each janitor pass). |
 | `profiler_hotstore_segments_disk_budget_bytes` | gauge | The configured budget. |
 | `profiler_hotstore_hot_window_lag_seconds` | gauge | Age of the oldest hot-index row; sustained growth = stuck hot→cold handoff. |
