@@ -106,8 +106,8 @@ released before that variable existed.
 
 When the two folders differ, the agent reads its configuration from `NC_DIAGNOSTIC_FOLDER/config`, a copy that the
 bootstrap script makes from `NC_DIAGNOSTIC_HOME/config` on every start. A script that adds or edits agent configuration
-after the bootstrap has to write to the copy. The bootstrap also removes `properties/` and `pod.name` of the previous run
-from `NC_DIAGNOSTIC_FOLDER`.
+after the bootstrap has to write to the copy. The bootstrap also removes `properties/` and `pod.name` of the previous
+run from `NC_DIAGNOSTIC_FOLDER`.
 
 The directories in the table below require read-write access. If your pod runs with a read-only root filesystem, mount
 ephemeral storage (such as `emptyDir`) at each of them.

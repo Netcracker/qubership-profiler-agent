@@ -85,6 +85,10 @@ if [[ -z "${NC_DIAGNOSTIC_HOME}" ]]; then
   fi
   write_esc_log "NC_DIAGNOSTIC_HOME is not set by image. defaulting it to ${NC_DIAGNOSTIC_HOME}"
 fi
+# The path goes into a link and is used after a change of the working directory, so it has to be absolute
+if absolute_home="$(cd "${NC_DIAGNOSTIC_HOME}" >/dev/null 2>&1 && pwd)"; then
+  NC_DIAGNOSTIC_HOME="${absolute_home}"
+fi
 export NC_DIAGNOSTIC_HOME
 
 if [[ -z "${NC_DIAGNOSTIC_FOLDER}" ]]; then
@@ -120,7 +124,11 @@ if [[ ! "${NC_DIAGNOSTIC_FOLDER}" -ef "${NC_DIAGNOSTIC_HOME}" ]]; then
   if [[ -d "${NC_DIAGNOSTIC_HOME}/config" ]]; then
     # rm fails on a file or a volume mounted under config/, which then stays next to the copied files
     rm -rf "${NC_DIAGNOSTIC_FOLDER}/config" 2>/dev/null || true
-    if ! { mkdir -p "${NC_DIAGNOSTIC_FOLDER}/config" && cp -R "${NC_DIAGNOSTIC_HOME}/config/." "${NC_DIAGNOSTIC_FOLDER}/config/"; }; then
+    config_copied=true
+    { mkdir -p "${NC_DIAGNOSTIC_FOLDER}/config" && cp -R "${NC_DIAGNOSTIC_HOME}/config/." "${NC_DIAGNOSTIC_FOLDER}/config/"; } || config_copied=false
+    # cp keeps the modes of the image. A read-only folder would reject the custom configuration and the next rebuild
+    chmod -R u+w "${NC_DIAGNOSTIC_FOLDER}/config" 2>/dev/null || true
+    if [[ "${config_copied}" == "false" ]]; then
       write_esc_log "WARNING: failed to copy ${NC_DIAGNOSTIC_HOME}/config to ${NC_DIAGNOSTIC_FOLDER}/config. The agent reads its configuration from ${NC_DIAGNOSTIC_HOME}/config, and NC_DIAGNOSTIC_CUSTOM_CONFIG is not applied"
       rm -rf "${NC_DIAGNOSTIC_FOLDER}/config" 2>/dev/null || true
     fi
@@ -145,7 +153,9 @@ elif [ "true" = "${ZOOKEEPER_ENABLED}" ]; then
 fi
 
 if [[ -n "${NC_DIAGNOSTIC_CUSTOM_CONFIG}" ]]; then
-  echo "${NC_DIAGNOSTIC_CUSTOM_CONFIG}" > "${NC_DIAGNOSTIC_FOLDER}/config/default/custom-config.xml"
+  if ! { echo "${NC_DIAGNOSTIC_CUSTOM_CONFIG}" > "${NC_DIAGNOSTIC_FOLDER}/config/default/custom-config.xml"; } 2>/dev/null; then
+    write_esc_log "WARNING: failed to write ${NC_DIAGNOSTIC_FOLDER}/config/default/custom-config.xml. NC_DIAGNOSTIC_CUSTOM_CONFIG is not applied"
+  fi
 elif [ -n "${config}" ] && [ "${NC_DIAGNOSTIC_MODE}" != "off" ] ; then
   "${NC_DIAGNOSTIC_HOME}"/diagtools "${config}" "${NC_DIAGNOSTIC_FOLDER}/properties" \
       esc.config \
@@ -263,8 +273,13 @@ if [ "dev" = "${NC_DIAGNOSTIC_MODE}" ] ; then
     elif install_agent_update /tmp/installer.zip ; then
       rm -f /tmp/installer.zip
       write_esc_log "ESC agent has been downloaded"
+      updated_bootstrap="${NC_DIAGNOSTIC_HOME}/diag-bootstrap.sh"
+      if ! [[ -f "${updated_bootstrap}" ]] ; then
+        # The image keeps this script outside the agent folder
+        updated_bootstrap="${BASH_SOURCE[0]}"
+      fi
       # shellcheck disable=SC1090,SC1091
-      . "${NC_DIAGNOSTIC_HOME}/diag-bootstrap.sh" UPDATED
+      . "${updated_bootstrap}" UPDATED
     else
       rm -f /tmp/installer.zip
       write_esc_log "Failed to unpack the ESC agent update into ${NC_DIAGNOSTIC_HOME}. Agent will run with PROD profile."

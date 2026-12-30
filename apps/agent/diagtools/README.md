@@ -23,8 +23,9 @@ Supported features:
   - "dump" subcommand is responsible for collecting java thread dump (`jstack -l "{{.Pid}}"`) and
     CPU usage for java pid (`top -Hb -p{{.Pid}} -oTIME+ -d60 -n1`)
     NC_DIAGNOSTIC_THREADDUMP_ENABLED and NC_DIAGNOSTIC_TOP_ENABLED is responsible for turning on/off collecting
-    data. If the environment variable is absent or empty, the value from consul, the config server, or ZooKeeper applies.
-    Without either, collecting is on. NC_DIAGNOSTIC_GC_ENABLED controls GC logs in `diagtools schedule` the same way.
+    data. If the environment variable is absent, empty, or not a boolean, the value from consul, the config server,
+    or ZooKeeper applies. Without either, collecting is on. NC_DIAGNOSTIC_GC_ENABLED controls GC logs in
+    `diagtools schedule` the same way.
 
 - `diagtools scan /tmp/diagnostic/*.hprof* ./core* ./hs_err*`
   - "scan" subcommand is responsible for finding files matching patterns, zipping (if necessary) ".hprof" and

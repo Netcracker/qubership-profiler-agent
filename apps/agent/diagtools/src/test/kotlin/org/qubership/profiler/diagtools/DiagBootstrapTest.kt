@@ -318,10 +318,16 @@ class DiagBootstrapTest {
         val folders = resolveFolders(
             // language=bash
             """
+            touch /app/diag/config/default/own.xml
+            chmod -R a-w /app/diag/config
             mkdir /app/ncdiag
+            chown 1001 /app/ncdiag
             printf '#!/bin/sh\n/bin/cp "${'$'}@"\nexit 1\n' > /usr/local/bin/cp
             chmod +x /usr/local/bin/cp
             """.trimIndent(),
+            mapOf("NC_DIAGNOSTIC_CUSTOM_CONFIG" to "<profiler-configuration/>"),
+            runAsUid = 1001,
+            probe = "cd /app/ncdiag && find . -path \"./config*\"",
         )
         assertAll(
             {
@@ -330,7 +336,24 @@ class DiagBootstrapTest {
                 }
             },
             { assertContains(folders.log, "WARNING: failed to copy /app/diag/config to /app/ncdiag/config.") },
+            { assertEquals("", folders.probe, "files of the incomplete copy in /app/ncdiag/config") },
         )
+    }
+
+    @Test
+    fun `the custom config applies when the image keeps its config folder read-only`() {
+        val folders = resolveFolders(
+            // language=bash
+            """
+            chmod -R a-w /app/diag/config
+            mkdir /app/ncdiag
+            chown 1001 /app/ncdiag
+            """.trimIndent(),
+            mapOf("NC_DIAGNOSTIC_CUSTOM_CONFIG" to "<profiler-configuration/>"),
+            runAsUid = 1001,
+            probe = "cd /app/ncdiag/config && find . -type f | sort",
+        )
+        assertEquals("./_config.xml ./default/custom-config.xml", folders.probe, "files in /app/ncdiag/config")
     }
 
     @Test
@@ -377,11 +400,42 @@ class DiagBootstrapTest {
     }
 
     @Test
+    fun `a dev mode update reaches an agent folder given as a relative path`() {
+        val folders = resolveFolders(
+            "mkdir /app/ncdiag\ncd /app\n" + stubUpdate(unzipExitCode = 0),
+            mapOf("NC_DIAGNOSTIC_MODE" to "dev", "NC_DIAGNOSTIC_HOME" to "./diag"),
+            probe = "readlink /app/ncdiag/diagtools; cat /app/diag/lib/agent.jar",
+        )
+        assertEquals(
+            "/app/diag/diagtools updated",
+            folders.probe,
+            "target of /app/ncdiag/diagtools, content of agent.jar",
+        )
+    }
+
+    @Test
+    fun `a dev mode update starts the agent when the bootstrap script is elsewhere`() {
+        val folders = resolveFolders(
+            // language=bash
+            """
+            mkdir /app/ncdiag /opt/scripts
+            mv /app/diag/diag-bootstrap.sh /opt/scripts/
+            """.trimIndent() + "\n" + stubUpdate(unzipExitCode = 0),
+            mapOf("NC_DIAGNOSTIC_MODE" to "dev", "NC_DIAGNOSTIC_HOME" to "/app/diag"),
+            bootstrap = "/opt/scripts/diag-bootstrap.sh",
+        )
+        assertAll(
+            { assertEquals("dev", folders.mode, "NC_DIAGNOSTIC_MODE") },
+            { assertJavaArg(folders, "-javaagent:/app/diag/lib/agent.jar") },
+        )
+    }
+
+    @Test
     fun `a dev mode update that fails to unpack leaves the installed agent and runs it in prod mode`() {
         val folders = resolveFolders(
             "mkdir /app/ncdiag\necho installed > /app/diag/lib/agent.jar\n" + stubUpdate(unzipExitCode = 3),
             mapOf("NC_DIAGNOSTIC_MODE" to "dev"),
-            probe = "cat /app/diag/lib/agent.jar; ls -A /app/diag",
+            probe = "readlink /app/ncdiag/diagtools; cat /app/diag/lib/agent.jar; ls -A /app/diag",
         )
         assertAll(
             { assertEquals("prod", folders.mode, "NC_DIAGNOSTIC_MODE") },
@@ -389,9 +443,9 @@ class DiagBootstrapTest {
             { assertJavaArg(folders, "-javaagent:/app/diag/lib/agent.jar") },
             {
                 assertEquals(
-                    "installed config diag-bootstrap.sh diag-lib.sh diagtools lib",
+                    "/app/diag/diagtools installed config diag-bootstrap.sh diag-lib.sh diagtools lib",
                     folders.probe,
-                    "content of agent.jar, files in /app/diag",
+                    "target of /app/ncdiag/diagtools, content of agent.jar, files in /app/diag",
                 )
             },
             { assertContains(folders.log, "Failed to unpack the ESC agent update into /app/diag. Agent will run with PROD profile.") },
@@ -419,7 +473,7 @@ class DiagBootstrapTest {
     private fun stubUpdate(unzipExitCode: Int): String =
         // language=bash
         """
-        printf '#!/bin/sh\necho 200\n' > /usr/local/bin/curl
+        printf '#!/bin/sh\ntouch /tmp/installer.zip\necho 200\n' > /usr/local/bin/curl
         cat > /usr/local/bin/unzip << 'SH'
         #!/bin/bash
         while [[ "${'$'}1" != -d && "${'$'}1" != -od ]]; do shift; done
@@ -486,6 +540,7 @@ class DiagBootstrapTest {
             chmod +x /app/diag/diagtools
             $setup
             ${runAs}bash -c '
+              set -e
               . $bootstrap
               echo "===HOME=${'$'}{NC_DIAGNOSTIC_HOME}"
               echo "===FOLDER=${'$'}{NC_DIAGNOSTIC_FOLDER}"
