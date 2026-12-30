@@ -271,7 +271,7 @@ client setup.
 
 ## Metrics contract
 
-Series names are stable — dashboards and the shipped alerts reference them; renames are breaking changes (a Go test, `pkg/metrics/collect_test.go`, pins them). Labels stay low-cardinality: `reason`, `kind`, `layer`, `result` — never pod, PK, or replica.
+Series names are stable — dashboards and the shipped alerts reference them; renames are breaking changes (a Go test, `pkg/metrics/collect_test.go`, pins them). Labels stay low-cardinality: `reason`, `kind`, `layer`, `result`, `operation` — never pod, PK, or replica.
 
 `collect` serves `/metrics` on the internal port (`:8081`), scrapable through LOADING/RECOVERY; `query` on its dedicated metrics port (`PROFILER_METRICS_PORT`, default `:8081`), kept off the external port so the ingress cannot reach `/metrics` or `/debug/pprof` (reports2#15) and scraped pod-directly by a PodMonitor; `maintain` on `PROFILER_METRICS_PORT` in deployment mode (CronJob pods exit too fast to scrape).
 
@@ -313,6 +313,9 @@ Upgrade note: `metrics.serviceMonitor.enabled` now creates a PodMonitor for `que
 | `profiler_maintain_skipped_groups_total{reason}` | counter | `small`, `unsettled`, `oversized`. |
 | `profiler_maintain_ttl_deleted_objects_total{kind}` | counter | TTL expiries: `parquet`, `snapshot`. |
 | `profiler_maintain_pass_errors_total` | counter | Failures a pass logged and skipped. |
+| `cdt_minio_operation_latency_seconds{operation}` | histogram | Elapsed seconds per completed S3 client call, including retries, multi-page `list`, multipart `put`, and `NoSuchKey` on `get`. For `get`, one sample covers the HEAD that opens an object, each ranged read, or a whole-object GET. Caller-cancelled or timed-out calls are not recorded, except a multi-batch `remove_many` that already removed objects in an earlier batch. `operation` values: `get`, `list`, `put`, `remove`, `remove_many`. |
+| `cdt_minio_operation_objects_count{operation}` | counter | Objects touched by completed S3 client calls. For `get`, counts objects opened or fetched (`0` for ranged reads and `NoSuchKey`). For `remove_many`, counts only objects S3 removed. |
+| `cdt_minio_operation_errors_count{operation}` | counter | Failed S3 client calls. A failed ranged read counts once per opened object; `NoSuchKey` on `get` and calls cancelled or timed out by the caller's context do not count as errors. A partial `remove_many` (some objects removed, others refused) increments both the latency sample count and the error counter. |
 
 ## Alerts
 

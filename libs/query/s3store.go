@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/query/cold"
 	"github.com/Netcracker/qubership-profiler-backend/libs/s3"
@@ -48,27 +49,23 @@ func (r *S3ObjectReader) List(ctx context.Context, prefix string) ([]cold.Object
 }
 
 func (r *S3ObjectReader) Open(ctx context.Context, key string) (cold.Object, error) {
-	obj, err := r.mc.Client.GetObject(ctx, r.mc.Bucket(), r.prefix.Apply(key), minio.GetObjectOptions{})
+	obj, err := r.mc.Open(ctx, r.prefix.Apply(key))
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
-	// GetObject is lazy; Stat is the first round trip and surfaces a 404 of a
-	// listed-then-compacted key here (02 §5.1).
-	stat, err := obj.Stat()
-	if err != nil {
-		_ = obj.Close()
-		return nil, mapNotFound(err)
-	}
-	return &s3Object{obj: obj, size: stat.Size}, nil
+	return obj, nil
 }
 
 func (r *S3ObjectReader) Get(ctx context.Context, key string) ([]byte, error) {
+	start := time.Now()
 	obj, err := r.mc.Client.GetObject(ctx, r.mc.Bucket(), r.prefix.Apply(key), minio.GetObjectOptions{})
 	if err != nil {
+		s3.ObserveResult(ctx, s3.OperationGet, start, 0, err)
 		return nil, mapNotFound(err)
 	}
 	defer func() { _ = obj.Close() }()
 	body, err := io.ReadAll(obj)
+	s3.ObserveResult(ctx, s3.OperationGet, start, 1, err)
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
@@ -76,19 +73,8 @@ func (r *S3ObjectReader) Get(ctx context.Context, key string) ([]byte, error) {
 }
 
 func mapNotFound(err error) error {
-	if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+	if s3.IsNotFound(err) {
 		return errors.Wrap(cold.ErrNotFound, err.Error())
 	}
 	return err
 }
-
-// s3Object exposes one S3 object as a sized io.ReaderAt; *minio.Object
-// serves discontiguous ReadAt offsets with ranged requests.
-type s3Object struct {
-	obj  *minio.Object
-	size int64
-}
-
-func (o *s3Object) ReadAt(p []byte, off int64) (int, error) { return o.obj.ReadAt(p, off) }
-func (o *s3Object) Close() error                            { return o.obj.Close() }
-func (o *s3Object) Size() int64                             { return o.size }
