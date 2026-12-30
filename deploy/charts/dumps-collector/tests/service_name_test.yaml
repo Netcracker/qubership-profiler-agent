@@ -1,0 +1,18 @@
+suite: dumps-collector Service name
+templates:
+  - templates/service.yaml
+release:
+  name: profiler
+  namespace: profiler
+tests:
+  # The gateway chart's default dumps.upstream,
+  # http://cloud-profiler-dumps-collector.profiler.svc:8080, depends on this
+  # name and port. Change that default together with them.
+  - it: names the Service cloud-profiler-dumps-collector with the http port 8080
+    asserts:
+      - equal:
+          path: metadata.name
+          value: cloud-profiler-dumps-collector
+      - contains:
+          path: spec.ports
+          content: { name: http, port: 8080, protocol: TCP, targetPort: 8080 }

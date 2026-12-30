@@ -6,7 +6,6 @@ plugins {
 
 autostyle {
     kotlinGradle {
-        ktlint("0.40.0")
         trimTrailingWhitespace()
         endWithNewline()
     }

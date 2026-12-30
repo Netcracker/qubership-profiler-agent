@@ -50,14 +50,119 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
-{{/* Effective S3 endpoint: explicit value, or the in-cluster MinIO */}}
+{{/*
+Which S3 gateway of the SeaweedFS subchart the endpoint points at: all-in-one,
+s3 (standalone), filer, or empty when none can serve. See
+profiler-backend.seaweedfsS3Address for the conditions and their order.
+*/}}
+{{- define "profiler-backend.seaweedfsGateway" -}}
+{{- $sw := .Values.seaweedfs -}}
+{{- if and (dig "allInOne" "enabled" false $sw) (dig "allInOne" "s3" "enabled" false $sw) -}}
+all-in-one
+{{- else if and (dig "filer" "enabled" false $sw) (dig "s3" "enabled" false $sw) -}}
+s3
+{{- else if and (dig "filer" "enabled" false $sw) (dig "filer" "s3" "enabled" false $sw) -}}
+filer
+{{- end -}}
+{{- end -}}
+
+{{/*
+Name of the existing Secret that gives the selected gateway its S3 identities,
+empty when it uses the generated ones. Only the all-in-one pod falls back to
+the keys of the other two modes, in the order of all-in-one-deployment.yaml.
+*/}}
+{{- define "profiler-backend.seaweedfsConfigSecret" -}}
+{{- $sw := .Values.seaweedfs -}}
+{{- $gateway := include "profiler-backend.seaweedfsGateway" . -}}
+{{- $allInOne := dig "allInOne" "s3" "existingConfigSecret" "" $sw -}}
+{{- $standalone := dig "s3" "existingConfigSecret" "" $sw -}}
+{{- $filer := dig "filer" "s3" "existingConfigSecret" "" $sw -}}
+{{- if eq $gateway "all-in-one" -}}
+{{- or $allInOne $standalone $filer "" -}}
+{{- else if eq $gateway "s3" -}}
+{{- $standalone | default "" -}}
+{{- else if eq $gateway "filer" -}}
+{{- $filer | default "" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Host and port of the Service in front of the SeaweedFS subchart's S3 gateway.
+The subchart runs the gateway in one of three places, and each has its own
+Service and port key:
+
+  - the all-in-one pod (allInOne.enabled and allInOne.s3.enabled): the
+    all-in-one Service on allInOne.s3.port, or s3.port when that is unset;
+  - a standalone gateway (filer.enabled and s3.enabled): the s3 Service on
+    s3.port;
+  - the filer (filer.enabled and filer.s3.enabled): the s3 Service on
+    filer.s3.port.
+
+Both s3 Service modes need filer.enabled, which the subchart does not check:
+the standalone gateway reaches its filer through the filer-client Service,
+and the filer-hosted one runs in the filer pod, and both exist only with
+filer.enabled.
+The helper checks only that link; whether the filer reaches a master is the
+subchart's configuration (master.enabled or global.seaweedfs.masterServer).
+
+The order matches the subchart's templates: all-in-one-service.yml and
+s3-service.yaml. The name mirrors the subchart's seaweedfs.fullname and
+seaweedfs.componentName helpers, which are out of reach here because they read
+the subchart's .Chart and .Values. Keep all of it in sync when the dependency
+version changes.
+*/}}
+{{- define "profiler-backend.seaweedfsS3Address" -}}
+{{- $sw := .Values.seaweedfs -}}
+{{- $fullname := "" -}}
+{{- if $sw.fullnameOverride -}}
+{{- $fullname = $sw.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := default "seaweedfs" $sw.nameOverride -}}
+{{- if contains $name .Release.Name -}}
+{{- $fullname = .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $fullname = printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- $standalonePort := dig "s3" "port" 8333 $sw -}}
+{{- $suffix := "s3" -}}
+{{- $port := $standalonePort -}}
+{{- $gateway := include "profiler-backend.seaweedfsGateway" . -}}
+{{- if eq $gateway "all-in-one" -}}
+{{- $suffix = "all-in-one" -}}
+{{- $port = dig "allInOne" "s3" "port" "" $sw | default $standalonePort -}}
+{{- else if eq $gateway "filer" -}}
+{{- $port = dig "filer" "s3" "port" 8333 $sw -}}
+{{- else if not $gateway -}}
+{{- fail "seaweedfs.enabled is set, but the subchart runs no S3 gateway: enable seaweedfs.allInOne.s3, or seaweedfs.filer with seaweedfs.s3 or seaweedfs.filer.s3, or set s3.endpoint" -}}
+{{- end -}}
+{{- printf "%s-%s:%v" ($fullname | trunc (int (sub 62 (len $suffix))) | trimSuffix "-") $suffix $port -}}
+{{- end -}}
+
+{{/*
+Stop an upgrade that carries values from a chart version with the built-in
+MinIO. Helm turns a subchart on unless its condition key is a boolean, and
+`helm upgrade --reuse-values` drops this chart's seaweedfs defaults, so without
+the second check such an upgrade installs SeaweedFS that nobody asked for.
+*/}}
+{{- define "profiler-backend.checkStorageValues" -}}
+{{- if dig "enabled" false (.Values.minio | default dict) -}}
+{{- fail "minio.* values are no longer supported: set s3.endpoint, or replace minio.enabled with seaweedfs.enabled (see \"Upgrade from the built-in MinIO\" in the chart README)" -}}
+{{- end -}}
+{{- if not (kindIs "bool" (get (.Values.seaweedfs | default dict) "enabled")) -}}
+{{- fail "seaweedfs.enabled is not true or false, so Helm would install the SeaweedFS subchart: upgrade with --reset-then-reuse-values instead of --reuse-values, or set seaweedfs.enabled explicitly" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Effective S3 endpoint: explicit value, or the SeaweedFS subchart */}}
 {{- define "profiler-backend.s3Endpoint" -}}
+{{- include "profiler-backend.checkStorageValues" . -}}
 {{- if .Values.s3.endpoint -}}
 {{- .Values.s3.endpoint -}}
-{{- else if .Values.minio.enabled -}}
-{{- printf "http://%s-minio:9000" (include "profiler-backend.fullname" .) -}}
+{{- else if .Values.seaweedfs.enabled -}}
+{{- printf "http://%s" (include "profiler-backend.seaweedfsS3Address" .) -}}
 {{- else -}}
-{{- fail "set s3.endpoint, or enable the dev MinIO with minio.enabled=true" -}}
+{{- fail "set s3.endpoint, or install the dev SeaweedFS subchart with seaweedfs.enabled=true" -}}
 {{- end -}}
 {{- end -}}
 
@@ -109,6 +214,30 @@ explicitly. Same fail-fast as the Ingress host above (PR 708 review #11). */}}
 {{- else -}}
 {{- fail "query.httpRoute is enabled but no host can be built: set query.httpRoute.host, or provide CLOUD_PUBLIC_HOST (the cluster public domain, injected on Qubership-managed clusters)" -}}
 {{- end -}}
+{{- end -}}
+
+{{/* Data of the shared ConfigMap: the S3 connection settings */}}
+{{- define "profiler-backend.configData" -}}
+s3-endpoint: {{ include "profiler-backend.s3Endpoint" . | quote }}
+s3-bucket: {{ .Values.s3.bucket | quote }}
+s3-path-prefix: {{ .Values.s3.pathPrefix | quote }}
+{{- end -}}
+
+{{/*
+Pod annotation that rolls a long-running workload when its S3 settings change.
+The process reads the ConfigMap env, the mounted key pair, and the CA bundle
+only at startup. The content of an existing Secret is unknown at render time,
+so a change there needs a manual restart.
+*/}}
+{{- define "profiler-backend.configChecksum" -}}
+{{- $inputs := list (include "profiler-backend.configData" .) -}}
+{{- if not .Values.s3.auth.existingSecret -}}
+{{- $inputs = concat $inputs (list .Values.s3.auth.accessKey .Values.s3.auth.secretKey) -}}
+{{- end -}}
+{{- if not .Values.s3.tls.existingSecret -}}
+{{- $inputs = append $inputs .Values.s3.tls.caCert -}}
+{{- end -}}
+checksum/config: {{ toJson $inputs | sha256sum }}
 {{- end -}}
 
 {{/*

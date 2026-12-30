@@ -123,6 +123,8 @@ type (
 		PodsRangeLimit   time.Duration `envconfig:"PROFILER_MAX_PODS_RANGE" default:"8784h"`
 		MaxScanFiles     int           `envconfig:"PROFILER_MAX_SCAN_FILES" default:"10000"`
 		MaxScanBytes     ByteSize      `envconfig:"PROFILER_MAX_SCAN_BYTES" default:"2GB"`
+		// StatsMaxGroups bounds the groups one /stats source keeps (02 §2.9).
+		StatsMaxGroups int `envconfig:"PROFILER_STATS_MAX_GROUPS" default:"10000"`
 		// ReadMemoryBudget / ReadBudgetWait shape the process-wide read
 		// memory budget and its admission queue (02 §7.5).
 		ReadMemoryBudget ByteSize      `envconfig:"PROFILER_READ_MEMORY_BUDGET" default:"512MB"`
@@ -201,6 +203,20 @@ type (
 		RetentionPodsTTL        TTL `envconfig:"PROFILER_RETENTION_PODS_TTL"`
 
 		S3 S3
+	}
+
+	// MCP is the `mcp` subcommand configuration: the MCP server over the
+	// query service (section 6.3 of the agent-access plan). It reads no S3:
+	// every tool calls query over HTTP. The env names are an implementation
+	// choice; PROFILER_URL is the one the profiler CLI reads too.
+	MCP struct {
+		LogLevel string `envconfig:"PROFILER_LOG_LEVEL" default:"info"`
+		// QueryURL is the query service base URL, such as
+		// http://profiler-backend-query:8080.
+		QueryURL string `envconfig:"PROFILER_URL" required:"true"`
+		// Port serves the MCP endpoint at /mcp and the health probes.
+		Port               int           `envconfig:"PROFILER_MCP_PORT" default:"8090"`
+		ShutdownDrainGrace time.Duration `envconfig:"PROFILER_SHUTDOWN_DRAIN_GRACE" default:"30s"`
 	}
 
 	// S3 carries the object-store connection shared by the subcommands
@@ -306,6 +322,20 @@ func ParseMaintain() (Maintain, error) {
 		return m, errors.Wrap(err, "parse maintain env")
 	}
 	return m, validateTimeBucket(m.TimeBucket)
+}
+
+// ParseMCP reads the `mcp` configuration from the environment.
+func ParseMCP() (MCP, error) {
+	var m MCP
+	if err := envconfig.Process("", &m); err != nil {
+		return m, errors.Wrap(err, "parse mcp env")
+	}
+	// required rejects an unset variable only; an empty one would fail on
+	// the first tool call instead of at startup.
+	if strings.TrimSpace(m.QueryURL) == "" {
+		return m, errors.New("PROFILER_URL must name the query service, such as http://profiler-backend-query:8080")
+	}
+	return m, nil
 }
 
 // validateTimeBucket rejects a PROFILER_TIME_BUCKET that does not divide the

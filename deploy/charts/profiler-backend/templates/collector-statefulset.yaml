@@ -15,6 +15,8 @@ spec:
       {{- include "profiler-backend.selectorLabels" (dict "root" . "component" "collector") | nindent 6 }}
   template:
     metadata:
+      annotations:
+        {{- include "profiler-backend.configChecksum" . | nindent 8 }}
       labels:
         {{- include "profiler-backend.labels" (dict "root" . "component" "collector") | nindent 8 }}
     spec:
@@ -97,6 +99,10 @@ spec:
   volumeClaimTemplates:
     - metadata:
         name: data
+        {{- with ((.Values.pvc).metadata).annotations }}
+        annotations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
       spec:
         accessModes: [ReadWriteOnce]
         {{- with .Values.collector.storage.storageClassName }}

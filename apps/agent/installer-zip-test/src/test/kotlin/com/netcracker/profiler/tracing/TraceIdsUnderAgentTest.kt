@@ -13,6 +13,8 @@ import io.opentelemetry.api.trace.TraceState
 import io.opentelemetry.context.Context
 import io.opentelemetry.context.ContextKey
 import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
+import io.opentelemetry.sdk.trace.export.SpanExporter
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
@@ -29,7 +31,11 @@ import java.net.URLClassLoader
  * are spelled out rather than taken from `TraceIds`, so a renamed constant fails here.
  */
 class TraceIdsUnderAgentTest {
-    private val tracer = SdkTracerProvider.builder().build().get("test")
+    // A processor keeps SDK tracing enabled even though these tests do not export spans.
+    private val tracer = SdkTracerProvider.builder()
+        .addSpanProcessor(SimpleSpanProcessor.create(SpanExporter.composite()))
+        .build()
+        .get("test")
 
     private fun <T> profiled(body: () -> T): T {
         Profiler.enter("OpenTelemetryTraceIdsTest.profiled")

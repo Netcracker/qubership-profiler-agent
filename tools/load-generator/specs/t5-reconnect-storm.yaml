@@ -23,33 +23,16 @@ endpoints:
 
 images:
   backend: CHANGE-ME             # profiler-backend@sha256:...
-  runner: CHANGE-ME              # cdt-load-generator@sha256:...
+  runner: CHANGE-ME              # qubership-profiler-load-generator@sha256:...
 helmValues: ./values-snapshot.yaml
 
-workload:                        # complete freeze; must equal k6.workload of the stand
-  PODS_PER_VU: "1"
-  THREADS_PER_POD: "2"           # a little data per incarnation: dictionary + a few calls
-  CALLS_PER_SEC: "3"
-  DICT_INITIAL: "2000"           # the full dictionary re-sent every cycle is the point
-  DICT_GROWTH_PER_MIN: "10"
-  DURATION_THRESHOLDS: "100ms,1s,10s"
-  DURATION_SHARES: "0.90,0.07,0.025,0.005"
-  STACK_DEPTH: "10"
-  SQL_SHARE: "0.2"
-  SQL_BYTES: "1024"
-  SQL_DEDUP: "0.9"
-  XML_SHARE: "0.05"
-  XML_BYTES: "4096"
-  SUSPEND_RATE: "0.5"
-  ERROR_SHARE: "0.01"
-  REQUEST_ID_SHARE: "1"
-  CPU_FRACTION: "0"
-  WAIT_FRACTION: "0"
-  MEMORY_BYTES: "4096"
-  SEED: "1"
-  START_SPREAD: "10s"            # spread the initial storm front
-  RESTART_INTERVAL: "10s"
-  CHURN_INTERVAL: "45s"          # ~40 reconnects/min across the fleet (jitter ±20%)
+workload:  # profiles/baseline.env plus the knobs below; the runner resolves the full map
+  profile: baseline
+  overrides:
+    THREADS_PER_POD: "2" # a little data per incarnation: dictionary + a few calls
+    CALLS_PER_SEC: "3"
+    START_SPREAD: "10s" # spread the initial storm front
+    CHURN_INTERVAL: "45s" # ~40 reconnects/min across the fleet (jitter ±20%)
 
 ramp:
   levels: [40]                   # one fixed level: a storm soak, not a ramp

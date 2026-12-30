@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { MsgpackDecodeError, decodeTree } from './decode';
@@ -69,14 +69,14 @@ const treeArb: fc.Arbitrary<TreeWire> = nodeArb(3).map((root) => ({
 }));
 
 describe('decoder totality under fuzz', () => {
-  it('never throws anything but MsgpackDecodeError on arbitrary bytes', () => {
-    fc.assert(
+  it('never throws anything but MsgpackDecodeError on arbitrary bytes', async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 512 }), (bytes) => decodeIsTotal(bytes)),
       { numRuns: 500 },
     );
   });
 
-  it('never throws anything but MsgpackDecodeError on a corrupted valid payload', () => {
+  it('never throws anything but MsgpackDecodeError on a corrupted valid payload', async () => {
     const base = encodeTree({
       v: 1,
       methods: [...METHODS],
@@ -95,7 +95,7 @@ describe('decoder totality under fuzz', () => {
         ],
       },
     });
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fc.tuple(fc.nat(base.length - 1), fc.integer({ min: 0, max: 255 })), { minLength: 1, maxLength: 8 }),
         (mutations) => {
@@ -108,8 +108,8 @@ describe('decoder totality under fuzz', () => {
     );
   });
 
-  it('decode ∘ encode is identity on synthetic trees', () => {
-    fc.assert(
+  it('decode ∘ encode is identity on synthetic trees', async () => {
+    await fc.assert(
       fc.property(treeArb, (tree) => {
         expect(decodeTree(encodeTree(tree))).toEqual(tree);
       }),

@@ -18,6 +18,8 @@ spec:
       {{- include "profiler-backend.selectorLabels" (dict "root" . "component" "maintain") | nindent 6 }}
   template:
     metadata:
+      annotations:
+        {{- include "profiler-backend.configChecksum" . | nindent 8 }}
       labels:
         {{- include "profiler-backend.labels" (dict "root" . "component" "maintain") | nindent 8 }}
     spec:

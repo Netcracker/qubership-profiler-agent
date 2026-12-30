@@ -3,37 +3,93 @@ global:
   metricsPort: 5656
   # k6 REST API; the run orchestrator scales VUs through it.
   restPort: 6565
-  prometheusRW: true
+  # k6 metrics through Prometheus remote write. Unset: on when
+  # deployment.envRW.K6_PROMETHEUS_RW_SERVER_URL is set. true requires the
+  # URL; false turns remote write off even with a URL.
+  prometheusRW: null
+
+# controlled: a Deployment that starts at 0 VUs; the run orchestrator scales
+# it over the k6 REST API (ceiling, soak, and fault runs).
+# constant: a Job that runs constant.vus fleets for DURATION and completes
+# (test data). A Job cannot be changed in place; reinstall the release.
+mode: controlled
+
+constant:
+  # Fleets of PODS_PER_VU virtual pods each.
+  vus: 5
+  # Unset keeps a finished Job (and its logs) until the release goes away.
+  ttlSecondsAfterFinished: null
+
+# The image CI publishes. deployment.image, when set, replaces it.
+image:
+  repository: ghcr.io/netcracker/qubership-profiler-load-generator
+  tag: main@sha256:db3b2f1df08906661aac9ee3a2031a20c745d41e36cb0a1e7cc4bccfa8e885f3
+  # Unset: Kubernetes picks it from the tag (Always for latest or no tag).
+  pullPolicy: null
+
+workload:
+  # A file in tools/load-generator/profiles/ (baseline, t3-idle,
+  # query-baseline) that sets every workload knob; deployment.env entries
+  # override single knobs. Empty: deployment.env must set every knob, or the
+  # scenario refuses to start.
+  profile: ""
+
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
 
 deployment:
+  # A full image reference, e.g. qubership-profiler-load-generator:dev from
+  # make -C tools/load-generator image. Empty uses image.*.
   image: ""
 
-  # Everything scripts/scenario.js reads; workload knobs beyond these defaults
-  # come from the frozen run spec (doc/run-orchestration.md).
+  # The scenario's environment. Workload knobs come from workload.profile
+  # unless set here. MODE and VUS come from mode and constant.vus.
   env:
-    COLLECTOR_HOST: profiler-backend-collector-agent.profiler-load.svc
+    # Empty: profiler-backend-collector-agent.<release namespace>.svc
+    COLLECTOR_HOST: ""
     COLLECTOR_PORT: "1715"
     EMULATOR_NAMESPACE: load
     EMULATOR_SERVICE: load-svc
-    PODS_PER_VU: "1"
     MAX_VUS: "600"
     DURATION: 2h
     TESTID: dev
 
-  # Used only when prometheusRW = true
+  # The remote-write endpoint and its settings. Setting
+  # K6_PROMETHEUS_RW_SERVER_URL turns remote write on unless
+  # global.prometheusRW is false.
   envRW:
     K6_PROMETHEUS_RW_SERVER_URL: ""
     K6_PROMETHEUS_RW_PUSH_INTERVAL: 10s
     K6_PROMETHEUS_RW_TREND_STATS: min,max,avg,p(90),p(95)
 
-  # Used only when prometheusRW = true
-  secretEnvRW:
-    K6_PROMETHEUS_RW_USERNAME: admin
-    K6_PROMETHEUS_RW_PASSWORD: admin
+  # Basic-auth credentials for the remote-write endpoint, stored in a Secret
+  # and passed to k6 whenever remote write is on (see envRW), e.g.
+  #   K6_PROMETHEUS_RW_USERNAME: <user>
+  #   K6_PROMETHEUS_RW_PASSWORD: <password>
+  # Empty renders no Secret.
+  secretEnvRW: {}
 
+# A ServiceMonitor for the runner's Go runtime metrics on metricsPort.
+# Unset: rendered when the cluster serves monitoring.coreos.com/v1; true
+# renders it anyway, false never.
+serviceMonitor:
+  enabled: null
+
+# An Ingress for /metrics on metricsPort. Chart 0.1.0 switched it with
+# grafanaDashboard.enabled instead; while a release still carries that value
+# (an upgrade with --reuse-values), it decides and ingress.enabled is ignored.
 ingress:
-  enabled: true
+  enabled: false
   host: ""
-
-grafanaDashboard:
-  enabled: true

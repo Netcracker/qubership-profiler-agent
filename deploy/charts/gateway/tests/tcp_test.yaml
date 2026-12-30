@@ -1,0 +1,86 @@
+suite: profiler_tcp
+templates:
+  - templates/configmap.yaml
+  - templates/rules-configmap.yaml
+  - templates/deployment.yaml
+  - templates/service.yaml
+release:
+  name: test
+set:
+  image.tag: ci
+  tcp.enabled: true
+tests:
+  - it: renders no extension or port by default
+    set:
+      tcp.enabled: false
+    asserts:
+      - template: templates/configmap.yaml
+        notMatchRegex:
+          path: data["otel.yaml"]
+          pattern: "profiler_tcp"
+      - template: templates/service.yaml
+        notContains:
+          path: spec.ports
+          content: { name: cdt-tcp, port: 1715, targetPort: cdt-tcp, protocol: TCP }
+
+  # The profiler-backend chart's tests/service_name_test.yaml asserts the
+  # Service name this default depends on.
+  - it: maps the tcp values to profiler_tcp keys and relays to the backend by default
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["otel.yaml"]
+          pattern: "profiler_tcp:\n\s+endpoint: 0.0.0.0:1715\n\s+max_connections: 256\n\s+mode: passthrough\n\s+rules_file: /etc/gateway/rules/rules.yaml\n\s+upstream: profiler-profiler-backend-collector-agent.profiler.svc:1715\n"
+      - matchRegex:
+          path: data["otel.yaml"]
+          pattern: "service:\n\s+extensions:\n\s+- health_check\n\s+- profiler_tcp\n"
+
+  - it: renders and mounts the rules ConfigMap for tcp alone
+    asserts:
+      - template: templates/rules-configmap.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: { name: rules, mountPath: /etc/gateway/rules, readOnly: true }
+
+  - it: exposes cdt-tcp on 1715 in the container and the Service
+    asserts:
+      - template: templates/service.yaml
+        contains:
+          path: spec.ports
+          content: { name: cdt-tcp, port: 1715, targetPort: cdt-tcp, protocol: TCP }
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].ports
+          content: { name: cdt-tcp, containerPort: 1715, protocol: TCP }
+
+  - it: renders both extensions with one rules file
+    set:
+      dumps.enabled: true
+    asserts:
+      - template: templates/configmap.yaml
+        matchRegex:
+          path: data["otel.yaml"]
+          pattern: "service:\n\s+extensions:\n\s+- health_check\n\s+- profiler_dumps\n\s+- profiler_tcp\n"
+      - template: templates/service.yaml
+        equal:
+          path: spec.ports
+          value:
+            - { name: otel-grpc, port: 4317, targetPort: otel-grpc, protocol: TCP }
+            - { name: otel-http, port: 4318, targetPort: otel-http, protocol: TCP }
+            - { name: jaeger-grpc, port: 14250, targetPort: jaeger-grpc, protocol: TCP }
+            - { name: jaeger-thrift, port: 14268, targetPort: jaeger-thrift, protocol: TCP }
+            - { name: zipkin, port: 9411, targetPort: zipkin, protocol: TCP }
+            - { name: cdt-http, port: 8080, targetPort: cdt-http, protocol: TCP }
+            - { name: cdt-tcp, port: 1715, targetPort: cdt-tcp, protocol: TCP }
+            - { name: agent-probes, port: 8888, targetPort: probes, protocol: TCP }
+            - { name: metrics, port: 8889, targetPort: metrics, protocol: TCP }
+      - template: templates/deployment.yaml
+        lengthEqual:
+          path: spec.template.spec.volumes
+          count: 2
+      - template: templates/rules-configmap.yaml
+        hasDocuments:
+          count: 1

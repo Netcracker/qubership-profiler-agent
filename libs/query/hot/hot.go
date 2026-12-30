@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/calltree"
@@ -80,6 +81,7 @@ type (
 
 	callsBody struct {
 		Calls []model.CallJSON `json:"calls"`
+		Order string           `json:"order"`
 	}
 
 	podsBody struct {
@@ -126,6 +128,10 @@ func (d DNSDiscovery) Replicas(ctx context.Context) ([]string, error) {
 	return urls, nil
 }
 
+// ErrOrderUnsupported marks a replica that does not implement the requested
+// /calls order: an older collector during a rolling upgrade.
+var ErrOrderUnsupported = errors.New("the collector does not implement this order")
+
 // NewClient builds the fan-out HTTP client (PROFILER_FANOUT_TIMEOUT, §7.2)
 // drawing large response bodies from b (02 §7.5; nil disables charging).
 func NewClient(timeout time.Duration, b *budget.Budget) *Client {
@@ -141,8 +147,15 @@ func (c *Client) HotWindow(ctx context.Context, baseURL string) (Window, error) 
 
 // Calls fetches one replica's rows past the cursor position: the same
 // parameters as /api/v1/calls plus the keyset (02 §3, §2.3.1). The replica
-// returns them already in the shared (ts_ms DESC, pk ASC) order, so the
-// result plugs into the k-way merge as one run.
+// returns them already in the query's order, so the result plugs into the
+// k-way merge as one run.
+//
+// A collector that predates duration_desc ignores `order` and returns rows
+// in start order, which no merge can use: its page holds the newest rows, not
+// the longest. The response echoes the order, so such a replica fails with
+// ErrOrderUnsupported and the caller reports it as a partial source
+// (02 §2.3.5, §7.4). A collector that knows `order` but not this one answers
+// 400, which fails the replica the same way.
 //
 // The response body is read through the budget and the returned lease owns
 // the decoded rows' footprint (02 §7.5); the caller moves it into the
@@ -151,8 +164,10 @@ func (c *Client) HotWindow(ctx context.Context, baseURL string) (Window, error) 
 func (c *Client) Calls(ctx context.Context, baseURL string, q model.CallsQuery, after *model.Position, limit int) ([]model.CallRow, *budget.Lease, error) {
 	v := q.Values()
 	if after != nil {
-		v.Set("after_ts_ms", strconv.FormatInt(after.TsMs, 10))
-		v.Set("after_pk", after.PK.PathString())
+		v.Set(model.AfterKeyParam(q.Order), strconv.FormatInt(q.Order.Key(*after), 10))
+		if !after.NoPK {
+			v.Set("after_pk", after.PK.PathString())
+		}
 	}
 	v.Set("limit", strconv.Itoa(limit))
 	u := baseURL + "/internal/v1/calls?" + v.Encode()
@@ -173,7 +188,11 @@ func (c *Client) Calls(ctx context.Context, baseURL string, q model.CallsQuery, 
 	var body callsBody
 	if err := json.Unmarshal(raw, &body); err != nil {
 		lease.Release()
-		return nil, nil, errors.Wrapf(err, "decode %s", u)
+		return nil, nil, errors.Wrapf(err, "decode %s", safeURL(u))
+	}
+	if q.Order.NeedsSort() && body.Order != q.Order.String() {
+		lease.Release()
+		return nil, nil, errors.Wrapf(ErrOrderUnsupported, "order=%s", q.Order)
 	}
 	rows := make([]model.CallRow, 0, len(body.Calls))
 	for _, call := range body.Calls {
@@ -207,18 +226,41 @@ func (c *Client) getBudgeted(ctx context.Context, u string, maxBytes int64) ([]b
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, redactURLError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		if req.URL.RawQuery != "" {
+			// The body may quote a filter value back (a 400 detail does).
+			return nil, nil, fmt.Errorf("GET %s: %s", safeURL(u), resp.Status)
+		}
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 		return nil, nil, fmt.Errorf("GET %s: %s: %s", u, resp.Status, snippet)
 	}
 	body, lease, err := c.readBudgetedBody(ctx, resp, maxBytes)
 	if err != nil {
-		return nil, nil, errors.Wrapf(err, "read %s", u)
+		return nil, nil, errors.Wrapf(err, "read %s", safeURL(u))
 	}
 	return body, lease, nil
+}
+
+// safeURL drops the query string of a replica URL for an error message. A
+// filter there can carry a call param's value, such as a session ID, and the
+// message reaches logs and partial_reasons.
+func safeURL(u string) string {
+	if i := strings.IndexByte(u, '?'); i >= 0 {
+		return u[:i]
+	}
+	return u
+}
+
+// redactURLError applies safeURL to the URL a transport error quotes.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		ue.URL = safeURL(ue.URL)
+	}
+	return err
 }
 
 func (c *Client) readBudgetedBody(ctx context.Context, resp *http.Response, maxBytes int64) ([]byte, *budget.Lease, error) {

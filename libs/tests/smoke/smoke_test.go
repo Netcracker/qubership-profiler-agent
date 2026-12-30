@@ -15,8 +15,10 @@ package smoke
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,11 +28,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/emulator"
+	profio "github.com/Netcracker/qubership-profiler-agent/libs/wire/io"
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
+	model "github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol"
 	"github.com/Netcracker/qubership-profiler-backend/libs/calltree"
-	"github.com/Netcracker/qubership-profiler-backend/libs/emulator"
-	profio "github.com/Netcracker/qubership-profiler-backend/libs/io"
-	"github.com/Netcracker/qubership-profiler-backend/libs/log"
-	model "github.com/Netcracker/qubership-profiler-backend/libs/protocol"
 	querymodel "github.com/Netcracker/qubership-profiler-backend/libs/query/model"
 	"github.com/Netcracker/qubership-profiler-backend/libs/tests/helpers/wire"
 	"github.com/minio/minio-go/v7"
@@ -61,7 +63,10 @@ func envOr(key, fallback string) string {
 
 var (
 	agentAddr = envOr("SMOKE_AGENT_ADDR", "localhost:1715")
-	queryURL  = envOr("SMOKE_QUERY_URL", "http://localhost:8080")
+	// The cold phase's session can take its own route to the collector: behind
+	// kubectl port-forward, the end of the hot session can take the tunnel down.
+	coldAgentAddr = envOr("SMOKE_COLD_AGENT_ADDR", agentAddr)
+	queryURL      = envOr("SMOKE_QUERY_URL", "http://localhost:8080")
 	// query serves /metrics on its own listener, which no Service or ingress
 	// publishes (04 §12), so the harness forwards it separately from queryURL.
 	queryMetricsURL = envOr("SMOKE_QUERY_METRICS_URL", "http://localhost:8082")
@@ -162,7 +167,7 @@ func TestStage1EndToEnd(t *testing.T) {
 			TraceFileIndex: 1, BufferOffset: int(offs[1]), RecordIndex: 0},
 	}
 
-	ac := connectAgent(t, ctx, podHot)
+	ac := connectAgent(t, ctx, agentAddr, podHot)
 	sendStream(t, ac, model.StreamDictionary, 0, wire.DictionaryStream(dictWords))
 	sendStream(t, ac, model.StreamTrace, 0, trace)
 	sendStream(t, ac, model.StreamCalls, 0, wire.CallsStreamRecords(hotBase, calls))
@@ -202,8 +207,7 @@ func TestStage1EndToEnd(t *testing.T) {
 
 	// A clean close finalizes the pod-restart; its bucket still seals only
 	// when it ages out, which keeps the hot rows hot for the rest of the run.
-	require.NoError(t, ac.CommandClose())
-	_ = ac.Close()
+	closeAgent(t, ac)
 
 	// --- Cold phase: a two-hour-old bucket seals and uploads, then the
 	// collector goes away and the wide range answers from S3 alone.
@@ -226,15 +230,14 @@ func TestStage1EndToEnd(t *testing.T) {
 			TraceFileIndex: 1, BufferOffset: int(coldOffs[1]), RecordIndex: 0},
 	}
 
-	acCold := connectAgent(t, ctx, podCold)
+	acCold := connectAgent(t, ctx, coldAgentAddr, podCold)
 	sendStream(t, acCold, model.StreamDictionary, 0, wire.DictionaryStream(dictWords))
 	sendStream(t, acCold, model.StreamTrace, 0, coldTrace)
 	sendStream(t, acCold, model.StreamCalls, 0, wire.CallsStreamRecords(coldBase, coldCalls))
 	sendStream(t, acCold, model.StreamSuspend, 0, wire.SuspendStream(coldBase, []wire.SuspendEvent{
 		{DeltaMs: 8, AmountMs: 2},
 	}))
-	require.NoError(t, acCold.CommandClose())
-	_ = acCold.Close()
+	closeAgent(t, acCold)
 
 	// The aged bucket is due immediately; the compose loops run every 2 s.
 	// The sealed rows are self-contained (01 §3.6): no snapshot object exists
@@ -308,13 +311,13 @@ func waitReady(t *testing.T, url string, timeout time.Duration) {
 // port-forward the local accept succeeds before the backend stream exists, so
 // the first connection can die with an EOF while the tunnel (or the collector
 // endpoint) warms up.
-func connectAgent(t *testing.T, ctx context.Context, pod string) *emulator.AgentConnection {
+func connectAgent(t *testing.T, ctx context.Context, addr, pod string) *emulator.AgentConnection {
 	t.Helper()
 	var ac *emulator.AgentConnection
 	require.Eventually(t, func() bool {
 		ac = emulator.PrepareAgent(ctx, nil, noopListener{}, pod)
 		if err := ac.Prepare(emulator.ConnectionOpts{
-			ProtocolAddress: agentAddr,
+			ProtocolAddress: addr,
 			Timeout: profio.TcpTimeout{
 				ConnectTimeout: 10 * time.Second,
 				SessionTimeout: 60 * time.Second,
@@ -322,19 +325,39 @@ func connectAgent(t *testing.T, ctx context.Context, pod string) *emulator.Agent
 				WriteTimeout:   5 * time.Second,
 			},
 		}).Connect(); err != nil {
-			t.Logf("agent connect to %s: %s", agentAddr, err)
+			t.Logf("agent connect to %s: %s", addr, err)
 			return false
 		}
 		if err := ac.InitializeConnection(model.PROTOCOL_VERSION_V3, nsSmoke, svcSmoke, pod); err != nil {
-			t.Logf("agent init on %s: %s", agentAddr, err)
+			t.Logf("agent init on %s: %s", addr, err)
 			_ = ac.Close()
 			return false
 		}
 		return true
-	}, 30*time.Second, time.Second, "agent must connect and initialize against %s", agentAddr)
+	}, 30*time.Second, time.Second, "agent must connect and initialize against %s", addr)
 	require.Equal(t, model.PROTOCOL_VERSION_V2, ac.ServerVersion(),
 		"the collector must reply V2 (06-wire-protocol-server.md §3)")
 	return ac
+}
+
+// closeAgent sends COMMAND_CLOSE and waits for the peer to disconnect.
+// If the wait expires, it closes locally without confirming the disconnect.
+// When the collector closes first, the gateway resets the agent leg.
+// That reset can take down kubectl port-forward and any cold connection
+// already using it. Waiting gives the reset time to reach the tunnel before
+// the next dial, where connectAgent can retry while the forward restarts.
+func closeAgent(t *testing.T, ac *emulator.AgentConnection) {
+	t.Helper()
+	require.NoError(t, ac.CommandClose())
+	buf := make([]byte, 512)
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		_, err := ac.Read(buf)
+		var ne net.Error
+		if err != nil && !(errors.As(err, &ne) && ne.Timeout()) {
+			break
+		}
+	}
+	_ = ac.Close()
 }
 
 // sendStream opens one agent stream file and feeds it in RCV_DATA payloads,

@@ -10,8 +10,8 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	client "github.com/Netcracker/qubership-profiler-backend/apps/dumps-collector/pkg/client"
-	"github.com/Netcracker/qubership-profiler-backend/libs/log"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -31,12 +31,12 @@ const (
 
 // Client implements the database client for SQLite
 type Client struct {
-	db               *gorm.DB
-	schemas          *template.Template
-	dumpTableName    string
-	partitionSchema  string
-	usedParams       client.DBParams
-	partitionsMu     *sync.RWMutex
+	db                 *gorm.DB
+	schemas            *template.Template
+	dumpTableName      string
+	partitionSchema    string
+	usedParams         client.DBParams
+	partitionsMu       *sync.RWMutex
 	existingPartitions map[string]bool
 }
 
