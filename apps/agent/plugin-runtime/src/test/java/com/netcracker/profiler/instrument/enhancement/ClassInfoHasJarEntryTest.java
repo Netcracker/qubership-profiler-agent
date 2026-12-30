@@ -65,6 +65,19 @@ class ClassInfoHasJarEntryTest {
     }
 
     @Test
+    void aJarNestedInAFatJarUnderADirectoryThatStartsWithAnExclamationMarkIsRead() throws IOException {
+        File fatJar = Files.createDirectories(tempDir.resolve("!app")).resolve("app.jar").toFile();
+        try (OutputStream out = new FileOutputStream(fatJar); JarOutputStream jarOut = new JarOutputStream(out)) {
+            jarOut.putNextEntry(new ZipEntry("BOOT-INF/lib/sdk.jar"));
+            jarOut.write(Files.readAllBytes(jarWith(ENTRY).toPath()));
+            jarOut.closeEntry();
+        }
+        ClassInfo info = classFrom(new File(fatJar, "!BOOT-INF/lib/sdk.jar"));
+        assertEquals(Boolean.TRUE, info.hasJarEntry(ENTRY));
+        assertEquals(Boolean.FALSE, info.hasJarEntry("io/example/Missing.class"));
+    }
+
+    @Test
     void aClassDirectoryIsRead() throws IOException {
         Path classes = Files.createDirectories(tempDir.resolve("exploded sdk"));
         Path entry = classes.resolve(ENTRY);

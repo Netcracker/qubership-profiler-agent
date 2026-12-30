@@ -4,8 +4,6 @@ import com.netcracker.profiler.instrument.TypeUtils;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.UnsupportedEncodingException;
-import java.net.URLDecoder;
 import java.security.ProtectionDomain;
 import java.util.HashMap;
 import java.util.Map;
@@ -52,28 +50,23 @@ public abstract class ClassInfo {
         if (fullJarName == null) {
             return null;
         }
-        int jarSeparatorIdx = fullJarName.indexOf("!/");
-        if (jarSeparatorIdx == -1) {
-            jarSeparatorIdx = fullJarName.indexOf("/!");
-        }
-        String outerName = jarSeparatorIdx == -1 ? fullJarName : fullJarName.substring(0, jarSeparatorIdx);
-        File outer = existingFile(outerName);
-        if (outer == null) {
+        JarLocation location = JarLocation.of(fullJarName);
+        if (location == null) {
             return null;
         }
-        if (outer.isDirectory()) {
+        if (location.file.isDirectory()) {
             // An exploded jar, or the class output of a build
-            return jarSeparatorIdx == -1 ? new File(outer, entryName).isFile() : null;
+            return new File(location.file, entryName).isFile();
         }
         try {
-            if (jarSeparatorIdx == -1) {
-                try (JarFile jarFile = new JarFile(outer)) {
+            if (location.nestedJar == null) {
+                try (JarFile jarFile = new JarFile(location.file)) {
                     return jarFile.getEntry(entryName) != null;
                 }
             }
             // A jar nested in another one, as in a Spring Boot fat jar
-            try (JarFile outerJar = new JarFile(outer)) {
-                JarEntry nestedJar = outerJar.getJarEntry(fullJarName.substring(jarSeparatorIdx + 2));
+            try (JarFile outerJar = new JarFile(location.file)) {
+                JarEntry nestedJar = outerJar.getJarEntry(location.nestedJar);
                 if (nestedJar == null) {
                     return null;
                 }
@@ -89,28 +82,6 @@ public abstract class ClassInfo {
         } catch (IOException e) {
             return null;
         }
-    }
-
-    /**
-     * Returns the file at {@code path}, or null when there is none. The jar name keeps the
-     * percent escapes of the URL it comes from, such as {@code %20} for a space, so the decoded
-     * path is tried as well.
-     */
-    private static File existingFile(String path) {
-        File file = new File(path);
-        if (file.exists()) {
-            return file;
-        }
-        if (path.indexOf('%') == -1) {
-            return null;
-        }
-        try {
-            // URLDecoder also turns "+" into a space, which a path does not mean
-            file = new File(URLDecoder.decode(path.replace("+", "%2B"), "UTF-8"));
-        } catch (UnsupportedEncodingException | IllegalArgumentException e) {
-            return null;
-        }
-        return file.exists() ? file : null;
     }
 
     public String getClassName() {

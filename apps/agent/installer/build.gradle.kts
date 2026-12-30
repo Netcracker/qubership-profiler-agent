@@ -86,23 +86,46 @@ val buildMockCollectorImage by tasks.registering {
 
 val coreBaseImageTag = "qubership/qubership-core-base-image:profiler-latest"
 
-val buildBaseImage by tasks.registering(Exec::class) {
+/**
+ * Registers a task that builds the `-prof` image of qubership-core-base-images from [dockerfile], with the profiler
+ * agent of this build in it. The Dockerfiles declare `BASE_IMAGE` with no default, so [baseImage] is required.
+ */
+fun registerBaseImageBuild(
+    taskName: String,
+    taskDescription: String,
+    dockerfile: String,
+    tag: String,
+    baseImage: String,
+) = tasks.register<Exec>(taskName) {
     group = LifecycleBasePlugin.BUILD_GROUP
-    description = "Builds java-base image with the latest profiler agent"
+    description = taskDescription
     dependsOn(cloneBaseImageRepoIfNeeded, copyInstallerZipToDockerArtifacts)
     executable = "docker"
     workingDir(baseImageRepo)
     args("build")
-    args("--file", "images/java-21-alpine-prof/Dockerfile")
-    args("-t", coreBaseImageTag)
-    // Pass the Alpine base explicitly, as the qubership-core-base-images CI does: the Dockerfile default
-    // is pinned to a digest of qubership-core-base:latest, and that tag became the UBI image,
-    // see https://github.com/Netcracker/qubership-core-base-images/issues/277
-    args("--build-arg", "BASE_IMAGE=ghcr.io/netcracker/qubership-core-base:alpine-latest")
+    args("--file", dockerfile)
+    args("-t", tag)
+    args("--build-arg", "BASE_IMAGE=$baseImage")
     args("--build-arg", "QUBERSHIP_PROFILER_ARTIFACT_SOURCE=local")
     args("--build-arg", "QUBERSHIP_PROFILER_VERSION=$version")
     args(".")
 }
+
+val buildBaseImage = registerBaseImageBuild(
+    taskName = "buildBaseImage",
+    taskDescription = "Builds java-base image with the latest profiler agent",
+    dockerfile = "images/java-21-alpine-prof/Dockerfile",
+    tag = coreBaseImageTag,
+    baseImage = "ghcr.io/netcracker/qubership-core-base:alpine-latest",
+)
+
+registerBaseImageBuild(
+    taskName = "buildBaseImageJdk25",
+    taskDescription = "Builds the JDK 25 java-base image with the latest profiler agent",
+    dockerfile = "images/java-25-alpine-prof/Dockerfile",
+    tag = "qubership/qubership-core-base-image:profiler-jdk25-latest",
+    baseImage = "ghcr.io/netcracker/qubership-java-base:25-alpine-latest",
+)
 
 val testAppJarElements = configurations.dependencyScope("testAppJarElements") {
     description = "Declares a dependency for test application"
