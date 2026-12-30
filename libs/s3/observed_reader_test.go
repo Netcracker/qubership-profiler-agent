@@ -112,7 +112,7 @@ func TestObservedReaderAt_NoSuchKeyCountsCompletedAndStops(t *testing.T) {
 }
 
 // barrierReaderAt holds two concurrent ReadAt calls until both have entered
-// and then fails both, exercising stop()'s single-winner guarantee.
+// and then fails both, exercising markFailed()'s single-winner guarantee.
 type barrierReaderAt struct {
 	started sync.WaitGroup
 	err     error

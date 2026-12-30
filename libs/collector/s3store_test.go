@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/hotstore"
@@ -174,6 +175,30 @@ func TestS3ObjectStore_PutMetrics(t *testing.T) {
 
 		before := readOpCounts(t, reg, s3.OperationPut)
 		require.Error(t, store.PutFile(context.Background(), "parquet/v1/a.parquet", filepath.Join(t.TempDir(), "absent")))
+		assert.Equal(t, opCounts{}, readOpCounts(t, reg, s3.OperationPut).minus(before))
+	})
+
+	t.Run("PutFile unreadable local source after open and stat does not count as an S3 error", func(t *testing.T) {
+		var calls atomic.Int32
+		mc := newFakeS3Client(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		})
+		store := NewS3ObjectStore(mc, "")
+
+		// On Unix, os.Open and f.Stat succeed on a directory (with size > 0),
+		// so minio-go fails while reading the source to compute Content-MD5.
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "entry"), []byte("x"), 0o600))
+		info, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+		require.Positive(t, info.Size())
+
+		before := readOpCounts(t, reg, s3.OperationPut)
+		err := store.PutFile(context.Background(), "parquet/v1/a.parquet", dir)
+		var pathErr *os.PathError
+		require.ErrorAs(t, err, &pathErr)
+		assert.Zero(t, calls.Load())
 		assert.Equal(t, opCounts{}, readOpCounts(t, reg, s3.OperationPut).minus(before))
 	})
 }

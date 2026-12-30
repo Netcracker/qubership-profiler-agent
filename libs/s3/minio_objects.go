@@ -124,7 +124,10 @@ func (m *MinioClient) PutObject(ctx context.Context, filename, objectName string
 	startTime := time.Now()
 	opts := minio.PutObjectOptions{ContentType: "application/octet-stream"}
 	info, err := m.Client.PutObject(ctx, bucketName, objectName, object, objectStat.Size(), opts)
-	ObserveResult(ctx, OperationPut, startTime, 1, err)
+	var pathErr *os.PathError
+	if err == nil || !errors.As(err, &pathErr) {
+		ObserveResult(ctx, OperationPut, startTime, 1, err)
+	}
 	if err != nil {
 		log.Error(ctx, err, "[%s] couldn't upload file '%s' [%d bytes] as object '%s'",
 			bucketName, filename, objectStat.Size(), objectName)
@@ -163,8 +166,8 @@ func (m *MinioClient) RemoveObject(ctx context.Context, objectName, versionId st
 //
 // Under [OperationRemoveMany], a call that removes at least one object records
 // one completed call with the removed count, and also records one error when
-// S3 refused other entries in the same response. A call that removes no
-// objects records one error (or nothing when ctx ended the call). An empty
+// S3 refused or omitted other entries in the same response. A call that removes
+// no objects records one error (or nothing when ctx ended the call). An empty
 // objList sends no request and records nothing.
 func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.ObjectInfo) map[string]error {
 	errs := make(map[string]error)
@@ -175,8 +178,10 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 	startTime := time.Now()
 	bucketName := m.Bucket()
 
+	pending := make(map[string]int, len(objList))
 	ch := make(chan minio.ObjectInfo, len(objList))
 	for _, obj := range objList {
+		pending[obj.Key]++
 		ch <- *obj
 	}
 	close(ch)
@@ -185,6 +190,9 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 	removed := 0
 	var firstErr error
 	for res := range resultCh {
+		if res.ObjectName != "" {
+			pending[res.ObjectName]--
+		}
 		if res.Err != nil {
 			log.Error(ctx, res.Err, "[%s] couldn't remove object [%s]", bucketName, res.ObjectName)
 			errs[res.ObjectName] = res.Err
@@ -196,6 +204,30 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 		}
 	}
 
+	if _, hasReqErr := errs[""]; !hasReqErr {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			for _, obj := range objList {
+				if pending[obj.Key] > 0 {
+					if _, exists := errs[obj.Key]; !exists {
+						errs[obj.Key] = ctxErr
+					}
+				}
+			}
+		} else {
+			noOutcomeErr := errors.New("bulk delete returned no outcome for object")
+			for _, obj := range objList {
+				if pending[obj.Key] > 0 {
+					if _, exists := errs[obj.Key]; !exists {
+						errs[obj.Key] = noOutcomeErr
+					}
+					if firstErr == nil {
+						firstErr = noOutcomeErr
+					}
+				}
+			}
+		}
+	}
+
 	switch {
 	case removed > 0:
 		ObserveResult(ctx, OperationRemoveMany, startTime, removed, nil)
@@ -204,14 +236,8 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 		}
 	case firstErr != nil:
 		ObserveResult(ctx, OperationRemoveMany, startTime, 0, firstErr)
-	case ctx.Err() != nil:
-		ObserveResult(ctx, OperationRemoveMany, startTime, 0, ctx.Err())
 	default:
-		noOutcomeErr := errors.New("bulk delete returned no object outcomes")
-		for _, obj := range objList {
-			errs[obj.Key] = noOutcomeErr
-		}
-		ObserveResult(ctx, OperationRemoveMany, startTime, 0, noOutcomeErr)
+		ObserveResult(ctx, OperationRemoveMany, startTime, 0, ctx.Err())
 	}
 
 	ts := time.Since(startTime)

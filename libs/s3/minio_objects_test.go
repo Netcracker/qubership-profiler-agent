@@ -383,6 +383,23 @@ func TestMinioClient_PutObjectMetrics(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, opCounts{}, readCounts(t, reg, OperationPut).minus(before))
 	})
+
+	t.Run("unreadable local source after open and stat does not count as an S3 error", func(t *testing.T) {
+		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "entry"), []byte("x"), 0o600))
+		info, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+		require.Positive(t, info.Size())
+
+		before := readCounts(t, reg, OperationPut)
+		_, err := mc.PutObject(context.Background(), dir, "obj.bin")
+		var pathErr *os.PathError
+		require.ErrorAs(t, err, &pathErr)
+		assert.Equal(t, opCounts{}, readCounts(t, reg, OperationPut).minus(before))
+	})
 }
 
 func TestMinioClient_RemoveObjectMetrics(t *testing.T) {
@@ -485,6 +502,22 @@ func TestMinioClient_RemoveObjectsMetrics(t *testing.T) {
 <DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
   <Deleted><Key>a</Key></Deleted>
   <Error><Key>b</Key><Code>AccessDenied</Code><Message>Access Denied</Message></Error>
+</DeleteResult>`)
+		})
+		before := readCounts(t, reg, OperationRemoveMany)
+		errs := mc.RemoveObjects(context.Background(), twoObjs)
+		assert.Len(t, errs, 1)
+		assert.Contains(t, errs, "b")
+		assert.Equal(t, opCounts{requests: 1, objects: 1, errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
+	})
+
+	t.Run("partial 200 omitting a key records removed count, one error, and fails the omitted key", func(t *testing.T) {
+		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Deleted><Key>a</Key></Deleted>
 </DeleteResult>`)
 		})
 		before := readCounts(t, reg, OperationRemoveMany)
