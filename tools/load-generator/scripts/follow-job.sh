@@ -6,6 +6,8 @@
 set -eu
 ns="$1"
 job="$2"
+poll_interval="${FOLLOW_POLL_INTERVAL:-2}"
+status_timeout="${FOLLOW_STATUS_TIMEOUT:-300}"
 k() { kubectl --namespace "${ns}" "$@"; }
 # kubectl waits forever for an API reply by default; a stalled lookup would
 # outlive the deadline below. The log stream gets no limit, since it lasts as
@@ -31,20 +33,44 @@ while :; do
         kq describe "job/${job}" >&2 || true
         exit 1
     fi
-    sleep 2
+    sleep "${poll_interval}"
 done
 
-# logs -f ends when the container exits, whatever its exit code.
-k logs -f "job/${job}" || true
-
+# logs -f ends when the container exits OR when the stream drops (for example
+# on a VPN reconnect during a 24 h soak). Check the Job's status after each
+# disconnect: tolerate transient lookup errors up to status_timeout, and
+# reattach with --since-time while the Job is still running.
+since=""
 while :; do
-    status=$(kq get "job/${job}" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}')
-    case " ${status}" in
-    *" Complete "*) exit 0 ;;
-    *" Failed "*)
-        echo "job/${job} failed" >&2
-        exit 1
-        ;;
-    esac
-    sleep 2
+    if [ -n "${since}" ]; then
+        k logs -f "--since-time=${since}" "job/${job}" || true
+    else
+        k logs -f "job/${job}" || true
+    fi
+    since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+    fail_since=""
+    while :; do
+        if status=$(kq get "job/${job}" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}'); then
+            fail_since=""
+            case " ${status}" in
+            *" Complete "*) exit 0 ;;
+            *" Failed "*)
+                echo "job/${job} failed" >&2
+                exit 1
+                ;;
+            esac
+            # Still running: reattach to the log stream.
+            sleep "${poll_interval}"
+            break
+        fi
+        now=$(date +%s)
+        if [ -z "${fail_since}" ]; then
+            fail_since="${now}"
+        elif [ "$((now - fail_since))" -ge "${status_timeout}" ]; then
+            echo "job/${job}: status lookup failed for ${status_timeout}s; the Job may still be running" >&2
+            exit 1
+        fi
+        sleep "${poll_interval}"
+    done
 done

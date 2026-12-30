@@ -11,11 +11,11 @@ spec:
   # A retried run would start a second ramp against a stand the first one
   # left in an unknown state; a failed run is investigated, not repeated.
   backoffLimit: 0
-  {{- with .Values.activeDeadlineSeconds }}
-  activeDeadlineSeconds: {{ . }}
+  {{- if not (has (toString .Values.activeDeadlineSeconds) (list "" "<nil>")) }}
+  activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds | int64 }}
   {{- end }}
-  {{- with .Values.ttlSecondsAfterFinished }}
-  ttlSecondsAfterFinished: {{ . }}
+  {{- if not (has (toString .Values.ttlSecondsAfterFinished) (list "" "<nil>")) }}
+  ttlSecondsAfterFinished: {{ .Values.ttlSecondsAfterFinished | int64 }}
   {{- end }}
   template:
     metadata:
@@ -24,9 +24,11 @@ spec:
     spec:
       serviceAccountName: {{ include "load-run.name" . }}
       restartPolicy: Never
-      # On SIGTERM the runner scales the fleet down, reverts its faults (up
-      # to 2 minutes each), and uploads the artifacts before it exits.
-      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      # On SIGTERM the runner scales the fleet down (15 s), stops the checker
+      # (up to 2 min), reverts active faults and updates the registry (up to
+      # 2.5 min), releases the Lease (15 s), and runs the final artifact sync
+      # (up to 2 min).
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | int64 }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- with .Values.nodeSelector }}

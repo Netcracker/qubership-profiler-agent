@@ -40,3 +40,26 @@ tests:
             apiGroups: [apps]
             resources: [deployments/scale, statefulsets/scale]
             verbs: [get, update, patch]
+
+  - it: binds the Role to the Job's ServiceAccount in the release namespace
+    release:
+      namespace: profiler-load
+    documentIndex: 1
+    asserts:
+      - isKind:
+          of: RoleBinding
+      - equal:
+          path: metadata.name
+          value: load-run-t2-x
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: load-run-t2-x
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: load-run-t2-x
+              namespace: profiler-load

@@ -22,8 +22,9 @@ image:
   # loaded into kind: qubership-profiler-load-generator:dev.
   ref: ""
 
-# Endpoints the runner uses where the spec names none. Empty values point at
-# the stand's services in the release namespace.
+# Endpoints the runner uses in place of the spec's, which name a laptop's
+# port-forwards. Empty values point at the stand's services in the release
+# namespace, and for vm in monitoringNamespace.
 endpoints:
   # k6 REST API of the write fleet (the k6 release, global.name cdt-loader).
   k6: ""
@@ -53,7 +54,7 @@ artifacts:
 # SVT_HOURS; empty leaves the Job without a deadline.
 activeDeadlineSeconds: ""
 ttlSecondsAfterFinished: 604800
-terminationGracePeriodSeconds: 300
+terminationGracePeriodSeconds: 480
 
 # The backend's bucket as S3_* for a supervised checker with -s3, with the
 # credentials of the artifacts Secret. The runner itself reads only

@@ -22,12 +22,53 @@ tests:
       valuesSnapshot: |
         collector:
           replicas: 1
+        s3:
+          auth:
+            existingSecret: profiler-backend-s3
     asserts:
       - equal:
           path: data["values-snapshot.yaml"]
           value: |
             collector:
               replicas: 1
+            s3:
+              auth:
+                existingSecret: profiler-backend-s3
+
+  - it: rejects plaintext s3.auth credentials in valuesSnapshot
+    set:
+      spec: "run: {}"
+      valuesSnapshot: |
+        s3:
+          auth:
+            accessKey: minioadmin
+            secretKey: secret-marker
+    asserts:
+      - failedTemplate:
+          errorMessage: "valuesSnapshot must not contain s3.auth credentials; strip them with runner sanitize-values before installing load-run"
+
+  - it: rejects plaintext seaweedfs credentials in valuesSnapshot
+    set:
+      spec: "run: {}"
+      valuesSnapshot: |
+        seaweedfs:
+          s3:
+            credentials:
+              admin:
+                secretKey: seaweed-marker
+    asserts:
+      - failedTemplate:
+          errorMessage: "valuesSnapshot must not contain seaweedfs.s3.credentials.admin credentials; strip them with runner sanitize-values before installing load-run"
+
+  - it: rejects plaintext minio credentials in valuesSnapshot
+    set:
+      spec: "run: {}"
+      valuesSnapshot: |
+        minio:
+          rootPassword: minio-marker
+    asserts:
+      - failedTemplate:
+          errorMessage: "valuesSnapshot must not contain minio root credentials; strip them with runner sanitize-values before installing load-run"
 
   - it: requires the spec
     asserts:

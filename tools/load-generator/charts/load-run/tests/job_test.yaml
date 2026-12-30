@@ -16,6 +16,9 @@ tests:
           path: spec.backoffLimit
           value: 0
       - equal:
+          path: spec.template.spec.serviceAccountName
+          value: load-run-t2-bytes-20261215t120000z
+      - equal:
           path: spec.template.spec.restartPolicy
           value: Never
       - equal:
@@ -24,16 +27,68 @@ tests:
       - notExists:
           path: spec.activeDeadlineSeconds
       - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 604800
+      - equal:
           path: spec.template.spec.terminationGracePeriodSeconds
-          value: 300
+          value: 480
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: work, mountPath: /work}
 
-  - it: takes a deadline when one is set
+  - it: takes a large deadline as an integer without scientific notation
     set:
-      activeDeadlineSeconds: 108000
+      activeDeadlineSeconds: 1080000
+      ttlSecondsAfterFinished: 2592000
     asserts:
       - equal:
           path: spec.activeDeadlineSeconds
-          value: 108000
+          value: 1080000
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 2592000
+
+  - it: keeps ttlSecondsAfterFinished when set to zero
+    set:
+      ttlSecondsAfterFinished: 0
+    asserts:
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 0
+
+  - it: omits ttlSecondsAfterFinished when empty
+    set:
+      ttlSecondsAfterFinished: ""
+    asserts:
+      - notExists:
+          path: spec.ttlSecondsAfterFinished
+
+  - it: omits ttlSecondsAfterFinished when null
+    set:
+      ttlSecondsAfterFinished: null
+    asserts:
+      - notExists:
+          path: spec.ttlSecondsAfterFinished
+
+  - it: rejects a numeric image tag via schema
+    set:
+      image.tag: 1.10
+    asserts:
+      - failedTemplate: {}
 
   - it: passes extra environment to the runner and its checker
     set:
@@ -120,12 +175,36 @@ tests:
           content:
             name: RUNNER_COLLECTOR_URL
             value: "http://profiler-backend-collector-0.profiler-backend-collector-headless.profiler-load.svc:8081"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUNNER_TOXIPROXY_URL, value: "http://toxiproxy.profiler-load.svc:8474"}
+
+  - it: lets endpoints override the stand defaults
+    set:
+      endpoints.k6: http://custom-k6:6565
+      endpoints.vm: http://custom-vm:8429
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUNNER_K6_URL, value: "http://custom-k6:6565"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUNNER_VM_URL, value: "http://custom-vm:8429"}
 
   - it: syncs artifacts with the backend's S3 Secret
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: ARTIFACTS_S3_ENDPOINT, value: "http://minio.profiler-load.svc:9000"}
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: {name: ARTIFACTS_S3_BUCKET, value: load-runs}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ARTIFACTS_S3_ACCESS_KEY_FILE, value: /etc/load-run/s3/access-key}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ARTIFACTS_S3_SECRET_KEY_FILE, value: /etc/load-run/s3/secret-key}
       - notContains:
           path: spec.template.spec.containers[0].env
           content: {name: S3_BUCKET, value: load-runs}
