@@ -725,4 +725,60 @@ func TestStaleRunSkipsFaultRevertAndRegistryWriteAfterTakeover(t *testing.T) {
 			assert.Contains(t, ids, "successor-fault", "stale run must not erase the successor's registry entry")
 		})
 	}
+
+	t.Run("takeover during revert skips registry remove", func(t *testing.T) {
+		ctx := context.Background()
+		st := fakeStand()
+		lockA, err := acquireStandLock(ctx, st, "t7")
+		require.NoError(t, err)
+		defer lockA.release()
+
+		dir := t.TempDir()
+		log, err := newFaultLog(filepath.Join(dir, "faults.jsonl"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = log.Close() })
+		regA, err := openFaultRegistry(ctx, st, "t7")
+		require.NoError(t, err)
+
+		to := int32(0)
+		f := validated(t, FaultSpec{
+			Name: "s3-outage", At: duration(time.Minute), Action: "scale",
+			Target: FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"},
+			To:     &to, Duration: duration(15 * time.Minute),
+		})
+		kube := &fakeKube{replicas: map[string]int32{"ns/minio": 1}}
+		var calls int
+		kube.onSetScale = func() {
+			calls++
+			if calls == 2 {
+				// Takeover occurs DURING the revert SetScale call, after the
+				// pre-revert check passed and before registry.remove runs.
+				cur, err := st.client.CoordinationV1().Leases(st.namespace).Get(ctx, leaseName, metav1.GetOptions{})
+				require.NoError(t, err)
+				cur.Spec = leaseSpec("t7/newattempt", time.Now(), time.Now())
+				_, err = st.client.CoordinationV1().Leases(st.namespace).Update(ctx, cur, metav1.UpdateOptions{})
+				require.NoError(t, err)
+				regB, err := openFaultRegistry(ctx, st, "t7")
+				require.NoError(t, err)
+				require.NoError(t, regB.add(registryEntry{
+					FaultID: "successor-fault", Action: "scale",
+					Target: FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"}, PriorReplicas: 1,
+				}))
+			}
+		}
+
+		clock := newFakeClock()
+		fr := newFaultRunner([]FaultSpec{f}, log, regA, kube, nil, clock)
+		fr.standYieldReason = func() string { return lockA.otherHolderReason(true) }
+		fr.start(ctx, clock.Now())
+		fr.wait()
+
+		regAfter, err := openFaultRegistry(ctx, st, "t7")
+		require.NoError(t, err)
+		var ids []string
+		for _, e := range regAfter.entries() {
+			ids = append(ids, e.FaultID)
+		}
+		assert.Contains(t, ids, "successor-fault", "post-revert ownership check must preserve successor registry entry")
+	})
 }

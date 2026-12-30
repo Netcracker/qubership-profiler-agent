@@ -222,10 +222,24 @@ func (r *runner) holdStep(ctx context.Context, level int) (stepRecord, error) {
 		r.faults.start(r.faultCtx, holdStart)
 	}
 
+	var checkerDone <-chan struct{}
+	if r.checker != nil {
+		checkerDone = r.checker.done
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return rec, ctx.Err()
+		case <-checkerDone:
+			rec.EndedAt = time.Now()
+			rec.Verdict = "invalid"
+			if out := r.checker.pollEarly(); out != nil {
+				if reason := out.invalidReason(); reason != "" {
+					rec.Reasons = append(rec.Reasons, reason)
+				}
+			}
+			r.finishMeasurements(&rec, points, plateauW)
+			return rec, nil
 		case <-time.After(spec.Ramp.Hold.Sample.std()):
 		}
 		at := time.Now()
@@ -490,7 +504,7 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 		}
 		return err
 	}
-	if _, err := revertStaleFaults(ctx, r.stand, r.spec.Endpoints.Toxiproxy); err != nil {
+	if _, err := revertStaleFaultsLocked(ctx, r.stand, lock, r.spec.Endpoints.Toxiproxy); err != nil {
 		return res, wrapInterrupted(fmt.Errorf("stale-fault recovery: %w", err))
 	}
 	if err := recordImages(ctx, r.stand, r.spec.Images, r.art.dir); err != nil {
@@ -518,10 +532,12 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 		}
 		r.checker = chk
 	}
-	// On an error path the hold ends here: no fault fires after the run
-	// gave up, and every revert finishes before the lease is released.
-	defer r.endHold(&res)
+	// LIFO teardown on error paths: endHold stops the checker and waits for
+	// fault reverts BEFORE leaveFleet scales k6 to 0 (so the checker never
+	// observes a drained stand and faults do not fire during scale-down), and
+	// both finish before lock.release() frees the stand.
 	defer r.leaveFleet(ctx, lock)
+	defer r.endHold(&res)
 
 	lastOK := 0
 	for i, level := range r.spec.Ramp.Levels {
@@ -579,6 +595,7 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 				return res, wrapInterrupted(err)
 			}
 			if rec.Verdict != "ok" {
+				res.Verdict = "invalid"
 				for _, reason := range rec.Reasons {
 					res.InvalidReasons = appendUniqueReason(res.InvalidReasons, reason)
 				}

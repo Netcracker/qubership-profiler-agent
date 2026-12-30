@@ -83,6 +83,34 @@ func TestSanitizeValuesSnapshotHandlesCommentOnlyAndRejectsInvalidYAML(t *testin
 
 	_, err = sanitizeValuesSnapshot([]byte("s3: [unterminated"))
 	require.Error(t, err)
+
+	_, err = sanitizeValuesSnapshot([]byte("foo: bar\n---\ns3:\n  auth:\n    secretKey: doc2-leak\n"))
+	require.ErrorContains(t, err, "single YAML document")
+}
+
+func TestSanitizeValuesSnapshotStripsListEnvAndAliases(t *testing.T) {
+	input := `
+sharedAuth: &auth
+  accessKey: ALIAS-ACCESS
+  secretKey: ALIAS-SECRET
+  existingSecret: profiler-backend-s3
+s3:
+  auth: *auth
+collector:
+  extraEnv:
+    - name: S3_SECRET_KEY
+      value: LIST-SECRET
+    - name: S3_SECRET_KEY_FILE
+      value: /etc/profiler/s3/secret-key
+`
+	gotBytes, err := sanitizeValuesSnapshot([]byte(input))
+	require.NoError(t, err)
+	got := string(gotBytes)
+	assert.NotContains(t, got, "ALIAS-ACCESS")
+	assert.NotContains(t, got, "ALIAS-SECRET")
+	assert.NotContains(t, got, "LIST-SECRET")
+	assert.Contains(t, got, "existingSecret: profiler-backend-s3")
+	assert.Contains(t, got, "S3_SECRET_KEY_FILE")
 }
 
 func TestNewArtifactsSanitizesHelmValuesSnapshot(t *testing.T) {

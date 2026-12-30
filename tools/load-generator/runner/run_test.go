@@ -278,14 +278,16 @@ func TestRunEndsHoldEarlyOnEarlyCheckerExitWithoutDuplicateReasons(t *testing.T)
 			r := newWholeRunRunner(t, newMapStore(), fakeVM(t, "t-whole-1", nil), k6, fakeStand())
 			r.spec.Ramp.Hold.Min = duration(10 * time.Second)
 			r.spec.Ramp.Hold.Max = duration(10 * time.Second)
-			r.spec.Ramp.Hold.Sample = duration(40 * time.Millisecond)
+			// Long sample interval: proves early checker exit wakes holdStep
+			// immediately on checker.done instead of waiting for the next tick.
+			r.spec.Ramp.Hold.Sample = duration(10 * time.Second)
 			r.spec.Checker = []string{"-x"}
 
 			start := time.Now()
 			res, err := r.Run(context.Background())
 			elapsed := time.Since(start)
 			require.NoError(t, err)
-			assert.Less(t, elapsed, 3*time.Second, "hold must end promptly on early checker exit")
+			assert.Less(t, elapsed, 3*time.Second, "hold must end immediately on early checker exit")
 			assert.Equal(t, "invalid", res.Verdict)
 			require.NotNil(t, res.Checker)
 			assert.True(t, res.Checker.ExitedEarly)
@@ -425,4 +427,45 @@ func TestFormatRunSummaryIncludesInvalidReasons(t *testing.T) {
 	assert.Equal(t, "runner: t2-bytes — verdict saturated, ceiling 40 VUs (saturated at 80: [ingest-paused])",
 		formatRunSummary("t2-bytes", runResult{Verdict: "saturated", CeilingLevel: 40, SaturatedLevel: 80, FiringDetectors: []string{"ingest-paused"}}))
 	assert.Equal(t, 1, runExitCode(runResult{Verdict: "completed"}, errors.New("boom"), nil))
+}
+
+func TestRunAbortStopsCheckerBeforeScalingFleetToZero(t *testing.T) {
+	fakeChecker(t, "0")
+	var r *runner
+	var checkerStoppedAtScaleZero atomic.Bool
+	var sawScaleZero atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		buf := make([]byte, 1024)
+		n, _ := req.Body.Read(buf)
+		if strings.Contains(string(buf[:n]), `"vus":0`) {
+			sawScaleZero.Store(true)
+			if r != nil && r.checker != nil {
+				select {
+				case <-r.checker.done:
+					checkerStoppedAtScaleZero.Store(true)
+				default:
+				}
+			}
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	r = newWholeRunRunner(t, newMapStore(), fakeVM(t, "t-whole-1", nil), newK6Client(srv.URL), fakeStand())
+	r.spec.Ramp.Hold.Min = duration(5 * time.Second)
+	r.spec.Ramp.Hold.Max = duration(5 * time.Second)
+	r.spec.Ramp.Hold.Sample = duration(40 * time.Millisecond)
+	r.spec.Checker = []string{"-x"}
+
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		cancel()
+	}()
+
+	_, err := r.Run(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.True(t, sawScaleZero.Load(), "aborted run must still scale k6 to 0")
+	assert.True(t, checkerStoppedAtScaleZero.Load(), "endHold must stop checker before leaveFleet scales k6 to 0")
 }

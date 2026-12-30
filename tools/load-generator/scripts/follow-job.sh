@@ -37,17 +37,24 @@ while :; do
 done
 
 # logs -f ends when the container exits OR when the stream drops (for example
-# on a VPN reconnect during a 24 h soak). Check the Job's status after each
-# disconnect: tolerate transient lookup errors up to status_timeout, and
-# reattach with --since-time while the Job is still running.
+# on a VPN reconnect during a 24 h soak). Record the timestamp of the last line
+# actually received so a stalled or failed reconnect never advances the cursor
+# past unseen output.
+tsfile=$(mktemp)
+trap 'rm -f "${tsfile}"' EXIT
 since=""
 while :; do
     if [ -n "${since}" ]; then
-        k logs -f "--since-time=${since}" "job/${job}" || true
+        k logs -f "--since-time=${since}" "job/${job}"
     else
-        k logs -f "job/${job}" || true
+        k logs -f "job/${job}"
+    fi | while IFS= read -r line || [ -n "${line}" ]; do
+        printf '%s\n' "${line}"
+        date -u +%Y-%m-%dT%H:%M:%SZ > "${tsfile}"
+    done || true
+    if [ -s "${tsfile}" ]; then
+        since=$(cat "${tsfile}")
     fi
-    since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
     fail_since=""
     while :; do

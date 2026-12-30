@@ -18,6 +18,10 @@ import (
 // number of reverted entries; any failure aborts, because a stand with
 // un-reverted faults must not take a run.
 func revertStaleFaults(ctx context.Context, st *stand, toxiproxyURL string) (int, error) {
+	return revertStaleFaultsLocked(ctx, st, nil, toxiproxyURL)
+}
+
+func revertStaleFaultsLocked(ctx context.Context, st *stand, lock *standLock, toxiproxyURL string) (int, error) {
 	testids, err := registeredRuns(ctx, st)
 	if err != nil {
 		return 0, err
@@ -29,8 +33,14 @@ func revertStaleFaults(ctx context.Context, st *stand, toxiproxyURL string) (int
 			return reverted, err
 		}
 		for _, e := range reg.entries() {
+			if reason := lock.otherHolderReason(true); reason != "" {
+				return reverted, fmt.Errorf("lost stand ownership before reverting %s (run %s): %s", e.FaultID, testid, reason)
+			}
 			if err := revertEntry(ctx, st, e, toxiproxyURL); err != nil {
 				return reverted, fmt.Errorf("revert %s (run %s): %w", e.FaultID, testid, err)
+			}
+			if reason := lock.otherHolderReason(true); reason != "" {
+				return reverted, fmt.Errorf("lost stand ownership before removing %s (run %s) from registry: %s", e.FaultID, testid, reason)
 			}
 			if err := reg.remove(e.FaultID); err != nil {
 				return reverted, err
@@ -78,7 +88,7 @@ func revertFaultsUnderLease(ctx context.Context, st *stand, toxiproxyURL string)
 		return 0, err
 	}
 	defer lock.release()
-	return revertStaleFaults(lock.ctx, st, toxiproxyURL)
+	return revertStaleFaultsLocked(lock.ctx, st, lock, toxiproxyURL)
 }
 
 // runRevertFaults is the standalone CLI mode.

@@ -70,6 +70,53 @@ tests:
       - failedTemplate:
           errorMessage: "valuesSnapshot must not contain minio root credentials; strip them with runner sanitize-values before installing load-run"
 
+  - it: rejects inline S3 credentials in env maps in valuesSnapshot
+    set:
+      spec: "run: {}"
+      valuesSnapshot: |
+        collector:
+          env:
+            S3_SECRET_KEY: leaked-inline
+    asserts:
+      - failedTemplate:
+          errorMessage: "valuesSnapshot must not contain inline S3_SECRET_KEY in env; strip credentials with runner sanitize-values before installing load-run"
+
+  - it: rejects inline S3 credentials in list-form extraEnv in valuesSnapshot
+    set:
+      spec: "run: {}"
+      valuesSnapshot: |
+        collector:
+          extraEnv:
+            - name: S3_SECRET_KEY
+              value: leaked-list
+    asserts:
+      - failedTemplate:
+          errorMessage: "valuesSnapshot must not contain inline S3_SECRET_KEY in extraEnv; strip credentials with runner sanitize-values before installing load-run"
+
+  - it: rejects invalid YAML in valuesSnapshot
+    set:
+      spec: "run: {}"
+      valuesSnapshot: |
+        s3:
+          auth:
+            secretKey: leaked
+          bad: [unclosed
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects multi-document YAML in valuesSnapshot
+    set:
+      spec: "run: {}"
+      valuesSnapshot: |
+        foo: bar
+        ---
+        s3:
+          auth:
+            secretKey: leaked-doc2
+    asserts:
+      - failedTemplate:
+          errorMessage: "valuesSnapshot must be a single YAML document; strip credentials with runner sanitize-values before installing load-run"
+
   - it: requires the spec
     asserts:
       - failedTemplate:

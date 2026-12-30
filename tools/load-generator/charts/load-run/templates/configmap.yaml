@@ -1,5 +1,13 @@
 {{- if .Values.valuesSnapshot -}}
+{{- $trimmed := trim .Values.valuesSnapshot -}}
+{{- $body := trimPrefix "---\n" (trimPrefix "---\r\n" $trimmed) -}}
+{{- if gt (len (regexSplit "(?m)^---\\s*$" $body -1)) 1 -}}
+{{- fail "valuesSnapshot must be a single YAML document; strip credentials with runner sanitize-values before installing load-run" -}}
+{{- end -}}
 {{- $snap := fromYaml .Values.valuesSnapshot -}}
+{{- if and (kindIs "map" $snap) (hasKey $snap "Error") -}}
+{{- fail (printf "valuesSnapshot is not valid YAML: %s" (get $snap "Error")) -}}
+{{- end -}}
 {{- if kindIs "map" $snap -}}
 {{- $s3Auth := dig "s3" "auth" dict $snap -}}
 {{- if and (kindIs "map" $s3Auth) (or (dig "accessKey" "" $s3Auth) (dig "secretKey" "" $s3Auth)) -}}
@@ -17,6 +25,7 @@
 {{- if and (kindIs "map" $minio) (or (dig "rootUser" "" $minio) (dig "rootPassword" "" $minio)) -}}
 {{- fail "valuesSnapshot must not contain minio root credentials; strip them with runner sanitize-values before installing load-run" -}}
 {{- end -}}
+{{- include "load-run.checkEnvSecrets" $snap -}}
 {{- end -}}
 {{- end -}}
 apiVersion: v1

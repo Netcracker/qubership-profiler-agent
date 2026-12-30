@@ -107,7 +107,8 @@ func main() {
 	}
 	res, err := r.Run(ctx)
 	// The final sync runs after the run has scaled the fleet down and
-	// released the stand. Nothing retries it, so a failure fails the runner.
+	// released the stand; it retries transient errors up to syncTimeout, and
+	// an unresolved failure fails the runner.
 	syncErr := art.finalSync()
 	if syncErr != nil {
 		fmt.Fprintf(os.Stderr, "runner: %v; the complete run directory is %s, on storage that goes with the pod\n",

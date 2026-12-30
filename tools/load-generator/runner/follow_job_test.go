@@ -17,7 +17,7 @@ func runFollowJob(t *testing.T, kubectlScript string) (string, error) {
 	cmd := exec.Command("sh", "../scripts/follow-job.sh", "profiler-load", "load-run-test")
 	cmd.Env = append(os.Environ(),
 		"PATH="+binDir+":"+os.Getenv("PATH"),
-		"FOLLOW_POLL_INTERVAL=0",
+		"FOLLOW_POLL_INTERVAL=0.05",
 		"FOLLOW_STATUS_TIMEOUT=1",
 	)
 	out, err := cmd.CombinedOutput()
@@ -83,6 +83,37 @@ esac
 		assert.Contains(t, out, "line-before-drop")
 		assert.Contains(t, out, "line-after-reattach")
 		assert.NotContains(t, out, "MISSING-SINCE-TIME")
+	})
+
+	t.Run("does not advance since-time when a reconnect fails before streaming", func(t *testing.T) {
+		stateDir := t.TempDir()
+		out, err := runFollowJob(t, `
+STATE="`+stateDir+`"
+case "$*" in
+  *"get pods"*) printf 'Running' ;;
+  *"logs "*)
+    if [ ! -f "$STATE/l1" ]; then
+      touch "$STATE/l1"
+      exit 1
+    fi
+    case "$*" in
+      *"--since-time="*) echo "UNEXPECTED-SINCE-TIME" ;;
+      *) echo "full-stream-after-connect-failure" ;;
+    esac
+    ;;
+  *"get job/"*)
+    if [ ! -f "$STATE/s1" ]; then
+      touch "$STATE/s1"
+      printf ''
+      exit 0
+    fi
+    printf 'Complete '
+    ;;
+esac
+`)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "full-stream-after-connect-failure")
+		assert.NotContains(t, out, "UNEXPECTED-SINCE-TIME")
 	})
 
 	t.Run("exits 1 when status lookups keep failing past timeout", func(t *testing.T) {

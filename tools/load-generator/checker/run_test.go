@@ -153,4 +153,47 @@ func TestRunExcludesShutdownCancelledPollsFromGapAccounting(t *testing.T) {
 		run(ctx, runConfig{targets: []string{srv.URL}, interval: 5 * time.Millisecond}, st, invs, l)
 		require.Equal(t, 1, l.unexpectedLen(), "genuine failure before shutdown must remain latched")
 	})
+
+	t.Run("completed metrics threshold crossing evaluates even when s3 poll is cancelled on same tick", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		t.Cleanup(srv.Close)
+
+		// S3 cancels shutdown on the 4th tick, right after the 4th metrics miss
+		// completed and crossed maxScrapeGap=3.
+		lister := &cancelOnCallLister{cancelAt: 4, cancel: cancel}
+		st := &state{metrics: newHistory(0, time.Minute), gaps: newGapTracker(0), s3: newS3State(s3Timers{}, time.Minute)}
+		invs := allInvariants(invariantConfig{maxScrapeGap: 3})
+		l := newLatch()
+
+		run(ctx, runConfig{
+			targets:    []string{srv.URL},
+			interval:   5 * time.Millisecond,
+			s3Interval: 0,
+			lister:     lister,
+		}, st, invs, l)
+		require.Equal(t, 1, l.unexpectedLen(), "4th completed metrics miss must still latch target-unavailable")
+		for _, rec := range l.recs {
+			assert.Equal(t, srv.URL, rec.subject, "only the metrics target should latch, not the cancelled s3 source")
+		}
+	})
+}
+
+type cancelOnCallLister struct {
+	calls    atomic.Int32
+	cancelAt int32
+	cancel   context.CancelFunc
+}
+
+func (c *cancelOnCallLister) List(ctx context.Context) ([]s3Object, error) {
+	if c.calls.Add(1) >= c.cancelAt {
+		c.cancel()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return nil, nil
 }

@@ -253,11 +253,13 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 		}
 		now := time.Now()
 		pastWarmup := now.Sub(started) >= cfg.warmup
+		completed := false
 
 		s, errs := scrapeAll(ctx, cfg.targets)
 		if ctx.Err() != nil {
 			return
 		}
+		completed = true
 		for _, err := range errs {
 			fmt.Printf("%s scrape: %v\n", now.Format(time.RFC3339), err)
 		}
@@ -268,59 +270,60 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 		}
 		st.metrics.append(s)
 
-		if cfg.lister != nil && now.Sub(lastS3) >= cfg.s3Interval {
+		if ctx.Err() == nil && cfg.lister != nil && now.Sub(lastS3) >= cfg.s3Interval {
 			lastS3 = now
 			objects, err := cfg.lister.List(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			st.gaps.observe("s3", err == nil)
-			if err != nil {
-				fmt.Printf("%s s3 list: %v\n", now.Format(time.RFC3339), err)
-			} else {
-				sm := newS3Sample(now, objects, st.s3.timers)
-				st.s3.append(sm)
-				fmt.Printf("%s %s\n", now.Format(time.RFC3339), sm.logLine())
+			if ctx.Err() == nil {
+				st.gaps.observe("s3", err == nil)
+				if err != nil {
+					fmt.Printf("%s s3 list: %v\n", now.Format(time.RFC3339), err)
+				} else {
+					sm := newS3Sample(now, objects, st.s3.timers)
+					st.s3.append(sm)
+					fmt.Printf("%s %s\n", now.Format(time.RFC3339), sm.logLine())
+				}
 			}
 		}
 
-		if st.api != nil {
+		if ctx.Err() == nil && st.api != nil {
 			err := st.api.poll(ctx, now, pastWarmup)
-			if ctx.Err() != nil {
-				return
-			}
-			st.gaps.observe("query-api", err == nil)
-			if err != nil {
-				fmt.Printf("%s query probe: %v\n", now.Format(time.RFC3339), err)
+			if ctx.Err() == nil {
+				st.gaps.observe("query-api", err == nil)
+				if err != nil {
+					fmt.Printf("%s query probe: %v\n", now.Format(time.RFC3339), err)
+				}
 			}
 		}
 
-		if cfg.pods != nil {
+		if ctx.Err() == nil && cfg.pods != nil {
 			pods, err := cfg.pods.list(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			st.gaps.observe("kubernetes", err == nil)
-			if err != nil {
-				fmt.Printf("%s pod list: %v\n", now.Format(time.RFC3339), err)
-			} else {
-				st.pods.observe(pods, time.Now())
+			if ctx.Err() == nil {
+				st.gaps.observe("kubernetes", err == nil)
+				if err != nil {
+					fmt.Printf("%s pod list: %v\n", now.Format(time.RFC3339), err)
+				} else {
+					st.pods.observe(pods, time.Now())
+				}
 			}
 		}
 
 		// Tick order is scrape → fault events → evaluate (doc/checker.md):
 		// an injection started before this evaluation must be visible to it,
-		// and findings still match by their own observation times.
-		if st.faults != nil {
-			if err := st.faults.reload(); err != nil {
-				fmt.Printf("%s faults log: %v\n", time.Now().Format(time.RFC3339), err)
+		// and findings still match by their own observation times. Evaluate
+		// any sources that completed before shutdown so a late SIGINT never
+		// hides a genuine failure from earlier in the tick.
+		if completed {
+			if st.faults != nil {
+				if err := st.faults.reload(); err != nil {
+					fmt.Printf("%s faults log: %v\n", time.Now().Format(time.RFC3339), err)
+				}
 			}
-		}
 
-		// Re-read the clock: the polls above (probe timeouts included) can
-		// take tens of seconds, and the §8.5 deadlines compare against real
-		// evaluation time.
-		evaluate(time.Now(), pastWarmup, st, invariants, l)
+			// Re-read the clock: the polls above (probe timeouts included) can
+			// take tens of seconds, and the §8.5 deadlines compare against real
+			// evaluation time.
+			evaluate(time.Now(), pastWarmup, st, invariants, l)
+		}
 
 		select {
 		case <-ctx.Done():

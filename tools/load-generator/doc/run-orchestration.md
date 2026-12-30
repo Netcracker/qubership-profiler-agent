@@ -368,7 +368,8 @@ For a laptop run whose spec includes a `checker:` block, build the local checker
 
 ```bash
 make -C tools/load-generator build
-RUNNER_CHECKER_BIN=./bin/checker go run ./runner -spec /tmp/run.yaml -testid <id> -namespace profiler-load
+RUNNER_CHECKER_BIN=./tools/load-generator/bin/checker \
+  go run ./tools/load-generator/runner -spec /tmp/run.yaml -testid <id> -namespace profiler-load
 ```
 
 - `-testid` replaces `run.testid`. Every query of the spec may write `$TESTID` for it.

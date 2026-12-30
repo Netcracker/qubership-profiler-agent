@@ -106,6 +106,14 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: CHECKER_FLAG, value: "1"}
 
+  - it: renders cleanly when checkerEnv is null
+    set:
+      checkerEnv: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: S3_BUCKET, value: profiler-data}
+
   - it: gives the checker the backend's bucket with the mounted credentials
     asserts:
       - contains:

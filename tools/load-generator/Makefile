@@ -109,14 +109,14 @@ STAND_IMAGES   = $(IMAGE) $(if $(filter local%,$(ENV)),$(BACKEND_IMAGE))
 # The helmfile environments, local-faults.yaml, and specs/*.yaml fix the stand
 # namespace and backend release name. Refuse overrides instead of splitting the
 # Lease check, helmfile apply, and Job across two names.
-ifneq ($(filter command line environment override,$(origin STAND_NAMESPACE)),)
-$(error STAND_NAMESPACE is fixed to profiler-load by deploy/helmfile.yaml.gotmpl and specs/*.yaml)
+ifneq ($(filter command line environment override,$(origin STAND_NAMESPACE) $(origin STAND_NS)),)
+$(error STAND_NAMESPACE/STAND_NS is fixed to profiler-load by deploy/helmfile.yaml.gotmpl and specs/*.yaml)
 endif
-ifneq ($(filter command line environment override,$(origin BACKEND_RELEASE)),)
-$(error BACKEND_RELEASE is fixed to profiler-backend by deploy/helmfile.yaml.gotmpl)
+ifneq ($(filter command line environment override,$(origin BACKEND_RELEASE) $(origin BACKEND_REL)),)
+$(error BACKEND_RELEASE/BACKEND_REL is fixed to profiler-backend by deploy/helmfile.yaml.gotmpl)
 endif
-STAND_NS        := profiler-load
-BACKEND_REL     := profiler-backend
+override STAND_NS    := profiler-load
+override BACKEND_REL := profiler-backend
 
 stand-up: image
 	go run ./runner stand-free -namespace $(STAND_NS)

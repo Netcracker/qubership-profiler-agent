@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,23 +19,34 @@ var envSecretKeys = map[string]bool{
 	"ARTIFACTS_S3_SECRET_KEY": true,
 }
 
-// sanitizeValuesSnapshot removes plaintext S3 credentials from a Helm values
-// YAML document before it enters the load-run ConfigMap or run artifacts.
-// Non-secret fields such as existingSecret, mountPath, endpoint, bucket, and
-// *_FILE paths stay intact.
+// sanitizeValuesSnapshot removes plaintext S3 credentials from a single-document
+// Helm values YAML snapshot before it enters the load-run ConfigMap or run
+// artifacts. Non-secret fields such as existingSecret, mountPath, endpoint,
+// bucket, and *_FILE paths stay intact.
 func sanitizeValuesSnapshot(raw []byte) ([]byte, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return raw, nil
 	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return raw, nil
+		}
 		return nil, fmt.Errorf("parse values snapshot: %w", err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, fmt.Errorf("parse values snapshot: %w", err)
+		}
+		return nil, fmt.Errorf("values snapshot must be a single YAML document")
 	}
 	if doc.Kind == 0 || len(doc.Content) == 0 {
 		return raw, nil
 	}
-	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode {
+	root := resolveAlias(doc.Content[0])
+	if root == nil || root.Kind != yaml.MappingNode {
 		return raw, nil
 	}
 
@@ -43,15 +55,15 @@ func sanitizeValuesSnapshot(raw []byte) ([]byte, error) {
 	}
 	if creds := yamlMapLookup(root, "seaweedfs", "s3", "credentials"); creds != nil {
 		for i := 0; i+1 < len(creds.Content); i += 2 {
-			if creds.Content[i+1].Kind == yaml.MappingNode {
-				yamlMapDelete(creds.Content[i+1], "accessKey", "secretKey")
+			if role := resolveAlias(creds.Content[i+1]); role != nil && role.Kind == yaml.MappingNode {
+				yamlMapDelete(role, "accessKey", "secretKey")
 			}
 		}
 	}
 	if minio := yamlMapLookup(root, "minio"); minio != nil {
 		yamlMapDelete(minio, "rootUser", "rootPassword")
 	}
-	stripEnvSecrets(root)
+	stripEnvSecrets(root, map[*yaml.Node]bool{})
 
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
@@ -65,8 +77,15 @@ func sanitizeValuesSnapshot(raw []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
+}
+
 func yamlMapLookup(n *yaml.Node, keys ...string) *yaml.Node {
-	cur := n
+	cur := resolveAlias(n)
 	for _, k := range keys {
 		if cur == nil || cur.Kind != yaml.MappingNode {
 			return nil
@@ -74,7 +93,7 @@ func yamlMapLookup(n *yaml.Node, keys ...string) *yaml.Node {
 		var next *yaml.Node
 		for i := 0; i+1 < len(cur.Content); i += 2 {
 			if cur.Content[i].Value == k {
-				next = cur.Content[i+1]
+				next = resolveAlias(cur.Content[i+1])
 				break
 			}
 		}
@@ -101,32 +120,64 @@ func yamlMapDelete(m *yaml.Node, keys ...string) {
 	m.Content = kept
 }
 
-func stripEnvSecrets(n *yaml.Node) {
-	if n == nil {
+func stripEnvSecrets(n *yaml.Node, visited map[*yaml.Node]bool) {
+	n = resolveAlias(n)
+	if n == nil || visited[n] {
 		return
 	}
+	visited[n] = true
 	switch n.Kind {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			k, v := n.Content[i].Value, n.Content[i+1]
-			if (k == "env" || k == "extraEnv") && v.Kind == yaml.MappingNode {
-				kept := v.Content[:0]
-				for j := 0; j+1 < len(v.Content); j += 2 {
-					if envSecretKeys[v.Content[j].Value] {
-						continue
+			k, v := n.Content[i].Value, resolveAlias(n.Content[i+1])
+			if (k == "env" || k == "extraEnv") && v != nil {
+				switch v.Kind {
+				case yaml.MappingNode:
+					kept := v.Content[:0]
+					for j := 0; j+1 < len(v.Content); j += 2 {
+						if envSecretKeys[v.Content[j].Value] {
+							continue
+						}
+						kept = append(kept, v.Content[j], v.Content[j+1])
 					}
-					kept = append(kept, v.Content[j], v.Content[j+1])
+					v.Content = kept
+				case yaml.SequenceNode:
+					kept := v.Content[:0]
+					for _, item := range v.Content {
+						m := resolveAlias(item)
+						if m != nil && m.Kind == yaml.MappingNode && isInlineSecretEnvItem(m) {
+							continue
+						}
+						kept = append(kept, item)
+					}
+					v.Content = kept
+				default:
+					stripEnvSecrets(v, visited)
 				}
-				v.Content = kept
 			} else {
-				stripEnvSecrets(v)
+				stripEnvSecrets(v, visited)
 			}
 		}
 	case yaml.SequenceNode:
 		for _, item := range n.Content {
-			stripEnvSecrets(item)
+			stripEnvSecrets(item, visited)
 		}
 	}
+}
+
+func isInlineSecretEnvItem(m *yaml.Node) bool {
+	var name string
+	hasValue := false
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k, v := m.Content[i].Value, resolveAlias(m.Content[i+1])
+		if k == "name" && v != nil {
+			name = v.Value
+		}
+		if k == "value" && v != nil && v.Value != "" {
+			hasValue = true
+		}
+	}
+	return envSecretKeys[name] && hasValue
 }
 
 // runSanitizeValues is `runner sanitize-values`: it reads a Helm values YAML
