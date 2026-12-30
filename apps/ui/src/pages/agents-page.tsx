@@ -1,5 +1,5 @@
 import { Alert, Button, Layout, Modal, Popconfirm, Skeleton, Tabs } from 'antd';
-import { useContext, useEffect, useMemo, useRef } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { UNSAFE_DataRouterContext, matchPath, useSearchParams } from 'react-router';
 import type { DataRouter } from 'react-router';
 
@@ -21,6 +21,7 @@ import { StatusDot } from '../agents/status-dot';
 import { AGENT_STATUSES, DEFAULT_SCOPE } from '../agents/types';
 import type { AgentConfigScopeId } from '../agents/types';
 import { useConfigEditor } from '../agents/use-config-editor';
+import type { ConfigConflict } from '../agents/use-config-editor';
 import { useLoadable } from '../agents/use-loadable';
 import { useUnsavedGuard } from '../agents/use-unsaved-guard';
 import { useConfig, useRetryConfig } from '../api/use-config';
@@ -164,6 +165,15 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
 
   const dataRouter = useContext(UNSAFE_DataRouterContext);
   const guard = useUnsavedGuard(editor.dirty);
+  // Keep the last open conflict state through the modal's close animation so
+  // the body and dismiss button do not change before destroyOnHidden unmounts it.
+  const [shownConflict, setShownConflict] = useState<{ kind: ConfigConflict; dirty: boolean }>({
+    kind: 'apply',
+    dirty: true,
+  });
+  if (editor.conflict !== null && (shownConflict.kind !== editor.conflict || shownConflict.dirty !== editor.dirty)) {
+    setShownConflict({ kind: editor.conflict, dirty: editor.dirty });
+  }
 
   // A save or a delete hands the agents a new revision: refresh them and the
   // scope tree, and open the Agents tab only when the live router is still on
@@ -318,34 +328,18 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
         mask={{ closable: false }}
         footer={[
           <Button key="keep" onClick={editor.dismissConflict}>
-            {editor.conflict === 'delete' && !editor.dirty ? 'Close' : 'Keep editing'}
+            {shownConflict.dirty ? 'Keep editing' : 'Close'}
           </Button>,
           <Button key="reload" type="primary" onClick={editor.reload}>
             Reload
           </Button>,
         ]}
       >
-        {editor.conflict === 'delete' ? (
-          editor.dirty ? (
-            <>
-              The config that {scopeLabel(scope)} uses changed after you opened it, so its own config was not deleted.
-              Reload shows the saved config and discards your changes. Keep editing leaves them on the page, but
-              nothing can be applied or deleted until you reload.
-            </>
-          ) : (
-            <>
-              The config that {scopeLabel(scope)} uses changed after you opened it, so its own config was not deleted.
-              Reload shows the saved config. Close leaves the older config on the page, and its own config cannot be
-              deleted until you reload.
-            </>
-          )
-        ) : editor.conflict === 'apply' ? (
-          <>
-            The config that {scopeLabel(scope)} uses changed after you opened it, so your changes were not applied.
-            Reload shows the saved config and discards your changes. Keep editing leaves them on the page, but they
-            cannot be applied until you reload.
-          </>
-        ) : null}
+        The config that {scopeLabel(scope)} uses changed after you opened it, so{' '}
+        {shownConflict.kind === 'delete' ? 'your delete request was refused.' : 'your changes were not applied.'}{' '}
+        {shownConflict.dirty
+          ? 'Reload shows the saved config and discards your changes. Keep editing leaves them on the page, but nothing can be applied or deleted until you reload.'
+          : 'Reload shows the saved config. Close leaves the older config on the page, and nothing can be applied or deleted until you reload.'}
       </Modal>
 
       <Modal

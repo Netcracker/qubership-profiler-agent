@@ -4,7 +4,7 @@ import { HttpResponse, http } from 'msw';
 import { Route, RouterProvider, Routes, createBrowserRouter, createMemoryRouter } from 'react-router';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchAgentConfig, renderAgentConfig, saveAgentConfig } from '../agents/api';
+import { deleteAgentConfig, fetchAgentConfig, renderAgentConfig, saveAgentConfig } from '../agents/api';
 import type { AgentConfigSettings } from '../agents/types';
 import { AGENT_APPLY_DELAY_MS, resetAgentConfigMock } from '../mocks/agent-config';
 import { server } from '../mocks/node';
@@ -540,14 +540,32 @@ describe('applying changes', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
     const dialog = await findDialog('The config changed');
-    expect(dialog).toHaveTextContent('its own config was not deleted');
+    expect(dialog).toHaveTextContent('your delete request was refused');
     expect(dialog).not.toHaveTextContent('your changes were not applied');
+    expect(dialog).not.toHaveTextContent('discards your changes');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(await fetchAgentConfig(scope)).toMatchObject({ owner: scope, revision: 15 });
   });
 
-  it('says that the own config was not deleted when a delete conflicts with unsaved edits', async () => {
+  it('reports a refused delete without claiming the config still exists when another writer deleted it', async () => {
+    const scope = 'prod-orders/order-processing';
+    renderAgentsPage(`/agents?scope=${encodeURIComponent(scope)}`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Use inherited config' }));
+
+    const theirs = await fetchAgentConfig(scope);
+    await deleteAgentConfig(scope, theirs.revision);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
+    const dialog = await findDialog('The config changed');
+    expect(dialog).toHaveTextContent('your delete request was refused');
+    expect(dialog).not.toHaveTextContent('was not deleted');
+    expect(dialog).not.toHaveTextContent('your changes were not applied');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reload' }));
+    expect(await screen.findByText(/This scope has no config of its own/)).toBeInTheDocument();
+  });
+
+  it('says that the delete was refused when a delete conflicts with unsaved edits', async () => {
     const scope = 'prod-orders/order-processing';
     renderAgentsPage(`/agents?scope=${encodeURIComponent(scope)}`);
     await toggleRecording();
@@ -561,12 +579,36 @@ describe('applying changes', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Delete own config' }));
     const dialog = await findDialog('The config changed');
-    expect(dialog).toHaveTextContent('its own config was not deleted');
+    expect(dialog).toHaveTextContent('your delete request was refused');
     expect(dialog).toHaveTextContent('discards your changes');
     expect(dialog).not.toHaveTextContent('your changes were not applied');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(applyBar()).toBeInTheDocument();
+  });
+
+  it('offers Close without mentioning discarded edits when an apply conflicts after edits are undone', async () => {
+    const scope = 'prod-billing';
+    renderAgentsPage(`/agents?scope=${scope}`);
+    await toggleRecording();
+
+    const theirs = await fetchAgentConfig(scope);
+    await saveAgentConfig(scope, {
+      expected_revision: theirs.revision,
+      settings: { ...theirs.settings, min_duration_ms: 77 },
+    });
+
+    const release = holdWrites('put');
+    fireEvent.click(screen.getByRole('button', { name: /^Apply/ }));
+    await toggleRecording();
+    release();
+
+    const dialog = await findDialog('The config changed');
+    expect(dialog).toHaveTextContent('your changes were not applied');
+    expect(dialog).not.toHaveTextContent('discards your changes');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(applyBar()).not.toBeInTheDocument();
   });
 
   it('stays on the scope the user opened while a return to the inherited config was on its way', async () => {
