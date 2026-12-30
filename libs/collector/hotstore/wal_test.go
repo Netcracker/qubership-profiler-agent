@@ -3,6 +3,7 @@ package hotstore
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -106,6 +107,7 @@ func TestWalFooterCrcMismatchFails(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, raw, 0o644))
 
 	_, err = ReplayWal(path, func(int64, []byte) error { return nil })
+	assert.ErrorIs(t, err, errCorruptWal)
 	assert.ErrorContains(t, err, "CRC mismatch")
 }
 
@@ -139,9 +141,47 @@ func TestReadWalRecordAt(t *testing.T) {
 	assert.Equal(t, []byte("first"), body)
 
 	_, _, err = ReadWalRecordAt(f, off1+1)
-	assert.Error(t, err, "an offset inside a record decodes as garbage and must fail the CRC or the frame")
+	assert.ErrorIs(t, err, errCorruptWal, "an offset inside a record decodes as garbage and must fail the CRC or the frame")
 	stat, err := os.Stat(path)
 	require.NoError(t, err)
 	_, _, err = ReadWalRecordAt(f, stat.Size())
-	assert.Error(t, err, "an offset past the end has no record")
+	assert.ErrorIs(t, err, errCorruptWal, "an offset past the end has no record")
+}
+
+type failingReaderAt struct {
+	fn func(p []byte, off int64) (int, error)
+}
+
+func (f failingReaderAt) ReadAt(p []byte, off int64) (int, error) { return f.fn(p, off) }
+
+func TestReadWalRecordAtDistinguishesIOErrors(t *testing.T) {
+	t.Run("header_read_eio", func(t *testing.T) {
+		r := failingReaderAt{fn: func(_ []byte, _ int64) (int, error) { return 0, syscall.EIO }}
+		_, _, err := ReadWalRecordAt(r, 0)
+		require.ErrorIs(t, err, syscall.EIO)
+		assert.NotErrorIs(t, err, errCorruptWal)
+	})
+
+	t.Run("partial_header_read_eio", func(t *testing.T) {
+		r := failingReaderAt{fn: func(p []byte, _ int64) (int, error) {
+			p[0] = 0x80 // unfinished varint paired with EIO
+			return 1, syscall.EIO
+		}}
+		_, _, err := ReadWalRecordAt(r, 0)
+		require.ErrorIs(t, err, syscall.EIO)
+		assert.NotErrorIs(t, err, errCorruptWal)
+	})
+
+	t.Run("body_read_eio", func(t *testing.T) {
+		r := failingReaderAt{fn: func(p []byte, off int64) (int, error) {
+			if off == 0 {
+				p[0] = 4 // valid 1-byte varint length
+				return 1, nil
+			}
+			return 0, syscall.EIO
+		}}
+		_, _, err := ReadWalRecordAt(r, 0)
+		require.ErrorIs(t, err, syscall.EIO)
+		assert.NotErrorIs(t, err, errCorruptWal)
+	})
 }

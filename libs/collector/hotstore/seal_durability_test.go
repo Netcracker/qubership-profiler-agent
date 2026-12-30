@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -341,14 +342,12 @@ func TestRecoverTornWalWarningFollowsCallerLevel(t *testing.T) {
 	assert.NotContains(t, out, "recovery: dropped", "Recover log at the ERROR level")
 }
 
-// TestSealDueSkipsPoisonedPair pins the №8 loop behaviour: one poisoned
-// (pod-restart, bucket) must not starve the others — it is skipped with a
-// metric and the pass seals everything else.
-func TestSealDueSkipsPoisonedPair(t *testing.T) {
-	ctx := context.Background()
+// openTwoDuePairs opens a store holding two closed pod-restarts with due calls.
+func openTwoDuePairs(t *testing.T) (*Store, *PodRestart, *PodRestart) {
+	t.Helper()
 	store, err := Open(Config{DataDir: t.TempDir()})
 	require.NoError(t, err)
-	defer func() { _ = store.Close() }()
+	t.Cleanup(func() { _ = store.Close() })
 
 	open := func(pod string) *PodRestart {
 		pr, err := store.OpenPodRestart(PodRestartKey{
@@ -362,21 +361,339 @@ func TestSealDueSkipsPoisonedPair(t *testing.T) {
 		}))
 		return pr
 	}
-	poisoned, healthy := open("pod-poison"), open("pod-ok")
-	require.NoError(t, poisoned.Close())
-	require.NoError(t, healthy.Close())
-	// The poison: the index references records that no longer exist anywhere
-	// (a corruption recovery did not see — recovery would have purged it).
+	first, second := open("pod-poison"), open("pod-ok")
+	require.NoError(t, first.Close())
+	require.NoError(t, second.Close())
+	return store, first, second
+}
+
+// openPoisonedAndHealthyPair opens a store holding two due pod-restarts: a
+// healthy one, and a poisoned one whose call index references records that no
+// longer exist anywhere (a corruption recovery did not see — recovery would
+// have purged it). It returns the healthy pod-restart.
+func openPoisonedAndHealthyPair(t *testing.T) (*Store, *PodRestart) {
+	t.Helper()
+	store, poisoned, healthy := openTwoDuePairs(t)
 	require.NoError(t, os.Remove(filepath.Join(poisoned.dir, "calls.wal")))
+	return store, healthy
+}
+
+// runSealLoop runs store.RunSealLoop on a 10 ms tick until condition holds,
+// then stops the loop and waits for it to return.
+func runSealLoop(t *testing.T, store *Store, condition func() bool, waitingFor string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = store.RunSealLoop(ctx, 10*time.Millisecond)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	if !assert.Eventually(t, condition, 10*time.Second, 10*time.Millisecond, "waiting for %s", waitingFor) {
+		t.Fatalf("last state: SealSkippedBuckets=%d, SealLoopErrors=%d",
+			store.SealSkippedBuckets(), store.SealLoopErrors())
+	}
+}
+
+// TestSealDueSkipsPoisonedPair pins the №8 loop behaviour: one poisoned
+// (pod-restart, bucket) must not starve the others — it is skipped with a
+// metric and the pass seals everything else.
+func TestSealDueSkipsPoisonedPair(t *testing.T) {
+	ctx := context.Background()
+	store, healthy := openPoisonedAndHealthyPair(t)
 
 	sealed, err := store.SealDue(ctx, time.Now().UnixMilli())
-	assert.Error(t, err, "the pass reports the poisoned pair")
+	require.NoError(t, err, "a skipped pair is reported through SealSkippedBuckets, not as a failed pass")
 	assert.Equal(t, 1, sealed, "the healthy pair seals despite the poisoned one")
 	assert.EqualValues(t, 1, store.SealSkippedBuckets())
 
 	files, err := store.LocalParquet(healthy.Key)
 	require.NoError(t, err)
 	assert.Len(t, files, 1, "the healthy pod-restart's file exists")
+}
+
+// Other buckets keep sealing when one pair is poisoned, so a skipped poisoned
+// bucket increments SealSkippedBuckets without incrementing SealLoopErrors.
+// A skip used to count as a failed pass, and one poisoned bucket was enough to
+// fire ProfilerLoopErrors.
+func TestSealLoopDoesNotCountSkippedBucketAsLoopError(t *testing.T) {
+	store, _ := openPoisonedAndHealthyPair(t)
+
+	runSealLoop(t, store, func() bool { return store.SealSkippedBuckets() >= 2 },
+		"two passes to skip the poisoned pair")
+
+	assert.EqualValues(t, 0, store.SealLoopErrors(), "SealLoopErrors after passes that only skipped a pair")
+}
+
+func TestSealLoopCountsPassFailure(t *testing.T) {
+	store, err := Open(Config{DataDir: t.TempDir()})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	require.NoError(t, store.db.Close())
+
+	runSealLoop(t, store, func() bool { return store.SealLoopErrors() >= 1 },
+		"a pass over a closed metadata database to count as a loop error")
+}
+
+func TestSealLoopCountsSystemicSealFailure(t *testing.T) {
+	store, _ := openPoisonedAndHealthyPair(t)
+	sealBeforeCommit = func() error { return syscall.ENOSPC }
+	t.Cleanup(func() { sealBeforeCommit = nil })
+
+	runSealLoop(t, store, func() bool { return store.SealSkippedBuckets() >= 8 },
+		"passes where commit fails with ENOSPC")
+
+	assert.Zero(t, store.SealCountersSnapshot().Files)
+	assert.Positive(t, store.SealLoopErrors())
+}
+
+func TestSealDueReturnsParquetDirError(t *testing.T) {
+	store, _ := openPoisonedAndHealthyPair(t)
+	require.NoError(t, os.WriteFile(filepath.Join(store.cfg.DataDir, "parquet"), []byte("block"), 0o644))
+
+	sealed, err := store.SealDue(context.Background(), time.Now().UnixMilli())
+	require.ErrorContains(t, err, "create sealed parquet dir")
+	assert.Zero(t, sealed)
+	assert.EqualValues(t, 2, store.SealSkippedBuckets())
+}
+
+func TestSealDueReturnsWalIOError(t *testing.T) {
+	store, _, healthy := openTwoDuePairs(t)
+	walPath := filepath.Join(healthy.dir, "calls.wal")
+	require.NoError(t, os.Remove(walPath))
+	require.NoError(t, os.Mkdir(walPath, 0o755))
+
+	sealed, err := store.SealDue(context.Background(), time.Now().UnixMilli())
+	require.Error(t, err, "non-EOF WAL I/O error must fail the pass")
+	assert.NotErrorIs(t, err, errPoisonedBucket)
+	assert.Equal(t, 1, sealed)
+	assert.EqualValues(t, 1, store.SealSkippedBuckets())
+}
+
+func TestSealDueSkipsPoisonedVariants(t *testing.T) {
+	cases := []struct {
+		name   string
+		poison func(t *testing.T, store *Store, pr *PodRestart)
+	}{
+		{
+			name: "truncated_calls_wal",
+			poison: func(t *testing.T, _ *Store, pr *PodRestart) {
+				require.NoError(t, os.Truncate(filepath.Join(pr.dir, "calls.wal"), 0))
+			},
+		},
+		{
+			name: "corrupt_calls_wal_crc",
+			poison: func(t *testing.T, _ *Store, pr *PodRestart) {
+				walPath := filepath.Join(pr.dir, "calls.wal")
+				raw, err := os.ReadFile(walPath)
+				require.NoError(t, err)
+				raw[len(raw)-6] ^= 0xFF
+				require.NoError(t, os.WriteFile(walPath, raw, 0o644))
+			},
+		},
+		{
+			name: "corrupt_calls_wal_json",
+			poison: func(t *testing.T, _ *Store, pr *PodRestart) {
+				walPath := filepath.Join(pr.dir, "calls.wal")
+				require.NoError(t, os.Remove(walPath))
+				w, err := OpenWal(walPath, 1, time.Second)
+				require.NoError(t, err)
+				_, err = w.Append([]byte("{not-json"))
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+			},
+		},
+		{
+			name: "unknown_pod_restart",
+			poison: func(_ *testing.T, store *Store, pr *PodRestart) {
+				store.forgetPodRestart(pr.Key)
+			},
+		},
+		{
+			name: "corrupt_suspend_wal_json",
+			poison: func(t *testing.T, _ *Store, pr *PodRestart) {
+				walPath := filepath.Join(pr.dir, "suspend.wal")
+				require.NoError(t, os.Remove(walPath))
+				w, err := OpenWal(walPath, 1, time.Second)
+				require.NoError(t, err)
+				_, err = w.Append([]byte("{not-json"))
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+			},
+		},
+		{
+			name: "corrupt_suspend_wal_footer_crc",
+			poison: func(t *testing.T, _ *Store, pr *PodRestart) {
+				walPath := filepath.Join(pr.dir, "suspend.wal")
+				require.NoError(t, os.Remove(walPath))
+				w, err := OpenWal(walPath, 1, time.Second)
+				require.NoError(t, err)
+				_, err = w.Append([]byte(`{"time_ms":1000,"duration_ms":5}`))
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+				raw, err := os.ReadFile(walPath)
+				require.NoError(t, err)
+				raw[len(raw)-1] ^= 0xFF
+				require.NoError(t, os.WriteFile(walPath, raw, 0o644))
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store, poisoned, healthy := openTwoDuePairs(t)
+			tc.poison(t, store, poisoned)
+
+			sealed, err := store.SealDue(context.Background(), time.Now().UnixMilli())
+			require.NoError(t, err)
+			assert.Equal(t, 1, sealed)
+			assert.EqualValues(t, 1, store.SealSkippedBuckets())
+
+			files, err := store.LocalParquet(healthy.Key)
+			require.NoError(t, err)
+			assert.Len(t, files, 1)
+		})
+	}
+}
+
+func TestSealDueReturnsMidPassBackpressureFailure(t *testing.T) {
+	store, _ := openPoisonedAndHealthyPair(t)
+	sealBeforeCommit = func() error { return store.db.Close() }
+	t.Cleanup(func() { sealBeforeCommit = nil })
+
+	_, err := store.SealDue(context.Background(), time.Now().UnixMilli())
+	assert.ErrorContains(t, err, "sum pending parquet bytes")
+}
+
+func TestSealDueReturnsMetadataReadFailure(t *testing.T) {
+	store, _ := openPoisonedAndHealthyPair(t)
+	require.NoError(t, store.db.meta.Exec("DROP TABLE seal_state").Error)
+
+	_, err := store.SealDue(context.Background(), time.Now().UnixMilli())
+	assert.ErrorContains(t, err, "seal_state")
+	assert.Zero(t, store.SealSkippedBuckets())
+}
+
+func TestSealDueTruncatesCorruptSuspendRecordAndSeals(t *testing.T) {
+	store, target, _ := openTwoDuePairs(t)
+	walPath := filepath.Join(target.dir, "suspend.wal")
+	require.NoError(t, os.Remove(walPath))
+	w, err := OpenWal(walPath, 1, time.Second)
+	require.NoError(t, err)
+	_, err = w.Append([]byte(`{"time_ms":1000,"duration_ms":5}`))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	// Flip a byte inside the record's own CRC rather than the footer CRC:
+	// ReplayWal treats a corrupt record as a torn tail, truncates it, and seals.
+	raw, err := os.ReadFile(walPath)
+	require.NoError(t, err)
+	raw[len(raw)-walFooterSize-1] ^= 0xFF
+	require.NoError(t, os.WriteFile(walPath, raw, 0o644))
+
+	sealed, err := store.SealDue(context.Background(), time.Now().UnixMilli())
+	require.NoError(t, err)
+	assert.Equal(t, 2, sealed)
+	assert.Zero(t, store.SealSkippedBuckets())
+}
+
+func TestSealDueReturnsContextCancellation(t *testing.T) {
+	t.Run("pre_cancelled", func(t *testing.T) {
+		store, _, _ := openTwoDuePairs(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		sealed, err := store.SealDue(ctx, time.Now().UnixMilli())
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Zero(t, sealed)
+		assert.Zero(t, store.SealSkippedBuckets())
+	})
+
+	t.Run("cancelled_between_pairs", func(t *testing.T) {
+		store, _, _ := openTwoDuePairs(t)
+		store.cfg.SealConcurrency = 1
+		ctx, cancel := context.WithCancel(context.Background())
+		sealBeforeCommit = func() error {
+			cancel()
+			return nil
+		}
+		t.Cleanup(func() { sealBeforeCommit = nil })
+
+		sealed, err := store.SealDue(ctx, time.Now().UnixMilli())
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 1, sealed)
+		assert.Zero(t, store.SealSkippedBuckets())
+	})
+}
+
+func TestRunSealLoopIgnoresContextCancellation(t *testing.T) {
+	store, _, _ := openTwoDuePairs(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	sealBeforeCommit = func() error {
+		cancel()
+		return ctx.Err()
+	}
+	t.Cleanup(func() { sealBeforeCommit = nil })
+
+	err := store.RunSealLoop(ctx, 10*time.Millisecond)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, store.SealLoopErrors())
+	assert.Zero(t, store.SealSkippedBuckets())
+}
+
+func TestSealOldestUnsealedBucketErrorClassification(t *testing.T) {
+	t.Run("skips_poisoned_bucket", func(t *testing.T) {
+		store, poisoned, _ := openTwoDuePairs(t)
+		require.NoError(t, os.Remove(filepath.Join(poisoned.dir, "calls.wal")))
+
+		sealed, err := store.sealOldestUnsealedBucket(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, 1, sealed)
+		assert.EqualValues(t, 1, store.SealSkippedBuckets())
+	})
+
+	t.Run("returns_systemic_error", func(t *testing.T) {
+		store, _, _ := openTwoDuePairs(t)
+		sealBeforeCommit = func() error { return syscall.ENOSPC }
+		t.Cleanup(func() { sealBeforeCommit = nil })
+
+		sealed, err := store.sealOldestUnsealedBucket(context.Background())
+		require.ErrorIs(t, err, syscall.ENOSPC)
+		assert.Zero(t, sealed)
+		assert.EqualValues(t, 2, store.SealSkippedBuckets())
+	})
+
+	t.Run("seals_healthy_sibling_releases_memory_and_refreshes_backpressure_on_partial_systemic_failure", func(t *testing.T) {
+		store, failing, healthy := openTwoDuePairs(t)
+		walPath := filepath.Join(failing.dir, "calls.wal")
+		require.NoError(t, os.Remove(walPath))
+		require.NoError(t, os.Mkdir(walPath, 0o755))
+
+		// Pin tiny memory and pending-upload budgets and attach a chunk ref to
+		// the healthy pod so JanitorPass triggers sealOldestUnsealedBucket,
+		// accounts for the healthy seal, releases its chunk index, and refreshes
+		// backpressure despite the sibling's I/O error.
+		healthy.mu.Lock()
+		healthy.chunks[7] = []ChunkRef{{RollingSeq: 1, Offset: 0, Length: 10}}
+		healthy.mu.Unlock()
+		store.cfg.MemBudgetBytes = 1
+		store.cfg.PendingUploadMaxBytes = 2
+
+		stats, err := store.JanitorPass(context.Background(), time.Now().UnixMilli())
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, errPoisonedBucket)
+		assert.EqualValues(t, 1, stats.MemPressureSeals)
+		assert.EqualValues(t, 1, stats.ChunkIndexesReleased)
+		assert.EqualValues(t, 1, store.SealSkippedBuckets())
+		assert.True(t, store.sealPaused.Load(), "backpressure gate must refresh after a partial mem-pressure seal")
+
+		files, err := store.LocalParquet(healthy.Key)
+		require.NoError(t, err)
+		assert.Len(t, files, 1)
+	})
 }
 
 // TestSealReadsOnlyBucketSlices pins the №9 read pattern: sealing N buckets

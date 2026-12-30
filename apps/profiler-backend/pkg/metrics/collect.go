@@ -40,13 +40,13 @@ func RegisterCollect(reg prometheus.Registerer, store *hotstore.Store, uploader 
 	counter("seal", "files_total", "Parquet files produced by seal passes.",
 		func() int64 { return store.SealCountersSnapshot().Files }, nil)
 	counter("seal", "loop_errors_total",
-		"Failed seal passes (the loop logged and retried on the next tick). A sustained rate means sealing is wedged.",
+		"Seal passes that hit a SQLite or storage I/O error, such as a full disk (the loop logged and retried on the next tick). A sustained rate means sealing is failing or wedged. Pod-restart buckets skipped because their own data is missing or corrupt count only in profiler_seal_skipped_buckets_total, however many buckets a pass skips.",
 		func() int64 { return store.SealLoopErrors() }, nil)
 	counter("seal", "lost_big_values_total",
 		"Big-parameter values a seal could not resolve because their value segment was evicted or torn (№7); each loss truncates its row with disk_budget.",
 		func() int64 { return store.SealCountersSnapshot().LostBigValues }, nil)
 	counter("seal", "skipped_buckets_total",
-		"Pod-restart buckets a seal pass skipped after a failure (№8). Retried every pass; a sustained rate marks a poisoned bucket.",
+		"Pod-restart buckets a seal pass skipped after a failure (№8). Retried every pass; a sustained rate with zero seal and janitor loop errors marks a poisoned bucket.",
 		func() int64 { return store.SealSkippedBuckets() }, nil)
 	for _, reason := range truncatedReasons {
 		reason := reason

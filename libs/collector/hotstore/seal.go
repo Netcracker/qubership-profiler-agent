@@ -169,6 +169,14 @@ func (s *Store) countSeal(res SealResult) {
 	}
 }
 
+// errPoisonedBucket marks a Seal error caused only by one (pod-restart, bucket)
+// pair's own missing or corrupt data: an unknown pod-restart, a missing
+// calls.wal, corrupt calls.wal framing or JSON, or a suspend.wal footer CRC
+// mismatch or invalid JSON. SQLite, storage I/O, and commit errors (such as
+// ENOSPC, EIO, or EACCES) do not wrap it so SealDue and
+// sealOldestUnsealedBucket return them as loop errors.
+var errPoisonedBucket = stderrors.New("poisoned seal bucket")
+
 // sealBeforeCommit is a test-only failpoint: when set, Seal calls it after the
 // class files reach their sealed names but BEFORE the pass commits (№6 fault
 // injection). Production leaves it nil.
@@ -195,7 +203,7 @@ func (s *Store) Seal(ctx context.Context, key PodRestartKey, bucket int64) (Seal
 
 	pr, ok := s.PodRestart(key)
 	if !ok {
-		return SealResult{}, errors.Errorf("unknown pod-restart %s", key)
+		return SealResult{}, fmt.Errorf("%w: unknown pod-restart %s", errPoisonedBucket, key)
 	}
 
 	watermark, err := s.db.SealWatermark(key.String(), bucket)
@@ -306,6 +314,9 @@ func (s *Store) unlockSealPair(podRestart string, bucket int64) {
 func (s *Store) loadSealRows(pr *PodRestart, idxRows []CallIndexRow) ([]sealRow, error) {
 	f, err := os.Open(filepath.Join(pr.dir, "calls.wal"))
 	if err != nil {
+		if stderrors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: open calls.wal: %w", errPoisonedBucket, err)
+		}
 		return nil, errors.Wrap(err, "open calls.wal")
 	}
 	defer func() { _ = f.Close() }()
@@ -318,11 +329,16 @@ func (s *Store) loadSealRows(pr *PodRestart, idxRows []CallIndexRow) ([]sealRow,
 		body, n, err := ReadWalRecordAt(f, idxRows[i].CallsWalOffset)
 		read += n
 		if err != nil {
-			return nil, errors.Wrapf(err, "call index of %s references a calls.wal record recovery did not keep",
-				idxRows[i].PodRestart)
+			if stderrors.Is(err, errCorruptWal) {
+				return nil, fmt.Errorf("%w: call index of %s references a calls.wal record recovery did not keep: %w",
+					errPoisonedBucket, idxRows[i].PodRestart, err)
+			}
+			return nil, errors.Wrapf(err, "read calls.wal record of %s at offset %d",
+				idxRows[i].PodRestart, idxRows[i].CallsWalOffset)
 		}
 		if err := json.Unmarshal(body, &rows[i].wal); err != nil {
-			return nil, errors.Wrapf(err, "decode calls.wal record at offset %d", idxRows[i].CallsWalOffset)
+			return nil, fmt.Errorf("%w: decode calls.wal record at offset %d: %w",
+				errPoisonedBucket, idxRows[i].CallsWalOffset, err)
 		}
 	}
 	return rows, nil
@@ -681,6 +697,9 @@ func (s *Store) writeSealedFiles(pr *PodRestart, bucket int64, rows []sealRow, s
 	redId, hasRed := pr.DictId(errorMarkerParam)
 	pauses, err := readSuspendWal(pr)
 	if err != nil {
+		if stderrors.Is(err, errCorruptWal) {
+			return res, nil, fmt.Errorf("%w: %w", errPoisonedBucket, err)
+		}
 		return res, nil, err
 	}
 
@@ -1043,7 +1062,7 @@ func readSuspendWal(pr *PodRestart) ([]SuspendPause, error) {
 	_, err := replayIfPresent(filepath.Join(pr.dir, "suspend.wal"), func(_ int64, body []byte) error {
 		var rec SuspendPause
 		if err := json.Unmarshal(body, &rec); err != nil {
-			return errors.Wrap(err, "decode suspend.wal record")
+			return fmt.Errorf("%w: decode suspend.wal record: %w", errCorruptWal, err)
 		}
 		pauses = append(pauses, rec)
 		return nil
@@ -1116,7 +1135,19 @@ func suspendOverlapMs(pauses []SuspendPause, tsMs int64, durationMs int) int {
 // №2 backpressure the due pairs are still counted — the seal_queue_depth
 // gauge must grow while sealing pauses — but no seal runs: the calls stay in
 // the WALs, segments, and partitions instead of becoming more pending parquet.
+//
+// SealDue returns the number of pairs whose [Store.Seal] returned no error.
+// Any pair whose seal fails (other than on context cancellation) is skipped,
+// counted in [Store.SealSkippedBuckets], logged, and tried again on the next
+// pass. A pair skipped because its own data is missing or corrupt (unknown
+// pod-restart, missing or corrupt calls.wal, or suspend.wal footer CRC
+// mismatch or invalid JSON) does not make SealDue return an error. SQLite or
+// metadata failures, backpressure refresh failures, storage or commit failures
+// during a seal, and context cancellation are returned as an error.
 func (s *Store) SealDue(ctx context.Context, nowMs int64) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if err := s.refreshBackpressure(ctx); err != nil {
 		return 0, err
 	}
@@ -1164,11 +1195,15 @@ func (s *Store) SealDue(ctx context.Context, nowMs int64) (int, error) {
 	}
 
 	// The due pairs run over a worker pool of PROFILER_SEAL_CONCURRENCY (§6.1,
-	// №9). A pair that fails — a poisoned bucket whose index outran its WAL —
-	// is skipped with a metric instead of aborting the pass (№8): the other
-	// buckets keep sealing, and the contiguity barrier keeps moving. The №2
-	// gate stays honoured: once it trips mid-pass, workers stop taking pairs
-	// and in-flight seals finish.
+	// №9). A pair that fails is skipped with a metric instead of aborting the
+	// pass (№8): the other buckets keep sealing, but the skipped bucket holds
+	// the contiguity barrier (dropAgedPartitions) until it seals. A pair that
+	// fails only because its own data is missing or corrupt (errPoisonedBucket)
+	// is reported through sealSkippedBuckets and its log line alone; every
+	// other seal failure (SQLite, storage I/O, commit) is also appended to errs
+	// so RunSealLoop counts it in profiler_seal_loop_errors_total. The №2 gate
+	// stays honoured: once it trips mid-pass, workers stop taking pairs and
+	// in-flight seals finish.
 	workers := s.cfg.SealConcurrency
 	if workers > len(due) {
 		workers = len(due)
@@ -1190,11 +1225,19 @@ func (s *Store) SealDue(ctx context.Context, nowMs int64) (int, error) {
 					continue // drain: the pass is pausing or cancelled
 				}
 				if _, err := s.Seal(ctx, d.key, d.bucket); err != nil {
+					if ctx.Err() != nil {
+						stop.Store(true)
+						continue
+					}
 					s.sealSkippedBuckets.Add(1)
-					log.Error(ctx, err, "seal loop: skipping poisoned bucket %d of %s this pass", d.bucket, d.key)
-					errMu.Lock()
-					errs = append(errs, errors.Wrapf(err, "seal %s bucket %d", d.key, d.bucket))
-					errMu.Unlock()
+					if stderrors.Is(err, errPoisonedBucket) {
+						log.Error(ctx, err, "seal loop: skipping poisoned bucket %d of %s this pass", d.bucket, d.key)
+					} else {
+						log.Error(ctx, err, "seal loop: bucket %d of %s failed to seal this pass", d.bucket, d.key)
+						errMu.Lock()
+						errs = append(errs, errors.Wrapf(err, "seal %s bucket %d", d.key, d.bucket))
+						errMu.Unlock()
+					}
 				} else {
 					sealed.Add(1)
 				}
@@ -1220,13 +1263,18 @@ func (s *Store) SealDue(ctx context.Context, nowMs int64) (int, error) {
 	}
 	close(jobs)
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		errs = append(errs, err)
+	}
 	return int(sealed.Load()), stderrors.Join(errs...)
 }
 
 // SealSkippedBuckets reports how many (pod-restart, bucket) seals were skipped
 // after a failure (№8) — the seal_skipped_buckets_total seam. The pair is
-// retried on every pass, so a transient failure recovers on the next tick and
-// a sustained rate marks a genuinely poisoned bucket.
+// retried on every pass, so a transient failure recovers on the next tick; a
+// sustained rate with zero seal and janitor loop errors marks a poisoned
+// bucket, whereas a sustained rate alongside loop errors indicates a store or
+// storage error.
 func (s *Store) SealSkippedBuckets() int64 { return s.sealSkippedBuckets.Load() }
 
 // sealOldestUnsealedBucket implements the §6.1 memory-pressure trigger
@@ -1237,6 +1285,9 @@ func (s *Store) SealSkippedBuckets() int64 { return s.sealSkippedBuckets.Load() 
 // №2 gate stays honoured: a paused seal stays paused, whatever the RAM says
 // (more sealing means more pending parquet, the very thing the gate bounds).
 func (s *Store) sealOldestUnsealedBucket(ctx context.Context) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if s.sealPaused.Load() {
 		return 0, nil
 	}
@@ -1245,15 +1296,24 @@ func (s *Store) sealOldestUnsealedBucket(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	for _, bucket := range buckets {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		maxOffsets, err := s.db.MaxWalOffsets(bucket)
 		if err != nil {
 			return 0, err
 		}
 		sealedPods := 0
+		var errs []error
 		for podRestart, maxOffset := range maxOffsets {
+			if err := ctx.Err(); err != nil {
+				errs = append(errs, err)
+				return sealedPods, stderrors.Join(errs...)
+			}
 			watermark, err := s.db.SealWatermark(podRestart, bucket)
 			if err != nil {
-				return 0, err
+				errs = append(errs, err)
+				return sealedPods, stderrors.Join(errs...)
 			}
 			if maxOffset < watermark {
 				continue
@@ -1264,15 +1324,27 @@ func (s *Store) sealOldestUnsealedBucket(ctx context.Context) (int, error) {
 				continue
 			}
 			if _, err := s.Seal(ctx, key, bucket); err != nil {
+				if ctx.Err() != nil {
+					errs = append(errs, ctx.Err())
+					return sealedPods, stderrors.Join(errs...)
+				}
 				s.sealSkippedBuckets.Add(1)
-				log.Error(ctx, err, "mem-pressure seal: skipping poisoned bucket %d of %s", bucket, key)
+				if stderrors.Is(err, errPoisonedBucket) {
+					log.Error(ctx, err, "mem-pressure seal: skipping poisoned bucket %d of %s", bucket, key)
+					continue
+				}
+				log.Error(ctx, err, "mem-pressure seal: bucket %d of %s failed", bucket, key)
+				errs = append(errs, errors.Wrapf(err, "seal %s bucket %d", key, bucket))
 				continue
 			}
 			sealedPods++
 		}
 		if sealedPods > 0 {
 			log.Warning(ctx, "mem budget: early-sealed bucket %d (%d pod-restarts) to relieve RAM (01 §6.1 trigger 3)", bucket, sealedPods)
-			return sealedPods, nil
+			return sealedPods, stderrors.Join(errs...)
+		}
+		if len(errs) > 0 {
+			return 0, stderrors.Join(errs...)
 		}
 	}
 	return 0, nil
@@ -1288,7 +1360,7 @@ func (s *Store) RunSealLoop(ctx context.Context, interval time.Duration) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if _, err := s.SealDue(ctx, time.Now().UnixMilli()); err != nil {
+			if _, err := s.SealDue(ctx, time.Now().UnixMilli()); err != nil && ctx.Err() == nil {
 				s.sealLoopErrors.Add(1)
 				log.Error(ctx, err, "seal loop pass failed")
 			}

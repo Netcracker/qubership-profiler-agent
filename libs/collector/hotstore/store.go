@@ -161,6 +161,9 @@ type (
 		// Loop-error counters incremented at the seal/janitor pass-failed log
 		// sites (the Prometheus *_loop_errors_total seam). A single failed pass
 		// is transient; a sustained rate means the loop is wedged.
+		// sealLoopErrors counts seal passes that hit a SQLite, backpressure, or
+		// storage I/O error; a pair skipped because its own data is missing or
+		// corrupt counts only in sealSkippedBuckets.
 		sealLoopErrors    atomic.Int64
 		janitorLoopErrors atomic.Int64
 	}

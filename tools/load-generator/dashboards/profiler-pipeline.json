@@ -444,7 +444,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Loop errors/s",
+      "title": "Loop errors and skipped buckets/s",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -499,6 +499,15 @@
           "expr": "sum by (pod) (rate(profiler_janitor_loop_errors_total{namespace=\"$namespace\"}[$__rate_interval]))",
           "legendFormat": "janitor {{pod}}",
           "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          }
+        },
+        {
+          "expr": "sum by (pod) (rate(profiler_seal_skipped_buckets_total{namespace=\"$namespace\"}[$__rate_interval]))",
+          "legendFormat": "seal skipped buckets {{pod}}",
+          "refId": "D",
           "datasource": {
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
