@@ -2,9 +2,11 @@ package metrics
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol/data"
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/hotstore"
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/ingest"
 	"github.com/Netcracker/qubership-profiler-backend/libs/maintain"
@@ -106,8 +108,9 @@ func TestRegisterCollectSeries(t *testing.T) {
 }
 
 // TestCollectEvictionCountersReportPerCaseValues pins that both eviction
-// families expose exact numeric values across all eight (family, case) series
-// and accumulate across passes without swapping counts and bytes.
+// families expose exact numeric values across all eight (family, case) series,
+// exercise every case with nonzero counts and byte totals, and
+// accumulate across passes without swapping counts and bytes.
 func TestCollectEvictionCountersReportPerCaseValues(t *testing.T) {
 	ctx := context.Background()
 	store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 1})
@@ -116,11 +119,6 @@ func TestCollectEvictionCountersReportPerCaseValues(t *testing.T) {
 
 	reg := NewRegistry()
 	RegisterCollect(reg, store, nil)
-
-	pr, err := store.OpenPodRestart(hotstore.PodRestartKey{
-		Namespace: "ns", Service: "svc", PodName: "pod-ev", RestartTimeMs: 1,
-	})
-	require.NoError(t, err)
 
 	gatherEvictions := func() map[string]float64 {
 		families, err := reg.Gather()
@@ -142,42 +140,94 @@ func TestCollectEvictionCountersReportPerCaseValues(t *testing.T) {
 		return got
 	}
 
-	evictOne := func(seq int) hotstore.JanitorStats {
-		valueBytes, _ := wire.ValueStream([]string{"SELECT 1"})
+	writeSqlSeg := func(pr *hotstore.PodRestart, seq int, payload string) {
+		valueBytes, _ := wire.ValueStream([]string{payload})
 		seg, err := pr.OpenSegment(hotstore.StreamSql, seq)
 		require.NoError(t, err)
 		_, err = seg.Write(valueBytes)
 		require.NoError(t, err)
 		require.NoError(t, pr.FinalizeSegment(seg))
-		stats, err := store.JanitorPass(ctx, time.Now().UnixMilli())
-		require.NoError(t, err)
-		require.EqualValues(t, 1, stats.SegmentsEvicted)
-		require.Greater(t, stats.EvictedBytes, int64(1))
-		return stats
 	}
 
-	stats1 := evictOne(1)
-	assert.Equal(t, map[string]float64{
-		"profiler_janitor_segments_evicted_total zero_ref":   0,
-		"profiler_janitor_segments_evicted_total referenced": 0,
-		"profiler_janitor_segments_evicted_total owed_seal":  0,
-		"profiler_janitor_segments_evicted_total live":       1,
-		"profiler_janitor_evicted_bytes_total zero_ref":      0,
-		"profiler_janitor_evicted_bytes_total referenced":    0,
-		"profiler_janitor_evicted_bytes_total owed_seal":     0,
-		"profiler_janitor_evicted_bytes_total live":          float64(stats1.EvictedBytes),
-	}, gatherEvictions())
+	const callTs = int64(1_700_000_000_000)
 
-	stats2 := evictOne(2)
+	// 1. Live pod-restart (2 segments across 2 passes -> live count 2).
+	livePr, err := store.OpenPodRestart(hotstore.PodRestartKey{
+		Namespace: "ns", Service: "svc", PodName: "pod-live", RestartTimeMs: 1,
+	})
+	require.NoError(t, err)
+	writeSqlSeg(livePr, 1, "SELECT 1")
+	statsLive1, err := store.JanitorPass(ctx, time.Now().UnixMilli())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, statsLive1.SegmentsEvictedByCase[hotstore.EvictLive])
+
+	writeSqlSeg(livePr, 2, "SELECT 222222")
+	statsLive2, err := store.JanitorPass(ctx, time.Now().UnixMilli())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, statsLive2.SegmentsEvictedByCase[hotstore.EvictLive])
+	liveBytes := statsLive1.EvictedBytes + statsLive2.EvictedBytes
+
+	// 2. Closed pod-restart with no calls -> zero_ref.
+	zeroPr, err := store.OpenPodRestart(hotstore.PodRestartKey{
+		Namespace: "ns", Service: "svc", PodName: "pod-zero", RestartTimeMs: 2,
+	})
+	require.NoError(t, err)
+	writeSqlSeg(zeroPr, 1, strings.Repeat("Z", 120))
+	require.NoError(t, zeroPr.Close())
+	statsZero, err := store.JanitorPass(ctx, time.Now().UnixMilli())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, statsZero.SegmentsEvictedByCase[hotstore.EvictZeroRef])
+
+	// 3. Closed pod-restart with an unsealed call -> owed_seal.
+	owedPr, err := store.OpenPodRestart(hotstore.PodRestartKey{
+		Namespace: "ns", Service: "svc", PodName: "pod-owed", RestartTimeMs: 3,
+	})
+	require.NoError(t, err)
+	require.NoError(t, owedPr.AppendCall(callTs, data.Call{
+		Method: 0, Duration: 10, ThreadName: "main", TraceFileIndex: 1,
+	}))
+	writeSqlSeg(owedPr, 1, strings.Repeat("O", 200))
+	require.NoError(t, owedPr.Close())
+	statsOwed, err := store.JanitorPass(ctx, time.Now().UnixMilli())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, statsOwed.SegmentsEvictedByCase[hotstore.EvictOwedSeal])
+
+	// 4. Closed pod-restart with a sealed-but-not-uploaded trace segment -> referenced.
+	refPr, err := store.OpenPodRestart(hotstore.PodRestartKey{
+		Namespace: "ns", Service: "svc", PodName: "pod-ref", RestartTimeMs: 4,
+	})
+	require.NoError(t, err)
+	_, err = refPr.AppendDictionaryWord("com.example.Ref.run")
+	require.NoError(t, err)
+	traceBytes, offs := wire.TraceStream(callTs, []wire.TraceChunk{{
+		ThreadId: 1, StartMs: callTs,
+		Events: []wire.TraceEvent{wire.Enter(0, 0), wire.Exit(5)},
+	}})
+	traceSeg, err := refPr.OpenSegment(hotstore.StreamTrace, 1)
+	require.NoError(t, err)
+	_, err = traceSeg.Write(traceBytes)
+	require.NoError(t, err)
+	refPr.AddChunk(traceSeg, 1, offs[0], len(traceBytes)-int(offs[0]), callTs)
+	require.NoError(t, refPr.FinalizeSegment(traceSeg))
+	require.NoError(t, refPr.AppendCall(callTs, data.Call{
+		Method: 0, Duration: 10, ThreadName: "main", TraceFileIndex: 1, BufferOffset: int(offs[0]),
+	}))
+	require.NoError(t, refPr.Close())
+	_, err = store.Seal(ctx, refPr.Key, store.Config().Bucket(callTs))
+	require.NoError(t, err)
+	statsRef, err := store.JanitorPass(ctx, time.Now().UnixMilli())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, statsRef.SegmentsEvictedByCase[hotstore.EvictReferenced])
+
 	assert.Equal(t, map[string]float64{
-		"profiler_janitor_segments_evicted_total zero_ref":   0,
-		"profiler_janitor_segments_evicted_total referenced": 0,
-		"profiler_janitor_segments_evicted_total owed_seal":  0,
+		"profiler_janitor_segments_evicted_total zero_ref":   1,
+		"profiler_janitor_segments_evicted_total referenced": 1,
+		"profiler_janitor_segments_evicted_total owed_seal":  1,
 		"profiler_janitor_segments_evicted_total live":       2,
-		"profiler_janitor_evicted_bytes_total zero_ref":      0,
-		"profiler_janitor_evicted_bytes_total referenced":    0,
-		"profiler_janitor_evicted_bytes_total owed_seal":     0,
-		"profiler_janitor_evicted_bytes_total live":          float64(stats1.EvictedBytes + stats2.EvictedBytes),
+		"profiler_janitor_evicted_bytes_total zero_ref":      float64(statsZero.EvictedBytes),
+		"profiler_janitor_evicted_bytes_total referenced":    float64(statsRef.EvictedBytes),
+		"profiler_janitor_evicted_bytes_total owed_seal":     float64(statsOwed.EvictedBytes),
+		"profiler_janitor_evicted_bytes_total live":          float64(liveBytes),
 	}, gatherEvictions())
 }
 

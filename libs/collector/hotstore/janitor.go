@@ -746,11 +746,16 @@ func (s *Store) enforceDiskBudget(ctx context.Context, nowMs int64, stats *Janit
 	if err != nil {
 		return err
 	}
-	unsealed, err := s.db.UnsealedPodRestarts()
+	// Query live BEFORE unsealed: a pod-restart transitions monotonically from
+	// live to closed (after appending its final calls). Reading live first
+	// guarantees a pod-restart that appends a call and closes between the two
+	// queries is already in live, so its segments are never misclassified as a
+	// safe zero_ref/referenced eviction.
+	live, err := s.db.LivePodRestarts()
 	if err != nil {
 		return err
 	}
-	live, err := s.db.LivePodRestarts()
+	unsealed, err := s.db.UnsealedPodRestarts()
 	if err != nil {
 		return err
 	}
@@ -812,13 +817,22 @@ func (s *Store) enforceDiskBudget(ctx context.Context, nowMs int64, stats *Janit
 		if status != c.row.Status || refcount != c.row.Refcount {
 			continue // stale snapshot; the next pass re-classifies it
 		}
-		if err := os.Remove(c.row.Path); err != nil && !os.IsNotExist(err) {
+		if s.beforeEvictRemove != nil {
+			s.beforeEvictRemove(c.row.Path)
+		}
+		if err := os.Remove(c.row.Path); err != nil {
+			if os.IsNotExist(err) {
+				// Already unlinked concurrently (e.g. by uploader.sweepSegments):
+				// drop its bytes from the disk total without counting it as a
+				// disk-budget eviction or marking the swept row evicted.
+				total -= c.size
+				continue
+			}
 			log.Error(ctx, err, "janitor: cannot evict segment %s", c.row.Path)
 			continue
 		}
-		if err := s.db.MarkSegmentEvicted(c.row.PodRestart, c.row.Stream, c.row.RollingSeq, nowMs); err != nil {
-			return err
-		}
+		// Account for the eviction immediately after unlink: the bytes are
+		// already gone from disk even if MarkSegmentEvicted fails below.
 		total -= c.size
 		evCase := EvictReferenced
 		switch {
@@ -835,6 +849,9 @@ func (s *Store) enforceDiskBudget(ctx context.Context, nowMs int64, stats *Janit
 		stats.EvictedBytesByCase[evCase] += c.size
 		log.Debug(ctx, "janitor: evicted segment %s/%s/%d (%d bytes, refcount %d, %s) under the disk budget",
 			c.row.PodRestart, c.row.Stream, c.row.RollingSeq, c.size, c.row.Refcount, evCase)
+		if err := s.db.MarkSegmentEvicted(c.row.PodRestart, c.row.Stream, c.row.RollingSeq, nowMs); err != nil {
+			return err
+		}
 	}
 	return nil
 }

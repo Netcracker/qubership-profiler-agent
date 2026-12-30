@@ -81,9 +81,9 @@ func seedPendingParquet(t *testing.T, store *Store, key PodRestartKey, seq int, 
 // TestBackpressureGateThresholds pins the two-stage №2 budget: pending
 // parquet alone trips the seal gate at half the budget, the whole backlog
 // trips the ingest gate at the full budget, and draining uploads lifts both.
-// The seal gate logs once when it engages, with the threshold and the
-// configured PROFILER_PENDING_UPLOAD_MAX_BYTES it is half of, and a refresh
-// that leaves it engaged logs nothing.
+// Each gate logs once on pause and once on resume, naming
+// PROFILER_PENDING_UPLOAD_MAX_BYTES, and a refresh that leaves a gate unchanged
+// logs nothing.
 func TestBackpressureGateThresholds(t *testing.T) {
 	ctx := log.SetLevel(context.Background(), log.INFO)
 	store, err := Open(Config{DataDir: t.TempDir(), PendingUploadMaxBytes: 1000})
@@ -718,28 +718,91 @@ func TestUploadOutageLogsImmediatelyAndUpdatesCountersLive(t *testing.T) {
 	}
 }
 
-// Cancelling the context during the first failing PUT aborts Pass with
-// context.Canceled and logs neither an outage ERROR nor a recovery.
+// Cancelling the context during the first failing PUT or between files after
+// an accepted PUT aborts Pass with context.Canceled and logs no transition.
 func TestUploadCancelledPassAbortsWithoutTransition(t *testing.T) {
-	ctx, cancel := context.WithCancel(log.SetLevel(context.Background(), log.INFO))
-	defer cancel()
+	t.Run("cancelled during first failing PUT", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(log.SetLevel(context.Background(), log.INFO))
+		defer cancel()
 
-	store, _, _ := outageUploader(t)
-	s3 := funcObjectStore{
-		putFile: func(_ context.Context, _ string, _ string) error {
-			cancel()
-			return errors.New("503")
-		},
-	}
-	uploader := NewUploader(store, s3)
+		store, _, _ := outageUploader(t)
+		s3 := funcObjectStore{
+			putFile: func(_ context.Context, _ string, _ string) error {
+				cancel()
+				return errors.New("503")
+			},
+		}
+		uploader := NewUploader(store, s3)
 
-	var passErr error
-	out := log.CaptureAsString(func() {
-		_, passErr = uploader.Pass(ctx)
-	}, true)
-	assert.ErrorIs(t, passErr, context.Canceled)
-	assert.NotContains(t, out, "uploads are failing")
-	assert.NotContains(t, out, "uploads recovered")
+		var passErr error
+		out := log.CaptureAsString(func() {
+			_, passErr = uploader.Pass(ctx)
+		}, true)
+		assert.ErrorIs(t, passErr, context.Canceled)
+		assert.NotContains(t, out, "uploads are failing")
+		assert.NotContains(t, out, "uploads recovered")
+	})
+
+	t.Run("cancelled between files after one accepted PUT does not log recovery", func(t *testing.T) {
+		baseCtx := log.SetLevel(context.Background(), log.INFO)
+		store, err := Open(Config{
+			DataDir:              t.TempDir(),
+			UploadConcurrency:    1,
+			UploadRetryAttempts:  1,
+			UploadRetryBaseDelay: time.Millisecond,
+		})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		pr, err := store.OpenPodRestart(PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-mid-cancel", RestartTimeMs: janitorCallTs})
+		require.NoError(t, err)
+		for seq := 0; seq < 3; seq++ {
+			seedPendingParquet(t, store, pr.Key, seq, 100)
+		}
+
+		var failing atomic.Bool
+		failing.Store(true)
+		ctx2, cancel2 := context.WithCancel(baseCtx)
+		defer cancel2()
+		var cancelAfterManifest atomic.Bool
+		s3 := funcObjectStore{
+			putFile: func(_ context.Context, _ string, _ string) error {
+				if failing.Load() {
+					return errors.New("503 outage")
+				}
+				return nil
+			},
+			putBytes: func(_ context.Context, _ string, _ []byte) error {
+				if cancelAfterManifest.Swap(false) {
+					// File 0 body and manifest both succeeded; cancel before file 1 runs.
+					cancel2()
+				}
+				return nil
+			},
+		}
+		uploader := NewUploader(store, s3)
+
+		out := log.CaptureAsString(func() {
+			_, err = uploader.Pass(baseCtx)
+			require.NoError(t, err)
+		}, true)
+		require.Len(t, logLines(out, "ERROR", "uploads are failing"), 1, "pass 1 output:\n%s", out)
+
+		failing.Store(false)
+		cancelAfterManifest.Store(true)
+		var pass2Err error
+		out = log.CaptureAsString(func() {
+			_, pass2Err = uploader.Pass(ctx2)
+		}, true)
+		assert.ErrorIs(t, pass2Err, context.Canceled)
+		assert.NotContains(t, out, "uploads recovered", "aborted pass must not announce recovery")
+
+		// Outage stays open until a full clean pass completes.
+		out = log.CaptureAsString(func() {
+			_, err = uploader.Pass(baseCtx)
+			require.NoError(t, err)
+		}, true)
+		assert.Len(t, logLines(out, "INFO", "uploads recovered"), 1, "pass 3 output:\n%s", out)
+	})
 }
 
 // parseRecoveryDuration extracts the duration from "uploads recovered after failing for <d>;".
@@ -835,13 +898,17 @@ func TestUploadRecoveryDurationBounds(t *testing.T) {
 		require.NoError(t, err)
 
 		failing.Store(false)
+		var passElapsed time.Duration
 		out := log.CaptureAsString(func() {
+			start := time.Now()
 			_, err = uploader.Pass(ctx)
+			passElapsed = time.Since(start)
 			require.NoError(t, err)
 		}, true)
 		dur := parseRecoveryDuration(t, out)
-		assert.Less(t, dur, 150*time.Millisecond,
-			"duration must stop at the first accepted PUT, excluding the ~240ms drain of files 2..5")
+		require.GreaterOrEqual(t, passElapsed, 200*time.Millisecond)
+		assert.Less(t, dur, passElapsed/2,
+			"duration (%v) must stop at the first accepted PUT, well under the full pass (%v)", dur, passElapsed)
 	})
 }
 
@@ -972,6 +1039,42 @@ func TestUploadQuarantineSaveFailurePreservesS3Cause(t *testing.T) {
 		}
 	})
 
+	t.Run("rejected parquet moved but catalog update fails", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), UploadRetryAttempts: 1, UploadRetryBaseDelay: time.Millisecond})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-qdb", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		origPath := seedPendingParquet(t, store, key, 0, 100)
+		require.NoError(t, store.db.meta.Exec(`CREATE TRIGGER boom_q BEFORE UPDATE ON parquet_local
+			BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`).Error)
+
+		s3 := funcObjectStore{
+			putFile: func(context.Context, string, string) error {
+				return &PermanentUploadError{Err: errors.New("403 forbidden")}
+			},
+		}
+		uploader := NewUploader(store, s3)
+		var stats UploadStats
+		out := log.CaptureAsString(func() {
+			stats, err = uploader.Pass(ctx)
+			require.NoError(t, err)
+		}, true)
+		dest := filepath.Join(store.cfg.DataDir, "upload-failed", filepath.FromSlash("parquet/v1/short_clean/x/pending-0.parquet"))
+		assert.NoFileExists(t, origPath, "rename succeeded before catalog update failed")
+		assert.FileExists(t, dest)
+		assert.Zero(t, stats.QuarantinedFiles)
+		assert.Empty(t, logLines(out, "ERROR", "moving it to upload-failed/ failed"), "output:\n%s", out)
+		assert.Empty(t, logLines(out, "ERROR", "uploads are failing"), "output:\n%s", out)
+		errLines := logLines(out, "ERROR", "recording quarantine in catalog failed")
+		if assert.Len(t, errLines, 1, "output:\n%s", out) {
+			assert.Contains(t, errLines[0], "403 forbidden")
+			assert.Contains(t, errLines[0], dest)
+			assert.Contains(t, errLines[0], origPath)
+			assert.Contains(t, errLines[0], "disk I/O error")
+		}
+	})
+
 	t.Run("rejected manifest with unusable upload-failed path", func(t *testing.T) {
 		store, err := Open(Config{DataDir: t.TempDir(), UploadRetryAttempts: 1, UploadRetryBaseDelay: time.Millisecond})
 		require.NoError(t, err)
@@ -999,6 +1102,40 @@ func TestUploadQuarantineSaveFailurePreservesS3Cause(t *testing.T) {
 				assert.Contains(t, errLines[0], "upload-failed")
 			}
 		}
+	})
+
+	t.Run("rejected manifest saved but catalog quarantine update fails preserves S3 cause", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), UploadRetryAttempts: 1, UploadRetryBaseDelay: time.Millisecond})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-qmd", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		seedPendingParquet(t, store, key, 0, 100)
+		// Allow MarkBodyDurable (upload_failed_at IS NULL), fail QuarantineForManifest.
+		require.NoError(t, store.db.meta.Exec(`CREATE TRIGGER boom_qm BEFORE UPDATE ON parquet_local
+			WHEN NEW.upload_failed_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`).Error)
+
+		var manifestKey string
+		s3 := funcObjectStore{
+			putBytes: func(_ context.Context, k string, _ []byte) error {
+				manifestKey = k
+				return &PermanentUploadError{Err: errors.New("403 forbidden")}
+			},
+		}
+		uploader := NewUploader(store, s3)
+		var stats UploadStats
+		var passErr error
+		out := log.CaptureAsString(func() {
+			stats, passErr = uploader.Pass(ctx)
+		}, true)
+		require.Error(t, passErr)
+		assert.Contains(t, passErr.Error(), "403 forbidden")
+		assert.Contains(t, passErr.Error(), manifestKey)
+		assert.Contains(t, passErr.Error(), "disk I/O error")
+		assert.FileExists(t, filepath.Join(store.cfg.DataDir, "upload-failed", filepath.FromSlash(manifestKey)))
+		assert.EqualValues(t, 1, stats.QuarantinedObjects)
+		assert.Zero(t, stats.QuarantinedFiles)
+		assert.Empty(t, logLines(out, "ERROR", "uploads are failing"), "output:\n%s", out)
 	})
 }
 

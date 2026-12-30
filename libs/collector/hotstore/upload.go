@@ -244,6 +244,9 @@ func (u *Uploader) uploadPending(ctx context.Context, stats *UploadStats) (*pass
 	}
 	close(jobs)
 	wg.Wait()
+	if firstErr == nil && ctx.Err() != nil {
+		firstErr = ctx.Err()
+	}
 	return health, firstErr
 }
 
@@ -333,9 +336,7 @@ func (u *Uploader) uploadOne(ctx context.Context, f ParquetLocalFile, stats *Upl
 				return ctx.Err()
 			}
 			if IsPermanentUploadError(err) {
-				if qErr := u.quarantine(ctx, f, err, stats); qErr != nil {
-					log.Error(ctx, qErr, "upload: S3 rejected %s (%v), and moving it to upload-failed/ failed; the file stays pending", f.S3Key, err)
-				}
+				u.quarantine(ctx, f, err, stats)
 				return nil
 			}
 			if IsLocalUploadError(err) {
@@ -371,7 +372,7 @@ func (u *Uploader) uploadOne(ctx context.Context, f ParquetLocalFile, stats *Upl
 		log.Debug(ctx, "upload: pods manifest for %s failed; %s stays pending: %v", f.PodRestart, f.S3Key, mErr)
 		return nil
 	}
-	if outcome == manifestRejected {
+	if outcome.rejected {
 		// The manifest is the only durable, readable source of the pod-restart's
 		// (namespace, service, pod) identity behind the one-way hash in the
 		// parquet key (01 §3.6, 02 §2.7). Marking the parquet uploaded here would
@@ -382,7 +383,7 @@ func (u *Uploader) uploadOne(ctx context.Context, f ParquetLocalFile, stats *Upl
 		// the №2 slow re-test (requeueQuarantined) retries the manifest on the
 		// same rate-limited cadence until S3 takes it.
 		if qErr := u.store.db.QuarantineForManifest(f.Path, time.Now().UnixMilli()); qErr != nil {
-			return qErr
+			return errors.Wrapf(qErr, "quarantine %s after S3 rejected manifest %s (%v)", f.S3Key, outcome.s3Key, outcome.cause)
 		}
 		u.count(stats, func(s *UploadStats) { s.QuarantinedFiles++ })
 		log.Warning(ctx, "upload: quarantined %s until its pod manifest is durable; the pod-restart stays pending, not silently undiscoverable", f.S3Key)
@@ -459,42 +460,48 @@ func (u *Uploader) putWithRetry(ctx context.Context, key string, put func() erro
 // Do NOT make MarkUploaded delete the file: it also runs on the normal,
 // non-quarantine upload path, where the live parquet must survive until
 // retention.
-func (u *Uploader) quarantine(ctx context.Context, f ParquetLocalFile, cause error, stats *UploadStats) error {
+func (u *Uploader) quarantine(ctx context.Context, f ParquetLocalFile, cause error, stats *UploadStats) {
 	dest := filepath.Join(u.store.cfg.DataDir, "upload-failed", filepath.FromSlash(f.S3Key))
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return errors.Wrap(err, "create upload-failed dir")
+		log.Error(ctx, errors.Wrap(err, "create upload-failed dir"),
+			"upload: S3 rejected %s (%v), and moving it to upload-failed/ failed; the file stays pending", f.S3Key, cause)
+		return
 	}
 	if err := os.Rename(f.Path, dest); err != nil {
-		return errors.Wrap(err, "move rejected parquet")
+		log.Error(ctx, errors.Wrap(err, "move rejected parquet"),
+			"upload: S3 rejected %s (%v), and moving it to upload-failed/ failed; the file stays pending", f.S3Key, cause)
+		return
 	}
 	if err := u.store.db.MarkUploadFailed(f.Path, dest, time.Now().UnixMilli()); err != nil {
-		return err
+		log.Error(ctx, err,
+			"upload: S3 rejected %s (%v); moved to %s, but recording quarantine in catalog failed (catalog still points to %s)",
+			f.S3Key, cause, dest, f.Path)
+		return
 	}
 	u.count(stats, func(s *UploadStats) { s.QuarantinedFiles++ })
 	log.Error(ctx, cause, "upload: S3 rejected %s; moved to %s, segment refcounts stay pinned", f.S3Key, dest)
-	return nil
 }
 
 // manifestOutcome records, per (pod-restart, UTC day) within one upload pass,
-// whether the pods manifest is durable in S3 (manifestDurable) or was
-// permanently rejected and quarantined this pass (manifestRejected). It couples
+// whether the pods manifest is durable in S3 (!rejected) or was permanently
+// rejected and quarantined this pass (rejected, carrying s3Key and cause so a
+// later catalog-quarantine failure still reports the S3 rejection). It couples
 // the parquet's uploaded_at commit to the manifest across every sibling file of
 // the same pod-restart and day: the manifest is the only cold source of the
 // pod-restart's readable identity (01 §3.6, 02 §2.7), so a rejected manifest
 // must keep every sibling out of "uploaded", not just the file that hit the
 // rejection.
-type manifestOutcome int
-
-const (
-	manifestDurable manifestOutcome = iota
-	manifestRejected
-)
+type manifestOutcome struct {
+	rejected bool
+	s3Key    string
+	cause    error
+}
 
 // upsertManifest writes or refreshes the pods manifest of the file's UTC day
 // (01 §3.6): idempotent per (day, pod-restart), bounds over every file the
 // pod-restart sealed into that day so a later seal only widens time_max_ms.
-// It returns manifestDurable once the manifest is confirmed in S3 and
-// manifestRejected when S3 permanently refuses it: the caller then quarantines
+// It returns a durable outcome once the manifest is confirmed in S3 and a
+// rejected outcome when S3 permanently refuses it: the caller then quarantines
 // the parquet instead of marking it uploaded, so the pod-restart is never left
 // discoverable-but-nameless. A transient failure returns an error and the file
 // stays pending for the next pass. The permanent rejection is NOT terminal —
@@ -508,15 +515,15 @@ func (u *Uploader) upsertManifest(ctx context.Context, f ParquetLocalFile, done 
 	}
 	key, err := ParsePodRestartKey(f.PodRestart)
 	if err != nil {
-		return manifestRejected, &LocalUploadError{Err: err}
+		return manifestOutcome{}, &LocalUploadError{Err: err}
 	}
 	s3Key := path.Join("pods/v1", utcDayPath(dayStartMs), PodRestartHash(key)+".json")
 	timeMinMs, timeMaxMs, ok, err := u.store.db.ManifestBounds(f.PodRestart, dayStartMs, dayStartMs+dayMs)
 	if err != nil {
-		return manifestRejected, &LocalUploadError{Err: err}
+		return manifestOutcome{}, &LocalUploadError{Err: err}
 	}
 	if !ok {
-		return manifestRejected, &LocalUploadError{Err: errors.Errorf("no sealed files for %s on day %d despite pending upload", f.PodRestart, dayStartMs)}
+		return manifestOutcome{}, &LocalUploadError{Err: errors.Errorf("no sealed files for %s on day %d despite pending upload", f.PodRestart, dayStartMs)}
 	}
 	manifest := podsManifest{
 		Namespace:     key.Namespace,
@@ -530,27 +537,28 @@ func (u *Uploader) upsertManifest(ctx context.Context, f ParquetLocalFile, done 
 	}
 	body, err := json.Marshal(manifest)
 	if err != nil {
-		return manifestRejected, &LocalUploadError{Err: errors.Wrap(err, "encode pods manifest")}
+		return manifestOutcome{}, &LocalUploadError{Err: errors.Wrap(err, "encode pods manifest")}
 	}
 	if err := u.putWithRetry(ctx, s3Key, func() error { return u.s3.PutBytes(ctx, s3Key, body) }, stats, health); err != nil {
 		if !IsPermanentUploadError(err) {
-			return manifestRejected, err
+			return manifestOutcome{}, err
 		}
 		if qErr := u.quarantineObject(ctx, s3Key, body, err); qErr != nil {
-			return manifestRejected, &LocalUploadError{Err: errors.Wrapf(qErr, "S3 rejected manifest %s (%v), and saving it to upload-failed/ failed", s3Key, err)}
+			return manifestOutcome{}, &LocalUploadError{Err: errors.Wrapf(qErr, "S3 rejected manifest %s (%v), and saving it to upload-failed/ failed", s3Key, err)}
 		}
 		// Counts a quarantine ATTEMPT: the slow re-test lands here again on every
 		// interval a stuck manifest stays rejected (see the field doc).
 		u.count(stats, func(s *UploadStats) { s.QuarantinedObjects++ })
-		done[doneKey] = manifestRejected
-		return manifestRejected, nil
+		rejected := manifestOutcome{rejected: true, s3Key: s3Key, cause: err}
+		done[doneKey] = rejected
+		return rejected, nil
 	}
 	// The manifest is durable now; drop any stale rejected copy so upload-failed/
 	// reflects only what still needs a human.
 	u.clearQuarantinedObject(ctx, s3Key)
-	done[doneKey] = manifestDurable
+	done[doneKey] = manifestOutcome{}
 	u.count(stats, func(s *UploadStats) { s.ManifestPuts++ })
-	return manifestDurable, nil
+	return manifestOutcome{}, nil
 }
 
 // quarantineObject persists a permanently rejected snapshot or manifest body

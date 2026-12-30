@@ -750,17 +750,19 @@ func TestDiskBudgetEvictionEdgeCases(t *testing.T) {
 		assert.Empty(t, out)
 	})
 
-	t.Run("early error mid-eviction still logs summary for already evicted segments", func(t *testing.T) {
+	t.Run("early error mid-eviction still logs summary for all unlinked segments", func(t *testing.T) {
 		store, err := Open(Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 1})
 		require.NoError(t, err)
 		defer func() { _ = store.Close() }()
 		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-err", RestartTimeMs: janitorCallTs}
 		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
-		for seq := 1; seq <= 3; seq++ {
+		paths := make([]string, 4)
+		for seq := 1; seq <= 4; seq++ {
 			path := filepath.Join(store.cfg.DataDir, fmt.Sprintf("seg-%06d.gz", seq))
 			require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte{0xAB}, 100), 0o644))
 			require.NoError(t, store.db.UpsertSegment(key.String(), StreamTrace, seq, path, int64(seq)))
 			require.NoError(t, store.db.FinalizeSegment(key.String(), StreamTrace, seq, 100, nil, nil))
+			paths[seq-1] = path
 		}
 		require.NoError(t, store.db.meta.Exec(`CREATE TRIGGER boom BEFORE UPDATE ON segments
 			WHEN NEW.rolling_seq = 3 BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`).Error)
@@ -771,13 +773,58 @@ func TestDiskBudgetEvictionEdgeCases(t *testing.T) {
 			stats, passErr = store.JanitorPass(ctx, janitorCallTs)
 		}, true)
 		require.Error(t, passErr)
-		assert.Equal(t, [numEvictionCases]int64{EvictLive: 2}, stats.SegmentsEvictedByCase)
-		summary := logLines(out, "WARNING", "janitor: evicted 2 segments under the disk budget")
+		// Segments 1..3 were unlinked (seg-3 unlinked right before MarkSegmentEvicted failed); seg-4 stays on disk.
+		assert.NoFileExists(t, paths[0])
+		assert.NoFileExists(t, paths[1])
+		assert.NoFileExists(t, paths[2])
+		assert.FileExists(t, paths[3])
+		assert.Equal(t, [numEvictionCases]int64{EvictLive: 3}, stats.SegmentsEvictedByCase)
+		summary := logLines(out, "WARNING", "janitor: evicted 3 segments under the disk budget")
 		if assert.Len(t, summary, 1, "output:\n%s", out) {
-			assert.Contains(t, summary[0], "live 2 (200 bytes)")
+			assert.Contains(t, summary[0], "live 3 (300 bytes)")
+			assert.Contains(t, summary[0], "segments now hold 100 bytes")
 		}
 		bytesLeft, _ := store.SegmentsDiskUsage()
-		assert.EqualValues(t, 100, bytesLeft, "gauge reflects the 2 already evicted segments")
+		assert.EqualValues(t, 100, bytesLeft, "gauge reflects the 3 unlinked segments and remaining seg-4")
+	})
+
+	t.Run("segment already unlinked concurrently drops bytes without counting as eviction", func(t *testing.T) {
+		store, err := Open(Config{DataDir: t.TempDir(), ChunksStagingMaxBytes: 120})
+		require.NoError(t, err)
+		defer func() { _ = store.Close() }()
+		key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-race", RestartTimeMs: janitorCallTs}
+		require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+		require.NoError(t, store.db.ClosePodRestart(key, janitorCallTs))
+		seg1 := filepath.Join(store.cfg.DataDir, "seg-000001.gz")
+		seg2 := filepath.Join(store.cfg.DataDir, "seg-000002.gz")
+		for seq, path := range []string{seg1, seg2} {
+			require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte{0xAB}, 100), 0o644))
+			require.NoError(t, store.db.UpsertSegment(key.String(), StreamTrace, seq+1, path, int64(seq+1)))
+			require.NoError(t, store.db.FinalizeSegment(key.String(), StreamTrace, seq+1, 100, nil, nil))
+		}
+		// Simulate uploader.sweepSegments unlinking seg-1 right after
+		// SegmentRefcount and before enforceDiskBudget calls os.Remove.
+		store.beforeEvictRemove = func(path string) {
+			if path == seg1 {
+				require.NoError(t, os.Remove(path))
+			}
+		}
+
+		var stats JanitorStats
+		out := log.CaptureAsString(func() {
+			stats, err = store.JanitorPass(ctx, janitorCallTs)
+			require.NoError(t, err)
+		}, true)
+		assert.Zero(t, stats.SegmentsEvicted, "concurrently unlinked file is not a disk-budget eviction")
+		assert.Zero(t, stats.EvictedBytes)
+		assert.Equal(t, [numEvictionCases]int64{}, stats.SegmentsEvictedByCase)
+		assert.NotContains(t, out, "janitor: evicted", "output:\n%s", out)
+		assert.FileExists(t, seg2, "dropping seg-1's 100 bytes brought disk total within the 120-byte budget")
+		bytesLeft, _ := store.SegmentsDiskUsage()
+		assert.EqualValues(t, 100, bytesLeft)
+		_, status, err := store.db.SegmentRefcount(key.String(), StreamTrace, 1)
+		require.NoError(t, err)
+		assert.Equal(t, "closed", status, "janitor must not mark a concurrently swept row evicted")
 	})
 }
 
@@ -854,6 +901,13 @@ func TestJanitorCountersSnapshotIsACopy(t *testing.T) {
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
+	var stopOnce sync.Once
+	stopReader := func() {
+		stopOnce.Do(func() {
+			close(stop)
+			wg.Wait()
+		})
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -866,13 +920,13 @@ func TestJanitorCountersSnapshotIsACopy(t *testing.T) {
 			}
 		}
 	}()
+	defer stopReader()
 	for seq := 3; seq <= 6; seq++ {
 		seed(seq)
 		_, err = store.JanitorPass(ctx, janitorCallTs)
 		require.NoError(t, err)
 	}
-	close(stop)
-	wg.Wait()
+	stopReader()
 
 	assert.EqualValues(t, 1, first.SegmentsEvictedByCase[EvictZeroRef], "the earlier snapshot")
 	assert.EqualValues(t, 5, store.JanitorCountersSnapshot().SegmentsEvictedByCase[EvictZeroRef], "a snapshot after the later passes")

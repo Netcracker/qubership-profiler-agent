@@ -168,6 +168,11 @@ type (
 		// is transient; a sustained rate means the loop is wedged.
 		sealLoopErrors    atomic.Int64
 		janitorLoopErrors atomic.Int64
+
+		// beforeEvictRemove is a test-only hook invoked right before
+		// enforceDiskBudget unlinks a candidate segment, to exercise concurrent
+		// unlinks (e.g. uploader.sweepSegments) deterministically.
+		beforeEvictRemove func(path string)
 	}
 )
 
