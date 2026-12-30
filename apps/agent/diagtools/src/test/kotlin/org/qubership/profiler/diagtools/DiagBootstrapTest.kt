@@ -314,7 +314,7 @@ class DiagBootstrapTest {
             echo oldhost_1111 > $folder/pod.name
             echo false > $folder/properties/NC_DIAGNOSTIC_ESC_ENABLED
             touch $folder/localdump/old
-            """.trimIndent(),
+            """.trimIndent() + "\n" + stubUpdate(unzipExitCode = 0),
             mapOf(variable to value),
             probe = "cd $folder && ls -d pod.name properties localdump/old 2>/dev/null",
         )
