@@ -9,11 +9,11 @@ javaPlatform {
 }
 
 dependencies {
-    api(platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
+    api(platform("com.fasterxml.jackson:jackson-bom:2.23.1"))
     api(platform("org.ow2.asm:asm-bom:9.11.1"))
     api(platform("com.google.inject:guice-bom:7.0.0"))
     constraints {
-        api("at.yawk.lz4:lz4-java:1.15.0")
+        api("at.yawk.lz4:lz4-java:1.16.0")
         api("backport-util-concurrent:backport-util-concurrent:3.1")
         api("ch.qos.logback:logback-classic:1.5.35")
         api("ch.qos.logback:logback-core:1.5.35")

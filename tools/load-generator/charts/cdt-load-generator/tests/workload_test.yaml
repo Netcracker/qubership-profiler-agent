@@ -53,11 +53,11 @@ tests:
           content: { name: VUS, value: "12" }
         template: templates/job.yaml
 
-  - it: uses the published image unless deployment.image is set
+  - it: uses the digest-pinned published image unless deployment.image is set
     asserts:
-      - equal:
+      - matchRegex:
           path: spec.template.spec.containers[0].image
-          value: ghcr.io/netcracker/qubership-profiler-load-generator:main
+          pattern: '^ghcr\.io/netcracker/qubership-profiler-load-generator:main@sha256:[0-9a-f]{64}$'
         template: templates/deployment.yaml
 
   - it: prints a numeric tag as digits

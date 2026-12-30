@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -243,7 +244,7 @@ func TestSessionEnds(t *testing.T) {
 				// it sees only the end of the stream.
 				select {
 				case err := <-tcpfixture.Flood(a):
-					if !errors.Is(err, syscall.ECONNRESET) {
+					if !isWriteReset(err) {
 						h.t.Fatalf("the agent write failed with %v; want a reset", err)
 					}
 				case <-time.After(wait):
@@ -378,13 +379,22 @@ func trickle(c net.Conn) <-chan error {
 	return done
 }
 
+// isWriteReset reports whether err is how a write fails after the peer reset
+// the connection: ECONNRESET, and on macOS also EPIPE. macOS returns EPIPE after
+// a close with a FIN too, so there the check cannot tell a reset from a close.
+// Linux keeps the two apart, so EPIPE is not accepted there.
+func isWriteReset(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) ||
+		runtime.GOOS == "darwin" && errors.Is(err, syscall.EPIPE)
+}
+
 // requireWriteReset fails the test unless the write that sends on failed
 // ends with a reset within the wait.
 func requireWriteReset(t testing.TB, failed <-chan error) {
 	t.Helper()
 	select {
 	case err := <-failed:
-		if !errors.Is(err, syscall.ECONNRESET) {
+		if !isWriteReset(err) {
 			t.Fatalf("the agent write failed with %v; want a reset", err)
 		}
 	case <-time.After(wait):

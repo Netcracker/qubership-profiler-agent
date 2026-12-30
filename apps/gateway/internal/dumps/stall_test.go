@@ -109,12 +109,16 @@ func TestClientStallMidBodyFreesTheSlot(t *testing.T) {
 
 func TestUpstreamDialFaultsAnswer502AfterTheDrain(t *testing.T) {
 	stalled := httpfixture.StartUpstream(t, (*httpfixture.Conn).Stall)
-	for name, target := range map[string]*url.URL{
-		"dial blackholed":         {Scheme: "http", Host: httpfixture.Blackhole(t)},
-		"HTTPS handshake stalled": stalled.TLSURL(),
+	// Each target is built inside its subtest, so that a skip from Blackhole
+	// leaves the other subtest running.
+	for name, target := range map[string]func(*testing.T) *url.URL{
+		"dial blackholed": func(t *testing.T) *url.URL {
+			return &url.URL{Scheme: "http", Host: httpfixture.Blackhole(t)}
+		},
+		"HTTPS handshake stalled": func(*testing.T) *url.URL { return stalled.TLSURL() },
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := start(t, config(target))
+			g := start(t, config(target(t)))
 			for range 2 { // the second upload finds the slot free
 				c := httpfixture.Dial(t, g.addr)
 				begin := time.Now()

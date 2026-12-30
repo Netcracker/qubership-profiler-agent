@@ -19,7 +19,7 @@ plugins {
 }
 
 if (JavaVersion.current() < JavaVersion.VERSION_17) {
-    throw UnsupportedOperationException("Please use Java 17 or 21 for launching Gradle when building profiler, the current Java is ${JavaVersion.current().majorVersion}")
+    throw UnsupportedOperationException("Please use Java 17, 21, or 25 for launching Gradle when building profiler, the current Java is ${JavaVersion.current().majorVersion}")
 }
 
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
@@ -32,7 +32,7 @@ gradle.allprojects {
     if (path != ":plugins" && path != ":sample-apps") {
         buildscript {
             dependencies {
-                classpath(platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
+                classpath(platform("com.fasterxml.jackson:jackson-bom:2.23.1"))
                 constraints {
                     classpath("org.eclipse.jgit:org.eclipse.jgit:7.8.1.202611041320-r")
                 }

@@ -73,6 +73,14 @@
       ]
     },
     {
+      "description": "Stick with JGit < 8 since JGit 8+ requires Java 25 for the runtime, and the build runs on Java 21",
+      "groupName": "org.eclipse.jgit",
+      "allowedVersions": "< 8",
+      "matchPackageNames": [
+        "org.eclipse.jgit{/,}**"
+      ]
+    },
+    {
       "description": "logback 1.3.0 requires slf4j-api 2.0+, and we want using slf4j 1.7",
       "groupName": "logback",
       "allowedVersions": "< 1.3.0",
