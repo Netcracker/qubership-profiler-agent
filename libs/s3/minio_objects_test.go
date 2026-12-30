@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -560,6 +561,34 @@ func TestMinioClient_RemoveObjectsMetrics(t *testing.T) {
 		errs := mc.RemoveObjects(context.Background(), versioned)
 		assert.Len(t, errs, 1)
 		assert.Contains(t, errs, "a")
+		assert.Equal(t, opCounts{requests: 1, objects: 1, errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
+	})
+
+	t.Run("multi-batch malformed XML still reconciles unacknowledged keys across batches", func(t *testing.T) {
+		var batch atomic.Int32
+		mc, _ := newFakeS3Client(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/xml")
+			if batch.Add(1) == 1 {
+				_, _ = io.WriteString(w, `<DeleteResult><broken`)
+				return
+			}
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Deleted><Key>k-1000</Key></Deleted>
+</DeleteResult>`)
+		})
+		objs := make([]*minio.ObjectInfo, 1002)
+		for i := range objs {
+			objs[i] = &minio.ObjectInfo{Key: "k-" + strconv.Itoa(i)}
+		}
+		before := readCounts(t, reg, OperationRemoveMany)
+		errs := mc.RemoveObjects(context.Background(), objs)
+		assert.Equal(t, int32(2), batch.Load())
+		assert.Contains(t, errs, "")
+		assert.Contains(t, errs, "k-0")
+		assert.NotContains(t, errs, "k-1000")
+		assert.Contains(t, errs, "k-1001")
 		assert.Equal(t, opCounts{requests: 1, objects: 1, errors: 1}, readCounts(t, reg, OperationRemoveMany).minus(before))
 	})
 

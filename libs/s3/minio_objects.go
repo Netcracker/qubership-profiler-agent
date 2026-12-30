@@ -210,25 +210,26 @@ func (m *MinioClient) RemoveObjects(ctx context.Context, objList []*minio.Object
 		}
 	}
 
-	if _, hasReqErr := errs[""]; !hasReqErr {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			for _, obj := range objList {
-				if pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}] > 0 {
-					if _, exists := errs[obj.Key]; !exists {
-						errs[obj.Key] = ctxErr
-					}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		for _, obj := range objList {
+			if pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}] > 0 {
+				if _, exists := errs[obj.Key]; !exists {
+					errs[obj.Key] = ctxErr
 				}
 			}
-		} else {
-			noOutcomeErr := errors.New("bulk delete returned no outcome for object")
-			for _, obj := range objList {
-				if pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}] > 0 {
-					if _, exists := errs[obj.Key]; !exists {
-						errs[obj.Key] = noOutcomeErr
-					}
-					if firstErr == nil {
-						firstErr = noOutcomeErr
-					}
+		}
+	} else {
+		unackedErr := errs[""]
+		if unackedErr == nil {
+			unackedErr = errors.New("bulk delete returned no outcome for object")
+		}
+		for _, obj := range objList {
+			if pending[deleteTarget{key: obj.Key, versionID: obj.VersionID}] > 0 {
+				if _, exists := errs[obj.Key]; !exists {
+					errs[obj.Key] = unackedErr
+				}
+				if firstErr == nil {
+					firstErr = unackedErr
 				}
 			}
 		}
