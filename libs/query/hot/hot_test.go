@@ -256,3 +256,34 @@ func TestCallsErrorsOmitFilterValues(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), secret, "a transport error quotes the URL")
 }
+
+// TestFetchDictionaryDecodesEitherBodyShape covers a rolling upgrade: a collector
+// replica of an earlier release still sends a version field, which the client
+// ignores.
+func TestFetchDictionaryDecodesEitherBodyShape(t *testing.T) {
+	tuple := model.PodTuple{Namespace: "ns", Service: "svc", Pod: "pod", RestartTimeMs: 1000}
+	const etag = `"ns:svc:pod:1000:2"`
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "collector still sending version", body: `{"version":2,"methods":["a","b"],"params":["a","b"]}`},
+		{name: "collector on the current shape", body: `{"methods":["a","b"],"params":["a","b"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("ETag", etag)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c := NewClient(time.Second, budget.New(1<<20, time.Second, budget.Hooks{}))
+			dict, notModified, found, err := c.FetchDictionary(context.Background(), srv.URL, tuple, "")
+			require.NoError(t, err)
+			require.True(t, found)
+			assert.False(t, notModified)
+			assert.Equal(t, Dictionary{Words: []string{"a", "b"}, ETag: etag}, dict)
+		})
+	}
+}

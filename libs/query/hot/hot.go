@@ -88,8 +88,10 @@ type (
 		Pods []model.PodEntry `json:"pods"`
 	}
 
+	// dictionaryBody decodes the §2.6 snapshot; clients revalidate by the ETag
+	// alone. The decoder ignores unknown fields, so a collector that still
+	// sends "version" during a rolling upgrade decodes unchanged.
 	dictionaryBody struct {
-		Version int      `json:"version"`
 		Methods []string `json:"methods"`
 	}
 
