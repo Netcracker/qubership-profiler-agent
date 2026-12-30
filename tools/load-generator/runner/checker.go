@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -35,11 +37,13 @@ type checkerOutcome struct {
 // ramp. The runner stops it when the hold ends, so the checker never judges
 // the stand after the load is gone.
 type supervisedChecker struct {
-	cmd     *exec.Cmd
-	log     *os.File
-	done    chan struct{}
-	waitErr error
-	outcome *checkerOutcome
+	cmd         *exec.Cmd
+	log         *os.File
+	done        chan struct{}
+	stopTimeout time.Duration
+	waitErr     error
+	outcome     *checkerOutcome
+	stopOnce    sync.Once
 	// stopping is set before the runner signals the checker; an exit
 	// without it is an early one.
 	stopping atomic.Bool
@@ -66,17 +70,21 @@ func startChecker(args []string, testid, dir string, env map[string]string) (*su
 	cmd := exec.Command(bin, expanded...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.Env = os.Environ()
-	for _, k := range sortedKeys(env) {
+	for _, k := range slices.Sorted(maps.Keys(env)) {
 		if _, set := os.LookupEnv(k); !set {
 			cmd.Env = append(cmd.Env, k+"="+env[k])
 		}
 	}
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, fmt.Errorf("start checker %s: %w; set RUNNER_CHECKER_BIN to the checker binary (make build writes bin/checker)", bin, err)
+		}
 		return nil, fmt.Errorf("start checker %s: %w", bin, err)
 	}
 	c := &supervisedChecker{cmd: cmd, log: logFile, done: make(chan struct{}),
-		outcome: &checkerOutcome{Args: expanded, Log: "checker.log"}}
+		stopTimeout: checkerStopTimeout,
+		outcome:     &checkerOutcome{Args: expanded, Log: "checker.log"}}
 	go func() {
 		c.waitErr = cmd.Wait()
 		c.early = !c.stopping.Load()
@@ -85,30 +93,47 @@ func startChecker(args []string, testid, dir string, env map[string]string) (*su
 	return c, nil
 }
 
-// stop sends SIGINT, waits for the report, and returns the outcome. A second
-// call returns the first outcome.
-func (c *supervisedChecker) stop() *checkerOutcome {
-	c.stopping.Store(true)
+// pollEarly returns the outcome if the checker has already exited on its own,
+// or nil while it is still running.
+func (c *supervisedChecker) pollEarly() *checkerOutcome {
 	select {
 	case <-c.done:
+		return c.stop()
 	default:
-		_ = c.cmd.Process.Signal(syscall.SIGINT)
+		return nil
+	}
+}
+
+// stop sends SIGINT, waits for the report, and returns the outcome. Repeated
+// calls return the first outcome.
+func (c *supervisedChecker) stop() *checkerOutcome {
+	c.stopOnce.Do(func() {
+		c.stopping.Store(true)
 		select {
 		case <-c.done:
-		case <-time.After(checkerStopTimeout):
-			_ = c.cmd.Process.Kill()
-			<-c.done
+		default:
+			_ = c.cmd.Process.Signal(syscall.SIGINT)
+			timeout := c.stopTimeout
+			if timeout <= 0 {
+				timeout = checkerStopTimeout
+			}
+			select {
+			case <-c.done:
+			case <-time.After(timeout):
+				_ = c.cmd.Process.Kill()
+				<-c.done
+			}
 		}
-	}
-	_ = c.log.Close()
-	c.outcome.ExitedEarly = c.early
-	c.outcome.ExitCode = 0
-	var exit *exec.ExitError
-	if errors.As(c.waitErr, &exit) {
-		c.outcome.ExitCode = exit.ExitCode()
-	} else if c.waitErr != nil {
-		c.outcome.ExitCode = -1
-	}
+		_ = c.log.Close()
+		c.outcome.ExitedEarly = c.early
+		c.outcome.ExitCode = 0
+		var exit *exec.ExitError
+		if errors.As(c.waitErr, &exit) {
+			c.outcome.ExitCode = exit.ExitCode()
+		} else if c.waitErr != nil {
+			c.outcome.ExitCode = -1
+		}
+	})
 	return c.outcome
 }
 
@@ -135,7 +160,7 @@ func applyChecker(res *runResult, o *checkerOutcome) {
 	res.Checker = o
 	if reason := o.invalidReason(); reason != "" {
 		res.Verdict = "invalid"
-		res.InvalidReasons = append(res.InvalidReasons, reason)
+		res.InvalidReasons = appendUniqueReason(res.InvalidReasons, reason)
 	}
 }
 
@@ -178,13 +203,4 @@ func standRetentionEnv(ctx context.Context, st *stand) (map[string]string, error
 		}
 	}
 	return env, nil
-}
-
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

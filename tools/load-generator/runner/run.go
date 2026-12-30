@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -285,6 +287,21 @@ func (r *runner) holdStep(ctx context.Context, level int) (stepRecord, error) {
 			}
 		}
 
+		// A supervised checker that exited early leaves the rest of the hold
+		// unchecked, so end the step immediately instead of running out a long
+		// soak.
+		if r.checker != nil {
+			if out := r.checker.pollEarly(); out != nil {
+				rec.EndedAt = time.Now()
+				rec.Verdict = "invalid"
+				if reason := out.invalidReason(); reason != "" {
+					rec.Reasons = append(rec.Reasons, reason)
+				}
+				r.finishMeasurements(&rec, points, plateauW)
+				return rec, nil
+			}
+		}
+
 		for _, d := range spec.Detectors {
 			pts := afterGrace(points[d.Name], holdStart, d.Grace.std())
 			if r.faults != nil {
@@ -387,7 +404,7 @@ func (r *runner) capturePoint(ctx context.Context, ceiling int, point float64) (
 // setupFaults wires the fault layer when the spec schedules injections:
 // event log in the artifacts, durable registry in the stand, drivers per
 // the actions used.
-func (r *runner) setupFaults(ctx context.Context) (func(), error) {
+func (r *runner) setupFaults(ctx context.Context, lock *standLock) (func(), error) {
 	needsKube, needsToxi := false, false
 	for _, f := range r.spec.Faults {
 		switch f.Action {
@@ -415,16 +432,17 @@ func (r *runner) setupFaults(ctx context.Context) (func(), error) {
 	}
 	r.faults = newFaultRunner(r.spec.Faults, log, reg, kube, toxi, realClock{})
 	r.faults.toxiproxyURL = r.spec.Endpoints.Toxiproxy
+	r.faults.standYieldReason = func() string { return lock.otherHolderReason(true) }
 	r.faultCtx, r.faultStop = context.WithCancel(ctx)
 	return func() { _ = log.Close() }, nil
 }
 
 // leaveFleet scales the fleet to 0 when the run ends, whatever happened and
-// even on a cancelled ctx, unless another run took the stand over: its fleet
-// is not ours to stop.
+// even on a cancelled ctx, unless another live runner holds the stand (or the
+// Lease is unreadable past its wall-clock TTL): its fleet is not ours to stop.
 func (r *runner) leaveFleet(ctx context.Context, lock *standLock) {
-	if err := lock.lostErr(); err != nil {
-		fmt.Fprintf(os.Stderr, "runner: leaving the fleet as it is: %v\n", err)
+	if reason := lock.otherHolderReason(false); reason != "" {
+		fmt.Fprintf(os.Stderr, "runner: leaving the fleet as it is: %s\n", reason)
 		return
 	}
 	scaleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
@@ -432,6 +450,24 @@ func (r *runner) leaveFleet(ctx context.Context, lock *standLock) {
 	if err := r.k6.ScaleVUs(scaleCtx, 0); err != nil {
 		fmt.Fprintf(os.Stderr, "runner: scaling the fleet to 0: %v\n", err)
 	}
+}
+
+func appendUniqueReason(reasons []string, reason string) []string {
+	if reason == "" || slices.Contains(reasons, reason) {
+		return reasons
+	}
+	return append(reasons, reason)
+}
+
+func mergeInvalidReasons(stepReasons, existing []string) []string {
+	out := make([]string, 0, len(stepReasons)+len(existing))
+	for _, r := range stepReasons {
+		out = appendUniqueReason(out, r)
+	}
+	for _, r := range existing {
+		out = appendUniqueReason(out, r)
+	}
+	return out
 }
 
 // Run executes the whole ramp; see doc/run-orchestration.md for the model.
@@ -448,27 +484,33 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 	}
 	defer lock.release()
 	ctx = lock.ctx
+	wrapInterrupted := func(err error) error {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return fmt.Errorf("run interrupted: %w", context.Cause(ctx))
+		}
+		return err
+	}
 	if _, err := revertStaleFaults(ctx, r.stand, r.spec.Endpoints.Toxiproxy); err != nil {
-		return res, fmt.Errorf("stale-fault recovery: %w", err)
+		return res, wrapInterrupted(fmt.Errorf("stale-fault recovery: %w", err))
 	}
 	if err := recordImages(ctx, r.stand, r.spec.Images, r.art.dir); err != nil {
-		return res, err
+		return res, wrapInterrupted(err)
 	}
 
 	if err := r.preflight(ctx); err != nil {
-		return res, err
+		return res, wrapInterrupted(err)
 	}
 	if len(r.spec.Faults) > 0 {
-		closeLog, err := r.setupFaults(ctx)
+		closeLog, err := r.setupFaults(ctx, lock)
 		if err != nil {
-			return res, err
+			return res, wrapInterrupted(err)
 		}
 		defer closeLog()
 	}
 	if len(r.spec.Checker) > 0 {
 		env, err := standRetentionEnv(ctx, r.stand)
 		if err != nil {
-			return res, fmt.Errorf("checker retention: %w", err)
+			return res, wrapInterrupted(fmt.Errorf("checker retention: %w", err))
 		}
 		chk, err := startChecker(r.spec.Checker, r.spec.Run.TestID, r.art.dir, env)
 		if err != nil {
@@ -486,15 +528,15 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 		fmt.Printf("runner: step -> %d VUs\n", level)
 		rec, err := r.holdStep(ctx, level)
 		if err != nil {
-			return res, err
+			return res, wrapInterrupted(err)
 		}
-		// The last hold is over: stop the faults and the checker before the
-		// step upload, which can take minutes.
+		// The last hold is over: stop the checker and wait for fault reverts
+		// before the step upload, which can take minutes.
 		if rec.Verdict != "ok" || i == len(r.spec.Ramp.Levels)-1 {
 			r.endHold(&res)
 		}
 		if err := r.art.appendStep(ctx, rec); err != nil {
-			return res, err
+			return res, wrapInterrupted(err)
 		}
 		res.Steps++
 		fmt.Printf("runner: step %d VUs -> %s %v\n", level, rec.Verdict, rec.Reasons)
@@ -512,7 +554,7 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 			res.FiringDetectors = rec.Reasons
 		case "invalid":
 			res.Verdict = "invalid"
-			res.InvalidReasons = append(rec.Reasons, res.InvalidReasons...)
+			res.InvalidReasons = mergeInvalidReasons(rec.Reasons, res.InvalidReasons)
 		}
 		if rec.Verdict != "ok" {
 			break
@@ -531,13 +573,15 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 		for _, point := range r.spec.Pprof.Points {
 			rec, err := r.capturePoint(ctx, profileBase, point)
 			if err != nil {
-				return res, err
+				return res, wrapInterrupted(err)
 			}
 			if err := r.art.appendStep(ctx, rec); err != nil {
-				return res, err
+				return res, wrapInterrupted(err)
 			}
 			if rec.Verdict != "ok" {
-				res.InvalidReasons = append(res.InvalidReasons, rec.Reasons...)
+				for _, reason := range rec.Reasons {
+					res.InvalidReasons = appendUniqueReason(res.InvalidReasons, reason)
+				}
 			}
 		}
 	}
@@ -555,29 +599,36 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 	return res, r.art.writeResult(res)
 }
 
-// endHold stops the fault schedule, waits for every revert, and stops the
-// checker, folding both outcomes into res. It runs once: when the last hold
-// ends, or on the way out of an aborted run.
+// endHold stops the fault schedule, stops the checker before waiting for
+// fault reverts, and folds both outcomes into res. It runs once: when the
+// last hold ends, or on the way out of an aborted run.
 func (r *runner) endHold(res *runResult) {
 	if r.holdEnded {
 		return
 	}
 	r.holdEnded = true
+	if r.faults != nil {
+		r.faultStop()
+	}
+	// The checker judges the stand under load only: stopping it here keeps
+	// the reverts, the profiling holds, and the idle stand after the run out
+	// of its view.
+	var checked *checkerOutcome
+	if r.checker != nil {
+		fmt.Println("runner: stopping the checker")
+		checked = r.checker.stop()
+	}
 	// Fault failures come first in the verdict: profiles must reflect a
 	// fault-free stand.
 	if r.faults != nil {
-		r.faultStop()
 		fmt.Println("runner: waiting for fault reverts")
 		r.faults.wait()
 		if err := r.faults.err(); err != nil {
 			res.Verdict = "invalid"
-			res.InvalidReasons = append(res.InvalidReasons, "fault: "+err.Error())
+			res.InvalidReasons = appendUniqueReason(res.InvalidReasons, "fault: "+err.Error())
 		}
 	}
-	// The checker judges the stand under load only: stopping it here keeps
-	// the profiling holds and the idle stand after the run out of its view.
-	if r.checker != nil {
-		fmt.Println("runner: stopping the checker")
-		applyChecker(res, r.checker.stop())
+	if checked != nil {
+		applyChecker(res, checked)
 	}
 }

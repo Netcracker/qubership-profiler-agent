@@ -24,7 +24,7 @@ func runFetch(args []string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	store, err := newMinioStoreFromEnv(ctx)
+	store, err := newReadOnlyMinioStoreFromEnv(ctx)
 	if err == nil && store == nil {
 		err = fmt.Errorf("ARTIFACTS_S3_ENDPOINT is not set; point it at the stand's object store")
 	}

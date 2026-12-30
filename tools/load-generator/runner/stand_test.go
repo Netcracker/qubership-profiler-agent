@@ -48,3 +48,23 @@ current-context: ctx
 		})
 	}
 }
+
+func TestNewStandReportsBrokenKubeconfigAccurately(t *testing.T) {
+	t.Run("missing current-context", func(t *testing.T) {
+		kc := filepath.Join(t.TempDir(), "config")
+		require.NoError(t, os.WriteFile(kc, []byte("apiVersion: v1\nkind: Config\ncurrent-context: gone\n"), 0o600))
+		t.Setenv("KUBECONFIG", kc)
+		_, err := newStand("profiler-load")
+		require.ErrorContains(t, err, "cannot load cluster access")
+		assert.NotContains(t, err.Error(), "no kubeconfig")
+	})
+
+	t.Run("invalid YAML", func(t *testing.T) {
+		kc := filepath.Join(t.TempDir(), "config")
+		require.NoError(t, os.WriteFile(kc, []byte(":::not-yaml\n\t["), 0o600))
+		t.Setenv("KUBECONFIG", kc)
+		_, err := newStand("profiler-load")
+		require.ErrorContains(t, err, "cannot load cluster access")
+		assert.NotContains(t, err.Error(), "no kubeconfig")
+	})
+}

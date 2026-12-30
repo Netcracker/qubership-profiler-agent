@@ -8,7 +8,15 @@
 //	kubectl -n profiler-load port-forward svc/cdt-loader-service 6565:6565 &
 //	kubectl -n monitoring port-forward svc/vmsingle-k8s 8429:8429 &
 //	kubectl -n profiler-load port-forward profiler-backend-collector-0 8081:8081 &
-//	go run ./tools/load-generator/runner -spec t2-bytes.yaml
+//	go run ./tools/load-generator/runner -spec t2-bytes.yaml -testid t2-bytes-dev -namespace profiler-load
+//
+// Modes:
+//
+//	runner -spec <file> [...]        run a ramp/soak/fault spec
+//	runner -revert-faults [...]      revert stale fault state left by dead runs
+//	runner stand-free -namespace ns  exit 1 while another run holds the stand Lease
+//	runner fetch -testid id          download archived run artifacts from S3
+//	runner sanitize-values           strip plaintext S3 credentials from Helm values YAML on stdin
 package main
 
 import (
@@ -17,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -28,6 +37,10 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "stand-free" {
 		runStandFree(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "sanitize-values" {
+		runSanitizeValues()
 		return
 	}
 	f, _ := parseRunFlags(flag.CommandLine, os.Args[1:]) // ExitOnError: a bad flag exits 2
@@ -49,14 +62,7 @@ func main() {
 
 	// The runner Job points the run at the stand's services, whatever
 	// endpoints the spec names for a laptop.
-	spec, err := loadSpec(f.specPath, specOverrides{
-		TestID:     f.testid,
-		HelmValues: f.helmValues,
-		K6:         os.Getenv("RUNNER_K6_URL"),
-		VM:         os.Getenv("RUNNER_VM_URL"),
-		Collector:  os.Getenv("RUNNER_COLLECTOR_URL"),
-		Toxiproxy:  os.Getenv("RUNNER_TOXIPROXY_URL"),
-	})
+	spec, err := loadSpec(f.specPath, envSpecOverrides(f, os.Getenv))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: %v\n", err)
 		os.Exit(2)
@@ -67,9 +73,12 @@ func main() {
 
 	// Past the spec's own bound the run cancels itself, so the deferred
 	// cleanup (fleet to 0, fault reverts, lease release) still runs.
-	ctx, cancel := context.WithTimeout(ctx, spec.maxDuration())
+	bound := spec.maxDuration()
+	ctx, cancel := context.WithTimeoutCause(ctx, bound, fmt.Errorf(
+		"the %s limit computed from ramp.levels, ramp.confirm.timeout, ramp.hold.max, and pprof in the spec ran out",
+		bound))
 	defer cancel()
-	fmt.Printf("runner: run bound %s\n", spec.maxDuration())
+	fmt.Printf("runner: run bound %s\n", bound)
 
 	startedAt := time.Now()
 	art, err := newArtifacts(spec, f.specPath, startedAt)
@@ -107,13 +116,35 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runner: aborted: %v\n", err)
 	} else {
-		fmt.Printf("runner: %s — verdict %s", spec.Run.Name, res.Verdict)
-		if res.Verdict == "saturated" {
-			fmt.Printf(", ceiling %d VUs (saturated at %d: %v)", res.CeilingLevel, res.SaturatedLevel, res.FiringDetectors)
-		}
-		fmt.Println()
+		fmt.Println(formatRunSummary(spec.Run.Name, res))
 	}
 	os.Exit(runExitCode(res, err, syncErr))
+}
+
+func formatRunSummary(name string, res runResult) string {
+	switch {
+	case res.Verdict == "saturated":
+		return fmt.Sprintf("runner: %s — verdict %s, ceiling %d VUs (saturated at %d: %v)",
+			name, res.Verdict, res.CeilingLevel, res.SaturatedLevel, res.FiringDetectors)
+	case res.Verdict == "invalid" && len(res.InvalidReasons) > 0:
+		return fmt.Sprintf("runner: %s — verdict %s: %s",
+			name, res.Verdict, strings.Join(res.InvalidReasons, "; "))
+	default:
+		return fmt.Sprintf("runner: %s — verdict %s", name, res.Verdict)
+	}
+}
+
+// envSpecOverrides builds the specOverrides from CLI flags and the Job's
+// RUNNER_*_URL environment variables.
+func envSpecOverrides(f runFlags, getenv func(string) string) specOverrides {
+	return specOverrides{
+		TestID:     f.testid,
+		HelmValues: f.helmValues,
+		K6:         getenv("RUNNER_K6_URL"),
+		VM:         getenv("RUNNER_VM_URL"),
+		Collector:  getenv("RUNNER_COLLECTOR_URL"),
+		Toxiproxy:  getenv("RUNNER_TOXIPROXY_URL"),
+	}
 }
 
 // runExitCode is 0 only for a run that ended with a verdict other than

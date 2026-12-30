@@ -277,7 +277,6 @@ var detectorKinds = map[string]bool{
 	"sticky-share": true, "monotonic-growth": true, "nonzero": true, "baseline-ratio": true,
 }
 
-// LoadSpec reads and validates a run spec.
 // specOverrides are settings given next to the spec file. The runner Job
 // passes the generated test ID, the stand's values snapshot, and the
 // in-cluster endpoints this way, so one spec serves a laptop run and an
@@ -292,6 +291,7 @@ type specOverrides struct {
 	K6, VM, Collector, Toxiproxy string
 }
 
+// LoadSpec reads and validates a run spec.
 func LoadSpec(path string) (*Spec, error) { return loadSpec(path, specOverrides{}) }
 
 func loadSpec(path string, o specOverrides) (*Spec, error) {
@@ -360,6 +360,52 @@ func (s *Spec) expandTestID() {
 	}
 }
 
+// checkQueryPlaceholders rejects unexpanded placeholders (${TESTID} or
+// literal CHANGE-ME) in spec queries before $TESTID expansion, while allowing
+// PromQL regex anchors such as pod=~"collector-0$".
+func (s *Spec) checkQueryPlaceholders() error {
+	check := func(name, q string) error {
+		for _, tok := range []string{"${TESTID}", "CHANGE-ME"} {
+			if strings.Contains(q, tok) {
+				return fmt.Errorf("%s: query contains placeholder %q; use $TESTID", name, tok)
+			}
+		}
+		return nil
+	}
+	if err := check("ramp.confirm.connectionsQuery", s.Ramp.Confirm.ConnectionsQuery); err != nil {
+		return err
+	}
+	if err := check("ramp.confirm.ingest.query", s.Ramp.Confirm.Ingest.Query); err != nil {
+		return err
+	}
+	if err := check("guard.generator-cpu.query", s.Guard.GeneratorCPU.Query); err != nil {
+		return err
+	}
+	for k, q := range s.Ramp.Hold.Plateau.Series {
+		if err := check("ramp.hold.plateau.series."+k, q); err != nil {
+			return err
+		}
+	}
+	for k, q := range s.Context {
+		if err := check("context."+k, q); err != nil {
+			return err
+		}
+	}
+	for _, d := range s.Detectors {
+		if err := check("detector "+d.Name, d.Query); err != nil {
+			return err
+		}
+	}
+	for i, arg := range s.Checker {
+		for _, tok := range []string{"${TESTID}", "${RUN_DIR}", "CHANGE-ME"} {
+			if strings.Contains(arg, tok) {
+				return fmt.Errorf("checker[%d]: argument contains placeholder %q; use $TESTID or $RUN_DIR", i, tok)
+			}
+		}
+	}
+	return nil
+}
+
 // testIDPattern is what a ConfigMap key allows, minus the ".json" suffix the
 // fault registry adds.
 var testIDPattern = regexp.MustCompile(`^[-._a-zA-Z0-9]{1,200}$`)
@@ -380,6 +426,9 @@ func (s *Spec) validate() error {
 		return fmt.Errorf("ramp.levels must list at least one VU step")
 	case len(s.Ramp.Hold.Plateau.Series) == 0:
 		return fmt.Errorf("ramp.hold.plateau.series must name at least one series (what would the hold wait for?)")
+	}
+	if err := s.checkQueryPlaceholders(); err != nil {
+		return err
 	}
 	s.expandTestID()
 	prev := 0

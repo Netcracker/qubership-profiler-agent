@@ -24,21 +24,33 @@ import (
 )
 
 const (
-	leaseName          = "load-stand"
-	leaseTTL           = 90 * time.Second
-	leaseRenewInterval = 30 * time.Second
+	leaseName = "load-stand"
+	leaseTTL  = 90 * time.Second
 	// leaseRenewDeadline is how long the holder goes on without a successful
 	// renewal. Past it the lease may expire before the next try, so the run
 	// stops touching the stand: another runner can take the lease at the TTL.
-	leaseRenewDeadline = leaseTTL - leaseRenewInterval
+	leaseRenewDeadline = 60 * time.Second
 	leaseCallTimeout   = 10 * time.Second
+	// leaseCheckTimeout bounds cleanup ownership reads so a hanging API still
+	// returns before the wall-clock TTL expires when time remains.
+	leaseCheckTimeout = 5 * time.Second
 )
+
+// leaseRenewInterval is a var so whole-run takeover tests can shorten it.
+var leaseRenewInterval = 30 * time.Second
 
 // leaseNow is the clock of the lease; tests replace it.
 var leaseNow = time.Now
 
-// errLeaseTaken is the renewal finding the lease held by someone else.
-var errLeaseTaken = errors.New("lease taken over")
+// wallElapsed measures elapsed wall-clock time, stripping any monotonic
+// reading so a suspended laptop counts sleep time against the Lease TTL.
+func wallElapsed(since, now time.Time) time.Duration {
+	return now.Round(0).Sub(since.Round(0))
+}
+
+// errLeaseTaken means this attempt can no longer count on the lease: it was
+// deleted, names another holder, or changed between the read and the write.
+var errLeaseTaken = errors.New("the run gives up the stand")
 
 type standLock struct {
 	st       *stand
@@ -144,7 +156,7 @@ func acquireStandLock(ctx context.Context, st *stand, testid string) (*standLock
 	}
 	// A write that returned this late leaves too little of the TTL to renew
 	// in: another runner may already see the Lease as expired.
-	if took := leaseNow().Sub(now); took >= leaseRenewDeadline {
+	if took := wallElapsed(now, leaseNow()); took >= leaseRenewDeadline {
 		return nil, fmt.Errorf("lease %s/%s: the write took %s, too close to the %s TTL; retry",
 			st.namespace, leaseName, took.Round(time.Second), leaseTTL)
 	}
@@ -184,9 +196,9 @@ func (l *standLock) tick(now time.Time) {
 		return
 	case errors.Is(err, errLeaseTaken):
 		l.lost = err
-	case now.Sub(l.lastRenewed) >= leaseRenewDeadline:
+	case wallElapsed(l.lastRenewed, now) >= leaseRenewDeadline:
 		l.lost = fmt.Errorf("lease %s/%s not renewed for %s: %w", l.st.namespace, leaseName,
-			now.Sub(l.lastRenewed).Round(time.Second), err)
+			wallElapsed(l.lastRenewed, now).Round(time.Second), err)
 	default:
 		fmt.Fprintf(os.Stderr, "runner: lease renewal: %v\n", err)
 		return
@@ -200,6 +212,54 @@ func (l *standLock) lostErr() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.lost
+}
+
+// otherHolderReason checks right now whether another runner holds, or may
+// hold, the stand. Cleanup steps (leaveFleet, fault reverts, and registry
+// updates) ask this one owner before touching stand state. When
+// includeExpiredOther is true, an expired Lease naming another identity still
+// yields: that run may have been killed with faults of its own registered.
+// Empty string means this run may proceed.
+func (l *standLock) otherHolderReason(includeExpiredOther bool) string {
+	if l == nil || l.st == nil {
+		return ""
+	}
+	l.mu.Lock()
+	lastRenewed := l.lastRenewed
+	l.mu.Unlock()
+	timeout := leaseCheckTimeout
+	if rem := leaseTTL - wallElapsed(lastRenewed, leaseNow()); rem > 0 && rem/2 < timeout {
+		timeout = max(rem/2, time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cur, err := l.st.client.CoordinationV1().Leases(l.st.namespace).Get(ctx, leaseName, metav1.GetOptions{})
+	now := leaseNow()
+	switch {
+	case apierrors.IsNotFound(err):
+		return ""
+	case err != nil:
+		if elapsed := wallElapsed(lastRenewed, now); elapsed >= leaseTTL {
+			return fmt.Sprintf("lease %s/%s unreadable after %s (>= %s TTL): %v",
+				l.st.namespace, leaseName, elapsed.Round(time.Second), leaseTTL, err)
+		}
+		return ""
+	default:
+		h := ""
+		if cur.Spec.HolderIdentity != nil {
+			h = *cur.Spec.HolderIdentity
+		}
+		if h == "" || h == l.identity {
+			return ""
+		}
+		if includeExpiredOther {
+			return fmt.Sprintf("lease %s/%s names another holder %s", l.st.namespace, leaseName, h)
+		}
+		if live := leaseHolder(cur, now); live != "" {
+			return fmt.Sprintf("lease %s/%s is held by %s", l.st.namespace, leaseName, live)
+		}
+		return ""
+	}
 }
 
 func (l *standLock) renew(ctx context.Context) error {

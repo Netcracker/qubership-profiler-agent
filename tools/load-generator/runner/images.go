@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -53,12 +55,7 @@ func standImages(ctx context.Context, st *stand) ([]runningImage, error) {
 // (name@sha256:...) does not run in the stand: only running containers
 // count. Entries without a digest are labels and are only archived.
 func checkPinnedImages(pinned map[string]string, running []runningImage) error {
-	keys := make([]string, 0, len(pinned))
-	for k := range pinned {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(pinned)) {
 		_, digest, ok := strings.Cut(pinned[key], "@")
 		if !ok || !strings.HasPrefix(digest, "sha256:") {
 			continue

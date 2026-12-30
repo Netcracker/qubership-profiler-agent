@@ -593,3 +593,136 @@ func TestRegistryRetriesALostCreate(t *testing.T) {
 	assert.True(t, raced)
 	assert.Equal(t, []string{"run-b", "run-c"}, registryKeys(t, st), "the retry updates the ConfigMap the other run created")
 }
+
+func TestAFailedRevertRefusesTheStandAndKeepsTheEntry(t *testing.T) {
+	st := fakeStand()
+	addToxicsEntry(t, st, "dead-run", "s3-slow", "s3", "http://127.0.0.1:1")
+
+	_, err := revertFaultsUnderLease(context.Background(), st, "")
+	require.ErrorContains(t, err, "revert s3-slow (run dead-run)")
+	assert.Equal(t, []string{"dead-run"}, registryKeys(t, st), "failed revert must keep the registry entry")
+}
+
+func TestOpenFaultRegistryRejectsMalformedJSONAndUnreadableConfigMap(t *testing.T) {
+	ctx := context.Background()
+	st := fakeStand()
+	_, err := st.client.CoreV1().ConfigMaps(st.namespace).Create(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: faultsConfigMap, Namespace: st.namespace},
+		Data:       map[string]string{"bad.json": "{not-json"},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	_, err = openFaultRegistry(ctx, st, "bad")
+	require.ErrorContains(t, err, "key bad.json")
+
+	cs := fake.NewClientset()
+	cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewServiceUnavailable("apiserver down")
+	})
+	_, err = registeredRuns(ctx, &stand{client: cs, namespace: "load"})
+	require.ErrorContains(t, err, faultsConfigMap)
+}
+
+func TestStaleRunSkipsFaultRevertAndRegistryWriteAfterTakeover(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		action         string
+		expiredLease   bool
+	}{
+		{"scale_live_successor", "scale", false},
+		{"scale_expired_successor", "scale", true},
+		{"toxics_live_successor", "toxics", false},
+		{"toxics_expired_successor", "toxics", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := fakeStand()
+			lockA, err := acquireStandLock(ctx, st, "t7")
+			require.NoError(t, err)
+			defer lockA.release()
+
+			dir := t.TempDir()
+			log, err := newFaultLog(filepath.Join(dir, "faults.jsonl"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = log.Close() })
+			regA, err := openFaultRegistry(ctx, st, "t7")
+			require.NoError(t, err)
+
+			// Simulate run-b (same test ID t7, different attempt) taking over
+			// the Lease before run-a's fault finishes, recovering run-a's entry,
+			// and registering its own fault under the same key t7.
+			takeOver := func() {
+				cur, err := st.client.CoordinationV1().Leases(st.namespace).Get(ctx, leaseName, metav1.GetOptions{})
+				require.NoError(t, err)
+				ts := time.Now()
+				if tc.expiredLease {
+					ts = ts.Add(-time.Hour)
+				}
+				cur.Spec = leaseSpec("t7/newattempt", ts, ts)
+				_, err = st.client.CoordinationV1().Leases(st.namespace).Update(ctx, cur, metav1.UpdateOptions{})
+				require.NoError(t, err)
+				// Successor registers its own active fault under the same testid.
+				regB, err := openFaultRegistry(ctx, st, "t7")
+				require.NoError(t, err)
+				require.NoError(t, regB.add(registryEntry{
+					FaultID: "successor-fault", Action: "scale",
+					Target: FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"}, PriorReplicas: 1,
+				}))
+			}
+
+			var kube *fakeKube
+			var toxi *fakeToxi
+			var f FaultSpec
+			if tc.action == "scale" {
+				to := int32(0)
+				f = validated(t, FaultSpec{
+					Name: "s3-outage", At: duration(time.Minute), Action: "scale",
+					Target: FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"},
+					To:     &to, Duration: duration(15 * time.Minute),
+				})
+				kube = &fakeKube{replicas: map[string]int32{"ns/minio": 1}}
+				kube.onSetScale = func() {
+					if len(kube.scaleLog) == 0 {
+						takeOver()
+					}
+				}
+			} else {
+				f = validated(t, FaultSpec{
+					Name: "s3-slow", At: duration(time.Minute), Action: "toxics",
+					Target: FaultTarget{Proxy: "s3"},
+					Toxics: []ToxicSpec{{Type: "latency", Attributes: map[string]any{"latency": 100}}},
+					Duration: duration(10 * time.Minute),
+				})
+				toxi = newFakeToxi()
+			}
+
+			clock := newFakeClock()
+			var fr *faultRunner
+			if tc.action == "scale" {
+				fr = newFaultRunner([]FaultSpec{f}, log, regA, kube, nil, clock)
+			} else {
+				fr = newFaultRunner([]FaultSpec{f}, log, regA, nil, &gatingToxi{
+					fakeToxi: toxi,
+					onCreate: takeOver,
+				}, clock)
+			}
+			fr.standYieldReason = func() string { return lockA.otherHolderReason(true) }
+
+			fr.start(ctx, clock.Now())
+			fr.wait()
+
+			if tc.action == "scale" {
+				assert.Equal(t, []string{"ns/minio=0"}, kube.scaleLog, "stale run must not revert scale after takeover")
+			} else {
+				assert.Empty(t, toxi.deleted, "stale run must not delete toxics after takeover")
+			}
+			regAfter, err := openFaultRegistry(ctx, st, "t7")
+			require.NoError(t, err)
+			var ids []string
+			for _, e := range regAfter.entries() {
+				ids = append(ids, e.FaultID)
+			}
+			assert.Contains(t, ids, "successor-fault", "stale run must not erase the successor's registry entry")
+		})
+	}
+}

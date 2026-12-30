@@ -29,23 +29,23 @@ func TestMaxDurationCoversEveryHold(t *testing.T) {
 	s, err := LoadSpec(writeSpec(t, minimalSpec))
 	require.NoError(t, err)
 	// 3 levels and 2 pprof points at the defaults: confirm 3m, hold.max 15m,
-	// a settle of hold.min capped at 5m, 3 profiles of 30 s.
-	settle := min(s.Ramp.Hold.Min.std(), 5*time.Minute)
-	want := 3*time.Minute + 3*18*time.Minute + 2*(3*time.Minute+settle+90*time.Second) + 15*time.Minute
-	assert.Equal(t, want, s.maxDuration())
+	// a settle of hold.min (3m), 3 profiles of 30 s, and the 15m margin.
+	assert.Equal(t, 87*time.Minute, s.maxDuration())
 }
 
 // make svt-run gives the Job a deadline of SVT_HOURS (30 by default). Every
 // shipped spec must end on its own bound before that, with time left for the
-// 5-minute termination grace and the final sync.
+// termination grace and the final sync.
 func TestShippedSpecsFitTheDefaultJobDeadline(t *testing.T) {
 	paths, err := filepath.Glob("../specs/*.yaml")
 	require.NoError(t, err)
 	require.NotEmpty(t, paths)
 	for _, path := range paths {
-		s, err := loadSpec(path, specOverrides{TestID: "t-x"})
-		require.NoError(t, err, path)
-		assert.LessOrEqual(t, s.maxDuration(), 30*time.Hour-15*time.Minute, path)
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			s, err := loadSpec(path, specOverrides{TestID: "t-x"})
+			require.NoError(t, err)
+			assert.LessOrEqual(t, s.maxDuration(), 30*time.Hour-15*time.Minute)
+		})
 	}
 }
 
@@ -135,4 +135,37 @@ context:
 func TestLoadSpecRefusesATestIDThatCannotKeyTheRegistry(t *testing.T) {
 	_, err := loadSpec(writeSpec(t, minimalSpec), specOverrides{TestID: "soak:42"})
 	require.ErrorContains(t, err, `run.testid "soak:42"`)
+}
+
+func TestLoadSpecRejectsUnexpandedPlaceholdersAndAllowsRegexAnchors(t *testing.T) {
+	t.Run("braced TESTID in detector fails naming detector", func(t *testing.T) {
+		path := writeSpec(t, minimalSpec+`
+  - name: ack-errors
+    kind: nonzero
+    query: sum(rate(k6_vdumper_ack_errors_total{testid="${TESTID}"}[1m]))
+`)
+		_, err := loadSpec(path, specOverrides{TestID: "t2-x"})
+		require.ErrorContains(t, err, "detector ack-errors")
+		assert.ErrorContains(t, err, "${TESTID}")
+	})
+
+	t.Run("CHANGE-ME in context query fails naming key", func(t *testing.T) {
+		path := writeSpec(t, minimalSpec+`
+context:
+  vus: max(k6_vus{testid="CHANGE-ME"})
+`)
+		_, err := loadSpec(path, specOverrides{TestID: "t2-x"})
+		require.ErrorContains(t, err, "context.vus")
+		assert.ErrorContains(t, err, "CHANGE-ME")
+	})
+
+	t.Run("PromQL regex dollar anchor stays valid", func(t *testing.T) {
+		path := writeSpec(t, minimalSpec+`
+context:
+  collector: sum(container_memory_working_set_bytes{pod=~"collector-0$"})
+`)
+		s, err := loadSpec(path, specOverrides{TestID: "t2-x"})
+		require.NoError(t, err)
+		assert.Equal(t, `sum(container_memory_working_set_bytes{pod=~"collector-0$"})`, s.Context["collector"])
+	})
 }

@@ -180,7 +180,37 @@ func TestStandLockRenewMovesTheRenewTime(t *testing.T) {
 	require.NoError(t, lock.ctx.Err())
 	after, err := st.client.CoordinationV1().Leases(st.namespace).Get(ctx, leaseName, metav1.GetOptions{})
 	require.NoError(t, err)
-	assert.True(t, after.Spec.RenewTime.After(before.Spec.RenewTime.Time))
+	assert.Greater(t, after.Spec.RenewTime.Time, before.Spec.RenewTime.Time)
+}
+
+func TestReleaseLeavesASuccessorsLease(t *testing.T) {
+	ctx, st := context.Background(), fakeStand()
+	lock, err := acquireStandLock(ctx, st, "run-a")
+	require.NoError(t, err)
+	leases := st.client.CoordinationV1().Leases(st.namespace)
+	cur, err := leases.Get(ctx, leaseName, metav1.GetOptions{})
+	require.NoError(t, err)
+	cur.Spec = leaseSpec("run-b/2222", time.Now(), time.Now())
+	_, err = leases.Update(ctx, cur, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	lock.release()
+	holder, err := st.liveHolder(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "run-b/2222", holder)
+}
+
+func TestStandLockStopsTheRunWhenTheLeaseIsDeleted(t *testing.T) {
+	ctx, st := context.Background(), fakeStand()
+	lock, err := acquireStandLock(ctx, st, "run-a")
+	require.NoError(t, err)
+	defer lock.release()
+	require.NoError(t, st.client.CoordinationV1().Leases(st.namespace).Delete(ctx, leaseName, metav1.DeleteOptions{}))
+
+	lock.tick(time.Now())
+	require.ErrorIs(t, lock.lostErr(), errLeaseTaken)
+	assert.NotContains(t, lock.lostErr().Error(), "lease taken over",
+		"deleted lease error must not claim another run took it")
 }
 
 // fakeLeaseClock replaces the lease clock for one test.
@@ -241,21 +271,120 @@ func k6Recorder(t *testing.T) (*k6Client, *[]string) {
 }
 
 func TestLeaveFleetScalesToZeroOnACancelledRun(t *testing.T) {
+	ctx, st := context.Background(), fakeStand()
+	lock, err := acquireStandLock(ctx, st, "run-a")
+	require.NoError(t, err)
+	defer lock.release()
+
 	k6, requests := k6Recorder(t)
 	r := &runner{k6: k6}
-	ctx, cancel := context.WithCancel(context.Background())
+	runCtx, cancel := context.WithCancel(context.Background())
 	cancel() // a run cut short by a signal or its bound
 
-	r.leaveFleet(ctx, &standLock{})
+	r.leaveFleet(runCtx, lock)
 	require.Len(t, *requests, 1)
 	assert.Contains(t, (*requests)[0], "PATCH /v1/status")
 	assert.Contains(t, (*requests)[0], `"vus":0`)
 }
 
-func TestLeaveFleetLeavesASuccessorsFleetAlone(t *testing.T) {
-	k6, requests := k6Recorder(t)
-	r := &runner{k6: k6}
+func TestLeaveFleetOwnershipChecks(t *testing.T) {
+	t.Run("scales to 0 after failed renewals within TTL when lease still names us", func(t *testing.T) {
+		clock := fakeLeaseClock(t)
+		cs := fake.NewClientset()
+		st := &stand{client: cs, namespace: "load"}
+		lock, err := acquireStandLock(context.Background(), st, "run-a")
+		require.NoError(t, err)
+		defer lock.release()
 
-	r.leaveFleet(context.Background(), &standLock{lost: errLeaseTaken})
-	assert.Empty(t, *requests, "a run that lost the Lease does not touch the fleet")
+		failGets := true
+		cs.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if failGets {
+				return true, nil, apierrors.NewServiceUnavailable("apiserver down")
+			}
+			return false, nil, nil
+		})
+		*clock = clock.Add(leaseRenewDeadline)
+		lock.tick(*clock)
+		require.Error(t, lock.lostErr())
+
+		k6, requests := k6Recorder(t)
+		(&runner{k6: k6}).leaveFleet(lock.ctx, lock)
+		require.Len(t, *requests, 1, "still within 90s TTL so no successor could hold the lease")
+		assert.Contains(t, (*requests)[0], `"vus":0`)
+	})
+
+	t.Run("scales to 0 when lease was deleted and nobody holds it", func(t *testing.T) {
+		st := fakeStand()
+		lock, err := acquireStandLock(context.Background(), st, "run-a")
+		require.NoError(t, err)
+		defer lock.release()
+		require.NoError(t, st.client.CoordinationV1().Leases(st.namespace).Delete(context.Background(), leaseName, metav1.DeleteOptions{}))
+
+		k6, requests := k6Recorder(t)
+		(&runner{k6: k6}).leaveFleet(context.Background(), lock)
+		require.Len(t, *requests, 1)
+		assert.Contains(t, (*requests)[0], `"vus":0`)
+	})
+
+	t.Run("leaves fleet alone when another live holder took the lease even before renewal", func(t *testing.T) {
+		st := fakeStand()
+		lock, err := acquireStandLock(context.Background(), st, "run-a")
+		require.NoError(t, err)
+		defer lock.release()
+
+		cur, err := st.client.CoordinationV1().Leases(st.namespace).Get(context.Background(), leaseName, metav1.GetOptions{})
+		require.NoError(t, err)
+		cur.Spec = leaseSpec("run-b/2222", time.Now(), time.Now())
+		_, err = st.client.CoordinationV1().Leases(st.namespace).Update(context.Background(), cur, metav1.UpdateOptions{})
+		require.NoError(t, err)
+
+		// Even before lock.tick notices the takeover, leaveFleet checks fresh.
+		require.NoError(t, lock.lostErr())
+		k6, requests := k6Recorder(t)
+		(&runner{k6: k6}).leaveFleet(context.Background(), lock)
+		assert.Empty(t, *requests)
+	})
+
+	t.Run("leaves fleet alone when API is unreachable past wall-clock TTL", func(t *testing.T) {
+		clock := fakeLeaseClock(t)
+		cs := fake.NewClientset()
+		st := &stand{client: cs, namespace: "load"}
+		lock, err := acquireStandLock(context.Background(), st, "run-a")
+		require.NoError(t, err)
+		defer lock.release()
+
+		cs.PrependReactor("get", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewServiceUnavailable("apiserver down")
+		})
+		// Strip monotonic clock to simulate a laptop that slept past TTL.
+		*clock = clock.Round(0).Add(leaseTTL + time.Second)
+
+		k6, requests := k6Recorder(t)
+		(&runner{k6: k6}).leaveFleet(context.Background(), lock)
+		assert.Empty(t, *requests)
+	})
+
+	t.Run("scales to 0 after one update conflict when lease still names us", func(t *testing.T) {
+		cs := fake.NewClientset()
+		st := &stand{client: cs, namespace: "load"}
+		lock, err := acquireStandLock(context.Background(), st, "run-a")
+		require.NoError(t, err)
+		defer lock.release()
+
+		conflicted := false
+		cs.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if !conflicted {
+				conflicted = true
+				return true, nil, apierrors.NewConflict(leasesResource.GroupResource(), leaseName, nil)
+			}
+			return false, nil, nil
+		})
+		lock.tick(time.Now())
+		require.ErrorIs(t, lock.lostErr(), errLeaseTaken)
+
+		k6, requests := k6Recorder(t)
+		(&runner{k6: k6}).leaveFleet(lock.ctx, lock)
+		require.Len(t, *requests, 1, "lease still names this run, so fleet should scale to 0")
+		assert.Contains(t, (*requests)[0], `"vus":0`)
+	})
 }

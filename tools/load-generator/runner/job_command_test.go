@@ -37,3 +37,24 @@ func TestJobCommandParses(t *testing.T) {
 	assert.Equal(t, "x", f.testid)
 	assert.Equal(t, "/etc/load-run/spec/values-snapshot.yaml", f.helmValues)
 }
+
+// Every RUNNER_*_URL variable the Job sets must be read into the matching
+// specOverrides field: a typo between job.yaml and main.go would silently fall
+// back to the spec's localhost port-forwards.
+func TestJobRunnerURLEnvMatchesLoader(t *testing.T) {
+	raw, err := os.ReadFile("../charts/load-run/templates/job.yaml")
+	require.NoError(t, err)
+	matches := regexp.MustCompile(`(?m)^\s*-\s*name:\s*(RUNNER_[A-Z0-9_]+_URL)\s*$`).FindAllSubmatch(raw, -1)
+	require.Len(t, matches, 4, "job.yaml sets all four RUNNER_*_URL variables")
+
+	env := map[string]string{}
+	for _, m := range matches {
+		name := string(m[1])
+		env[name] = "http://" + strings.ToLower(name)
+	}
+	got := envSpecOverrides(runFlags{}, func(k string) string { return env[k] })
+	assert.Equal(t, "http://runner_k6_url", got.K6)
+	assert.Equal(t, "http://runner_vm_url", got.VM)
+	assert.Equal(t, "http://runner_collector_url", got.Collector)
+	assert.Equal(t, "http://runner_toxiproxy_url", got.Toxiproxy)
+}

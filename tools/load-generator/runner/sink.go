@@ -158,6 +158,16 @@ func artifactsS3Env() (appenv.S3, error) {
 // run keeps its artifacts locally only. The bucket is created when it is
 // missing.
 func newMinioStoreFromEnv(ctx context.Context) (*minioStore, error) {
+	return openMinioStoreFromEnv(ctx, false)
+}
+
+// newReadOnlyMinioStoreFromEnv opens the artifact store for read-only callers
+// such as `runner fetch`, without issuing MakeBucket.
+func newReadOnlyMinioStoreFromEnv(ctx context.Context) (*minioStore, error) {
+	return openMinioStoreFromEnv(ctx, true)
+}
+
+func openMinioStoreFromEnv(ctx context.Context, readOnly bool) (*minioStore, error) {
 	if os.Getenv(artifactsEnvPrefix+"_S3_ENDPOINT") == "" {
 		return nil, nil
 	}
@@ -169,7 +179,12 @@ func newMinioStoreFromEnv(ctx context.Context) (*minioStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	mc, err := s3.NewClient(ctx, p)
+	var mc *s3.MinioClient
+	if readOnly {
+		mc, err = s3.NewReadOnlyClient(ctx, p)
+	} else {
+		mc, err = s3.NewClient(ctx, p)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("artifacts bucket %s at %s: %w", p.BucketName, p.Endpoint, err)
 	}

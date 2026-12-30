@@ -55,17 +55,31 @@ func TestNewArtifactsFailsWhenTheWorkloadCannotBeWritten(t *testing.T) {
 	require.ErrorContains(t, err, "workload.json")
 }
 
-// flakyStore fails every upload while down is set.
+// flakyStore fails every upload while down is set or failCount > 0.
 type flakyStore struct {
 	*mapStore
-	down bool
+	down      bool
+	failCount int
 }
 
 func (f *flakyStore) Put(ctx context.Context, key, file string) error {
 	if f.down {
 		return errors.New("connection refused")
 	}
+	if f.failCount > 0 {
+		f.failCount--
+		return errors.New("connection refused")
+	}
 	return f.mapStore.Put(ctx, key, file)
+}
+
+func withShortFinalSync(t *testing.T, timeout, wait time.Duration) {
+	t.Helper()
+	origT, origW := finalSyncTimeout, finalSyncRetryWait
+	finalSyncTimeout, finalSyncRetryWait = timeout, wait
+	t.Cleanup(func() {
+		finalSyncTimeout, finalSyncRetryWait = origT, origW
+	})
 }
 
 func newSyncedArtifacts(t *testing.T, store objectStore) *artifacts {
@@ -96,12 +110,26 @@ func TestAppendStepRetriesAFailedSyncAtTheNextStep(t *testing.T) {
 	assert.Equal(t, 2, strings.Count(string(store.objects[key]), "\n"), "both steps reach the store")
 }
 
+func TestFinalSyncRetriesUntilStoreRecovers(t *testing.T) {
+	withShortFinalSync(t, 2*time.Second, 5*time.Millisecond)
+	store := &flakyStore{mapStore: newMapStore(), failCount: 3}
+	a := newSyncedArtifacts(t, store)
+	require.NoError(t, a.writeResult(runResult{Verdict: "completed"}))
+
+	require.NoError(t, a.finalSync())
+	assert.Contains(t, store.objects, a.sink.prefix+"result.json")
+	assert.Equal(t, 0, store.failCount)
+}
+
 func TestAFailedFinalSyncFailsTheRun(t *testing.T) {
+	withShortFinalSync(t, 40*time.Millisecond, 5*time.Millisecond)
 	store := &flakyStore{mapStore: newMapStore(), down: true}
 	a := newSyncedArtifacts(t, store)
 	require.NoError(t, a.writeResult(runResult{Verdict: "completed"}))
 
+	start := time.Now()
 	syncErr := a.finalSync()
+	assert.Less(t, time.Since(start), time.Second, "finalSync must stop at finalSyncTimeout")
 	require.ErrorContains(t, syncErr, "connection refused")
 	assert.Equal(t, 1, runExitCode(runResult{Verdict: "completed"}, nil, syncErr),
 		"a completed run whose artifacts missed the store exits 1")

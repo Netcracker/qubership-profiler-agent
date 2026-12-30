@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +73,34 @@ func TestStartCheckerReportsAMissingBinary(t *testing.T) {
 	t.Setenv("RUNNER_CHECKER_BIN", filepath.Join(t.TempDir(), "absent"))
 	_, err := startChecker(nil, "t4", t.TempDir(), nil)
 	require.ErrorContains(t, err, "start checker")
+
+	// When binary is looked up on PATH and missing, the error names RUNNER_CHECKER_BIN.
+	t.Setenv("RUNNER_CHECKER_BIN", "definitely-missing-checker-binary")
+	_, err = startChecker(nil, "t4", t.TempDir(), nil)
+	require.ErrorContains(t, err, "RUNNER_CHECKER_BIN")
+	assert.ErrorContains(t, err, "bin/checker")
+}
+
+func TestSupervisedCheckerKillsProcessIgnoringSIGINT(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "checker")
+	script := "#!/bin/sh\ntrap '' INT\necho started\nwhile :; do sleep 0.05; done\n"
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+	t.Setenv("RUNNER_CHECKER_BIN", bin)
+
+	dir := t.TempDir()
+	c, err := startChecker(nil, "t4", dir, nil)
+	require.NoError(t, err)
+	c.stopTimeout = 100 * time.Millisecond
+	require.Eventually(t, func() bool {
+		b, _ := os.ReadFile(filepath.Join(dir, "checker.log"))
+		return strings.Contains(string(b), "started")
+	}, 3*time.Second, 10*time.Millisecond)
+
+	start := time.Now()
+	out := c.stop()
+	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.NotEqual(t, 0, out.ExitCode)
+	assert.False(t, out.ExitedEarly)
 }
 
 func TestSupervisedCheckerThatExitsEarlyInvalidatesTheRun(t *testing.T) {
@@ -130,7 +160,7 @@ func createRetentionPod(t *testing.T, st *stand, name string, phase corev1.PodPh
 		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c"}}},
 		Status:     corev1.PodStatus{Phase: phase},
 	}
-	for _, k := range sortedKeys(env) {
+	for _, k := range slices.Sorted(maps.Keys(env)) {
 		pod.Spec.Containers[0].Env = append(pod.Spec.Containers[0].Env, corev1.EnvVar{Name: k, Value: env[k]})
 	}
 	_, err := st.client.CoreV1().Pods(st.namespace).Create(context.Background(), pod, metav1.CreateOptions{})

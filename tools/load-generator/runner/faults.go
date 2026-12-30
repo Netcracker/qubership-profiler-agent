@@ -251,18 +251,26 @@ type faultWindow struct {
 // questions for the hold loop: "which samples fall into an expected window
 // of signal X" and "did any injection or revert fail".
 type faultRunner struct {
-	spec         []FaultSpec
-	log          *faultLog
-	registry     *faultRegistry
-	kube         kubeFaults
-	toxi         toxiFaults
-	toxiproxyURL string
-	clock        faultClock
+	spec             []FaultSpec
+	log              *faultLog
+	registry         *faultRegistry
+	kube             kubeFaults
+	toxi             toxiFaults
+	toxiproxyURL     string
+	clock            faultClock
+	standYieldReason func() string
 
 	mu      sync.Mutex
 	windows map[string][]faultWindow // expects signal -> executed windows (settle already applied on close)
 	failure error                    // first injection/revert failure; turns the run invalid
 	wg      sync.WaitGroup
+}
+
+func (fr *faultRunner) yieldReason() string {
+	if fr.standYieldReason == nil {
+		return ""
+	}
+	return fr.standYieldReason()
 }
 
 func newFaultRunner(faults []FaultSpec, log *faultLog, reg *faultRegistry,
@@ -493,8 +501,12 @@ func (fr *faultRunner) runScale(ctx context.Context, f FaultSpec, scheduledAt ti
 	}
 
 	fr.sleepUntil(ctx, fr.clock.Now().Add(f.Duration.std()))
-	// The revert runs even when ctx is done — an aborted run must still
-	// restore the stand.
+	// The revert runs even when ctx is done, unless another runner owns or
+	// owned the stand (its preflight recovery already owns stale faults).
+	if reason := fr.yieldReason(); reason != "" {
+		fmt.Fprintf(os.Stderr, "runner: fault %s: skipping revert: %s\n", f.Name, reason)
+		return
+	}
 	fr.event(f, f.Name, "revert-started", scheduledAt, "")
 	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
@@ -502,6 +514,10 @@ func (fr *faultRunner) runScale(ctx context.Context, f FaultSpec, scheduledAt ti
 		fr.event(f, f.Name, "error", scheduledAt, "revert: "+err.Error())
 		fr.fail(fmt.Errorf("fault %s: revert: %w", f.Name, err))
 		return // the registry keeps the entry for -revert-faults
+	}
+	if reason := fr.yieldReason(); reason != "" {
+		fmt.Fprintf(os.Stderr, "runner: fault %s: skipping registry update: %s\n", f.Name, reason)
+		return
 	}
 	if err := fr.registry.remove(f.Name); err != nil {
 		fr.fail(fmt.Errorf("fault %s: registry: %w", f.Name, err))
@@ -537,6 +553,10 @@ func (fr *faultRunner) runToxics(ctx context.Context, f FaultSpec, scheduledAt t
 	if fr.err() == nil {
 		fr.sleepUntil(ctx, fr.clock.Now().Add(f.Duration.std()))
 	}
+	if reason := fr.yieldReason(); reason != "" {
+		fmt.Fprintf(os.Stderr, "runner: fault %s: skipping revert: %s\n", f.Name, reason)
+		return
+	}
 	fr.event(f, f.Name, "revert-started", scheduledAt, "")
 	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
@@ -550,6 +570,10 @@ func (fr *faultRunner) runToxics(ctx context.Context, f FaultSpec, scheduledAt t
 	}
 	if failed {
 		return // registry entry stays for -revert-faults
+	}
+	if reason := fr.yieldReason(); reason != "" {
+		fmt.Fprintf(os.Stderr, "runner: fault %s: skipping registry update: %s\n", f.Name, reason)
+		return
 	}
 	if err := fr.registry.remove(f.Name); err != nil {
 		fr.fail(fmt.Errorf("fault %s: registry: %w", f.Name, err))

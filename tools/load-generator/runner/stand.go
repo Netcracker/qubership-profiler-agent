@@ -24,7 +24,7 @@ func newStand(namespace string) (*stand, error) {
 		clientcmd.NewDefaultClientConfigLoadingRules(), &clientcmd.ConfigOverrides{})
 	cfg, err := cc.ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("no kubeconfig and no in-cluster config: %w", err)
+		return nil, fmt.Errorf("cannot load cluster access from the kubeconfig or the in-cluster service account: %w", err)
 	}
 	if namespace == "" {
 		namespace = os.Getenv("POD_NAMESPACE")

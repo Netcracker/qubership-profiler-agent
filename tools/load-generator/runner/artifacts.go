@@ -33,7 +33,15 @@ func newArtifacts(spec *Spec, specPath string, startedAt time.Time) (*artifacts,
 		return nil, err
 	}
 	if spec.HelmValues != "" {
-		if err := copyFile(spec.HelmValues, filepath.Join(dir, "values-snapshot.yaml")); err != nil {
+		raw, err := os.ReadFile(spec.HelmValues)
+		if err != nil {
+			return nil, fmt.Errorf("helmValues: %w", err)
+		}
+		clean, err := sanitizeValuesSnapshot(raw)
+		if err != nil {
+			return nil, fmt.Errorf("helmValues: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "values-snapshot.yaml"), clean, 0o644); err != nil {
 			return nil, fmt.Errorf("helmValues: %w", err)
 		}
 	}
@@ -92,13 +100,36 @@ func (a *artifacts) sync(ctx context.Context) error {
 	return a.sink.sync(ctx, a.dir)
 }
 
-// finalSync is the last sync, after the run has left the stand. Nothing
-// retries it, so its error is the caller's to report.
+var (
+	// finalSyncTimeout bounds the final upload retry loop; tests shrink it.
+	finalSyncTimeout   = syncTimeout
+	finalSyncRetryWait = 2 * time.Second
+)
+
+// finalSync is the last sync, after the run has left the stand. It retries
+// transient store failures (such as MinIO coming back right after an outage
+// revert) with a short wait up to finalSyncTimeout.
 func (a *artifacts) finalSync() error {
-	if err := a.sync(context.Background()); err != nil {
-		return fmt.Errorf("artifact sync: %w", err)
+	if a.sink == nil {
+		return nil
 	}
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), finalSyncTimeout)
+	defer cancel()
+	for {
+		err := a.sink.sync(ctx, a.dir)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("artifact sync: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "runner: final artifact sync failed, retrying: %v\n", err)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("artifact sync: %w", err)
+		case <-time.After(finalSyncRetryWait):
+		}
+	}
 }
 
 // exportSeries archives every named query over the whole run window.

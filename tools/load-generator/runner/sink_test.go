@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -96,11 +99,36 @@ func TestFetchRunKeepsDotsInsideNames(t *testing.T) {
 
 func TestFetchRunRefusesAKeyOutsideTheRun(t *testing.T) {
 	for _, key := range []string{"t2-x/../escape.json", "t2-x/run/./x.json", "t2-x//x.json"} {
-		store := newMapStore()
-		store.objects[key] = []byte("{}")
-		_, err := fetchRun(context.Background(), store, "t2-x", t.TempDir())
-		require.ErrorContains(t, err, "leaves the run directory", key)
+		t.Run(key, func(t *testing.T) {
+			store := newMapStore()
+			store.objects[key] = []byte("{}")
+			_, err := fetchRun(context.Background(), store, "t2-x", t.TempDir())
+			require.ErrorContains(t, err, "leaves the run directory", key)
+		})
 	}
+}
+
+func TestReadOnlyMinioStoreDoesNotCreateBucket(t *testing.T) {
+	var sawPut atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			sawPut.Store(true)
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("ARTIFACTS_S3_ENDPOINT", srv.URL)
+	t.Setenv("ARTIFACTS_S3_BUCKET", "load-runs")
+	t.Setenv("ARTIFACTS_S3_ACCESS_KEY", "test-access")
+	t.Setenv("ARTIFACTS_S3_SECRET_KEY", "test-secret")
+	unsetEnv(t, "ARTIFACTS_S3_ACCESS_KEY_FILE")
+	unsetEnv(t, "ARTIFACTS_S3_SECRET_KEY_FILE")
+
+	store, err := newReadOnlyMinioStoreFromEnv(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, store)
+	assert.False(t, sawPut.Load(), "fetch must not issue MakeBucket (PUT)")
 }
 
 // The checker's S3_* sit next to the artifact store's ARTIFACTS_S3_* in the
