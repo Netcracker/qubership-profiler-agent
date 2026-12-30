@@ -20,6 +20,9 @@ interface Submitted {
   rawXml: string | null;
 }
 
+/** Which write hit a revision conflict on the server. */
+export type ConfigConflict = 'apply' | 'delete';
+
 export interface ConfigEditor {
   /** The config as the server last answered it. */
   config: Loadable<AgentConfigResponse>;
@@ -54,18 +57,19 @@ export interface ConfigEditor {
   error: string | null;
   clearError: () => void;
   /**
-   * True after an apply met a newer revision: someone else saved the scope
-   * first. The edits stay, and {@link reload} or {@link dismissConflict} ends it.
+   * Which write hit a revision conflict, or null when there is no conflict: the
+   * config in effect for the scope changed after it was loaded. The edits stay,
+   * and {@link reload} or {@link dismissConflict} clears it.
    */
-  conflict: boolean;
+  conflict: ConfigConflict | null;
   dismissConflict: () => void;
   /**
    * Saves the edits as the scope's own config, against the revision the page
    * loaded. Edits made while the save is on its way stay as edits on top of the
    * saved config. Resolves to whether the save went through with the scope
-   * still open since the save was sent: once the user opens another scope, the
-   * answer changes nothing on the page, even if the user comes back before it
-   * arrives.
+   * still open since the save was sent: once the user opens another scope or
+   * leaves the page, the answer changes nothing on the page, even if the user
+   * comes back before it arrives.
    */
   apply: () => Promise<boolean>;
   /**
@@ -102,16 +106,24 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     visitScope.current = scope;
     visit.current += 1;
   }
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      visit.current += 1;
+    };
+  }, []);
   // The visit whose write is on its way, so that no other visit shows it as saving.
   const [savingVisit, setSavingVisit] = useState<number | null>(null);
   // What the apply on its way sent, and from which visit.
   const [submitted, setSubmitted] = useState<Submitted | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflict] = useState<ConfigConflict | null>(null);
   useEffect(() => {
     setStored((old) => (old.scope === scope ? old : { scope }));
     setError(null);
-    setConflict(false);
+    setConflict(null);
   }, [scope]);
 
   const loaded = config.kind === 'ready' ? config.data : null;
@@ -139,7 +151,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
   const reload = useCallback(() => {
     setStored({ scope });
     setError(null);
-    setConflict(false);
+    setConflict(null);
     reloadConfig();
   }, [scope, reloadConfig]);
 
@@ -150,6 +162,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
    * the delete was on its way, holds settings of the config it deleted.
    */
   const write = async (
+    kind: ConfigConflict,
     send: () => Promise<AgentConfigResponse>,
     failure: string,
     edited: 'keep-later' | 'drop',
@@ -160,17 +173,17 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     setError(null);
     try {
       const saved = await send();
-      if (visit.current !== sentIn) return false;
+      if (!mounted.current || visit.current !== sentIn) return false;
       set(saved);
       setStored((old) => (edited === 'drop' || old === sent ? { scope } : old));
       return true;
     } catch (e) {
-      if (visit.current !== sentIn) return false;
-      if (isRevisionConflict(e)) setConflict(true);
+      if (!mounted.current || visit.current !== sentIn) return false;
+      if (isRevisionConflict(e)) setConflict(kind);
       else setError(`${failure}: ${messageOf(e)}`);
       return false;
     } finally {
-      setSavingVisit((old) => (old === sentIn ? null : old));
+      if (mounted.current) setSavingVisit((old) => (old === sentIn ? null : old));
     }
   };
 
@@ -181,16 +194,21 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     const sentIn = visit.current;
     setSubmitted({ visit: sentIn, settings, rawXml });
     try {
-      return await write(() => saveAgentConfig(scope, body), 'Could not apply the changes', 'keep-later');
+      return await write('apply', () => saveAgentConfig(scope, body), 'Could not apply the changes', 'keep-later');
     } finally {
-      setSubmitted((old) => (old?.visit === sentIn ? null : old));
+      if (mounted.current) setSubmitted((old) => (old?.visit === sentIn ? null : old));
     }
   };
 
   const revertToInherited = async (): Promise<boolean> => {
     if (loaded === null) return false;
     const revision = loaded.revision;
-    return write(() => deleteAgentConfig(scope, revision), 'Could not return to the inherited config', 'drop');
+    return write(
+      'delete',
+      () => deleteAgentConfig(scope, revision),
+      'Could not return to the inherited config',
+      'drop',
+    );
   };
 
   return {
@@ -207,7 +225,7 @@ export function useConfigEditor(scope: AgentConfigScopeId): ConfigEditor {
     error,
     clearError: useCallback(() => setError(null), []),
     conflict,
-    dismissConflict: useCallback(() => setConflict(false), []),
+    dismissConflict: useCallback(() => setConflict(null), []),
     apply,
     revertToInherited,
   };

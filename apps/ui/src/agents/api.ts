@@ -15,7 +15,7 @@ import type {
 
 const BASE = '/api/v1/agent-config';
 
-/** Problem `code` of the `409` that a save against a stale revision gets. */
+/** Problem `code` of the `409` that a write against a stale revision gets. */
 export const REVISION_CONFLICT_CODE = 'revision_conflict';
 
 // The whole id is one path segment, so `<namespace>/<service>` sends its slash
@@ -32,7 +32,11 @@ export function isAgentConfigEnabled(config: ConfigResponse): boolean {
   return config.features?.agent_config === true;
 }
 
-/** Someone else saved the scope first; the caller reloads or keeps editing. */
+/**
+ * Whether the server refused a write because the config in effect for the scope
+ * changed after it was loaded: someone saved or deleted the scope's own config
+ * or the one it inherits. The caller reloads or dismisses the conflict.
+ */
 export function isRevisionConflict(e: unknown): e is ApiError {
   return e instanceof ApiError && e.status === 409 && e.problem?.code === REVISION_CONFLICT_CODE;
 }

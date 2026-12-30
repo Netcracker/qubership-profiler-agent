@@ -1,6 +1,7 @@
 import { Alert, Button, Layout, Modal, Popconfirm, Skeleton, Tabs } from 'antd';
-import { useEffect, useMemo, useRef } from 'react';
-import { useSearchParams } from 'react-router';
+import { useContext, useEffect, useMemo, useRef } from 'react';
+import { UNSAFE_DataRouterContext, matchPath, useSearchParams } from 'react-router';
+import type { DataRouter } from 'react-router';
 
 import { AgentsTable } from '../agents/agents-table';
 import { ApplyBar } from '../agents/apply-bar';
@@ -23,6 +24,7 @@ import { useConfigEditor } from '../agents/use-config-editor';
 import { useLoadable } from '../agents/use-loadable';
 import { useUnsavedGuard } from '../agents/use-unsaved-guard';
 import { useConfig, useRetryConfig } from '../api/use-config';
+import { AGENTS_PATH } from '../shell/nav-rail';
 import { agentsSearchToParams, parseAgentsSearch } from '../url/search-params';
 import type { AgentsTab } from '../url/search-params';
 import styles from './agents-page.module.css';
@@ -33,6 +35,34 @@ export const AGENT_POLL_INTERVAL_MS = 2000;
 function scopeKindText(scope: AgentConfigScopeId): string {
   if (scope === DEFAULT_SCOPE) return 'Applies to every agent without a more specific config';
   return scope.includes('/') ? 'Service' : 'Namespace';
+}
+
+function stripBasename(pathname: string, basename: string): string | null {
+  if (basename === '/' || basename === '') return pathname;
+  const prefix = basename.endsWith('/') ? basename.slice(0, -1) : basename;
+  if (!pathname.toLowerCase().startsWith(prefix.toLowerCase())) return null;
+  const nextChar = pathname.charAt(prefix.length);
+  if (nextChar !== '' && nextChar !== '/') return null;
+  return pathname.slice(prefix.length) || '/';
+}
+
+/**
+ * Whether the router is still idle on this scope's non-Agents tab with no
+ * navigation blocked or proceeding. Reads live router state rather than a
+ * render ref so a write that settles before React commits a router transition
+ * neither cancels a pending navigation nor pushes a duplicate Agents URL.
+ */
+function shouldOpenAgentsTab(router: DataRouter | undefined, scope: AgentConfigScopeId): boolean {
+  if (router === undefined) return false;
+  const { location, blockers, navigation } = router.state;
+  if (navigation.state !== 'idle') return false;
+  for (const blocker of blockers.values()) {
+    if (blocker.state !== 'unblocked') return false;
+  }
+  const pathname = stripBasename(location.pathname, router.basename ?? '/');
+  if (pathname === null || matchPath(AGENTS_PATH, pathname) === null) return false;
+  const live = parseAgentsSearch(new URLSearchParams(location.search));
+  return live.scope === scope && live.tab !== 'agents';
 }
 
 function LoadError({ what, message, onRetry }: { what: string; message: string; onRetry: () => void }) {
@@ -132,13 +162,16 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
   const managedAgents =
     agentRows === null || scopeRows === null ? null : countAgentsOwnedBy(scopeRows, agentRows, scope);
 
+  const dataRouter = useContext(UNSAFE_DataRouterContext);
   const guard = useUnsavedGuard(editor.dirty);
 
-  // A save or a delete hands the agents a new revision: show them picking it up.
+  // A save or a delete hands the agents a new revision: refresh them and the
+  // scope tree, and open the Agents tab only when the live router is still on
+  // this scope's Settings or Raw tab with no navigation blocked or in flight.
   const showRollout = (): void => {
     refetchAgents();
     refetchScopes();
-    openTab('agents');
+    if (shouldOpenAgentsTab(dataRouter?.router, scope)) openTab('agents');
   };
   const apply = async (): Promise<void> => {
     if (await editor.apply()) showRollout();
@@ -278,35 +311,39 @@ export function AgentsPage({ pollIntervalMs = AGENT_POLL_INTERVAL_MS }: { pollIn
       </div>
 
       <Modal
-        open={editor.conflict}
-        title="Someone else saved this scope first"
+        open={editor.conflict !== null}
+        title="The config changed"
         destroyOnHidden
         closable={false}
         mask={{ closable: false }}
         footer={[
           <Button key="keep" onClick={editor.dismissConflict}>
-            Keep editing
+            {editor.dirty ? 'Keep editing' : 'Close'}
           </Button>,
           <Button key="reload" type="primary" onClick={editor.reload}>
             Reload
           </Button>,
         ]}
       >
-        The config of {scopeLabel(scope)} changed after you opened it, so your changes were not applied. Reload shows
-        the saved config and discards your changes. Keep editing leaves them on the page, but they cannot be applied
-        until you reload.
+        The config that {scopeLabel(scope)} uses changed after you opened it, so{' '}
+        {editor.conflict === 'delete' ? 'your delete request was refused.' : 'your changes were not applied.'}{' '}
+        {editor.dirty
+          ? 'Reload shows the saved config and discards your changes. Keep editing leaves them on the page, but nothing can be applied or deleted until you reload.'
+          : 'Reload shows the saved config. Close leaves the older config on the page, and nothing can be applied or deleted until you reload.'}
       </Modal>
 
       <Modal
         open={guard.state === 'blocked'}
         destroyOnHidden
-        title="Discard unsaved changes?"
-        okText="Discard changes"
-        cancelText="Keep editing"
+        title={editor.dirty ? 'Discard unsaved changes?' : 'Leave this page?'}
+        okText={editor.dirty ? 'Discard changes' : 'Leave'}
+        cancelText={editor.dirty ? 'Keep editing' : 'Stay'}
         onOk={() => guard.proceed?.()}
         onCancel={() => guard.reset?.()}
       >
-        The changes to {scopeLabel(scope)} are not applied. Leaving discards them.
+        {editor.dirty
+          ? `The changes to ${scopeLabel(scope)} are not applied. Leaving discards them.`
+          : `Your changes to ${scopeLabel(scope)} were saved or cleared. Leaving discards nothing.`}
       </Modal>
     </Layout.Content>
   );
