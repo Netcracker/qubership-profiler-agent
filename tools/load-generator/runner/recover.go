@@ -55,6 +55,9 @@ func revertStaleFaultsLocked(ctx context.Context, st *stand, lock *standLock, to
 func revertEntry(ctx context.Context, st *stand, e registryEntry, toxiproxyURL string) error {
 	switch e.Action {
 	case "scale":
+		if err := checkFaultNamespace(st.namespace, e.FaultID, e.Target.Namespace); err != nil {
+			return err
+		}
 		kube := &kubeClient{client: st.client}
 		return kube.SetScale(ctx, e.Target.Namespace, e.Target.Kind, e.Target.Name, e.PriorReplicas)
 	case "toxics":

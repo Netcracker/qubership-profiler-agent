@@ -266,6 +266,39 @@ type faultRunner struct {
 	wg      sync.WaitGroup
 }
 
+// checkFaultNamespace refuses Kubernetes fault operations outside standNS
+// when standNS is set.
+func checkFaultNamespace(standNS, faultID, targetNS string) error {
+	if standNS != "" && targetNS != standNS {
+		return fmt.Errorf("fault %s: target namespace %q does not match stand namespace %q", faultID, targetNS, standNS)
+	}
+	return nil
+}
+
+// validateFaultNamespaces rejects pod-delete and scale faults targeting a
+// namespace other than standNS.
+func validateFaultNamespaces(faults []FaultSpec, standNS string) error {
+	if standNS == "" {
+		return nil
+	}
+	for _, f := range faults {
+		switch f.Action {
+		case "pod-delete", "scale":
+			if err := checkFaultNamespace(standNS, f.Name, f.Target.Namespace); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (fr *faultRunner) standNamespace() string {
+	if fr.registry != nil && fr.registry.st != nil {
+		return fr.registry.st.namespace
+	}
+	return ""
+}
+
 func (fr *faultRunner) yieldReason() string {
 	if fr.standYieldReason == nil {
 		return ""
@@ -373,6 +406,13 @@ func suffixIf(detail string) string {
 
 func (fr *faultRunner) runFault(ctx context.Context, holdStart time.Time, f FaultSpec) {
 	scheduledAt := holdStart.Add(f.At.std())
+	if f.Action == "pod-delete" || f.Action == "scale" {
+		if err := checkFaultNamespace(fr.standNamespace(), f.Name, f.Target.Namespace); err != nil {
+			fr.event(f, f.Name, "error", scheduledAt, err.Error())
+			fr.fail(err)
+			return
+		}
+	}
 	fr.event(f, f.Name, "scheduled", scheduledAt, "")
 	if !fr.sleepUntil(ctx, scheduledAt) {
 		return

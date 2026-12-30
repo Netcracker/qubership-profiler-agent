@@ -416,6 +416,8 @@ func (s *Spec) validate() error {
 		return fmt.Errorf("run.name is required")
 	case s.Run.TestID == "":
 		return fmt.Errorf("run.testid is required — the unique run label keeps VM series of different runs apart")
+	case s.Run.TestID == "CHANGE-ME":
+		return fmt.Errorf("run.testid is still the CHANGE-ME placeholder; set run.testid or pass -testid")
 	case !testIDPattern.MatchString(s.Run.TestID):
 		// The test ID names the run's key in the fault registry ConfigMap.
 		return fmt.Errorf("run.testid %q may hold only letters, digits, '-', '_', and '.'", s.Run.TestID)

@@ -86,18 +86,46 @@ ramp:
 	require.Error(t, err, "no ingest-bytes plateau series and no explicit query")
 }
 
-// TestSpecTemplatesLoad keeps every committed template in ../specs loadable:
-// a template that stops parsing is a broken runbook.
+// TestSpecTemplatesLoad keeps every committed template in ../specs loadable
+// once a real test ID overrides the CHANGE-ME placeholder: a template that
+// stops parsing is a broken runbook.
 func TestSpecTemplatesLoad(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("..", "specs", "*.yaml"))
 	require.NoError(t, err)
 	require.NotEmpty(t, paths, "no spec templates found next to the runner")
 	for _, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
-			_, err := LoadSpec(path)
+			_, err := loadSpec(path, specOverrides{TestID: "t-template"})
 			assert.NoError(t, err)
 		})
 	}
+}
+
+func TestLoadSpecRejectsChangeMeTestID(t *testing.T) {
+	t.Run("direct CHANGE-ME in spec", func(t *testing.T) {
+		path := writeSpec(t, `
+run: {name: t2, testid: CHANGE-ME}
+endpoints: {k6: a, vm: b, collector: c}
+ramp:
+  levels: [10]
+  hold: {plateau: {series: {x: q}}}
+`)
+		_, err := LoadSpec(path)
+		require.ErrorContains(t, err, "CHANGE-ME")
+	})
+
+	t.Run("shipped spec left un-overridden", func(t *testing.T) {
+		path := filepath.Join("..", "specs", "t2-bytes.yaml")
+		_, err := LoadSpec(path)
+		require.ErrorContains(t, err, "CHANGE-ME")
+
+		_, err = loadSpec(path, specOverrides{TestID: "CHANGE-ME"})
+		require.ErrorContains(t, err, "CHANGE-ME")
+
+		s, err := loadSpec(path, specOverrides{TestID: "t2-bytes-real"})
+		require.NoError(t, err)
+		assert.Equal(t, "t2-bytes-real", s.Run.TestID)
+	})
 }
 
 func TestLoadSpecRejects(t *testing.T) {

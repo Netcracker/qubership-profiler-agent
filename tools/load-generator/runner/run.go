@@ -419,6 +419,11 @@ func (r *runner) capturePoint(ctx context.Context, ceiling int, point float64) (
 // event log in the artifacts, durable registry in the stand, drivers per
 // the actions used.
 func (r *runner) setupFaults(ctx context.Context, lock *standLock) (func(), error) {
+	if r.stand != nil {
+		if err := validateFaultNamespaces(r.spec.Faults, r.stand.namespace); err != nil {
+			return nil, err
+		}
+	}
 	needsKube, needsToxi := false, false
 	for _, f := range r.spec.Faults {
 		switch f.Action {
@@ -488,6 +493,12 @@ func mergeInvalidReasons(stepReasons, existing []string) []string {
 func (r *runner) Run(ctx context.Context) (runResult, error) {
 	r.startedAt = time.Now()
 	res := runResult{Name: r.spec.Run.Name, TestID: r.spec.Run.TestID, StartedAt: r.startedAt, Verdict: "completed"}
+
+	if r.stand != nil {
+		if err := validateFaultNamespaces(r.spec.Faults, r.stand.namespace); err != nil {
+			return res, err
+		}
+	}
 
 	// One run per stand, enforced: a live lease refuses the start, and only
 	// then is it safe to revert what dead runs left behind. From here on the

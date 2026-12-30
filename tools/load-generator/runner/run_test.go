@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,7 +155,9 @@ func TestEndHoldStopsCheckerBeforeWaitingForFaultReverts(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			var reverted atomic.Bool
 			revertGate := make(chan struct{})
-			revertDone := make(chan struct{})
+			revertBlocked := make(chan struct{})
+			var closeGateOnce sync.Once
+			closeGate := func() { closeGateOnce.Do(func() { close(revertGate) }) }
 			// Marker file written by the fault revert only after it starts;
 			// the fake checker exits 1 if it sees the marker on SIGINT,
 			// proving whether the checker stayed alive into the revert.
@@ -187,58 +190,90 @@ func TestEndHoldStopsCheckerBeforeWaitingForFaultReverts(t *testing.T) {
 				to := int32(0)
 				f = validated(t, FaultSpec{
 					Name: "s3-outage", At: duration(time.Millisecond), Action: "scale",
-					Target: FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"},
+					Target: FaultTarget{Namespace: "load", Kind: "statefulset", Name: "minio"},
 					To:     &to, Duration: duration(time.Hour),
 				})
 				var calls int
-				fk := &fakeKube{replicas: map[string]int32{"ns/minio": 1}}
+				fk := &fakeKube{replicas: map[string]int32{"load/minio": 1}}
 				fk.onSetScale = func() {
 					calls++
 					if calls == 1 {
 						close(started)
 						return
 					}
-					// Slow revert: waits briefly so a checker stopped AFTER wait
-					// would observe the marker; when stopped BEFORE wait,
-					// checker exits 0 before the marker is written.
+					// Slow revert: waits behind revertGate so endHold must
+					// stop the checker before waiting on reverts, and must
+					// remain blocked until the revert completes.
+					close(revertBlocked)
 					<-revertGate
 					_ = os.WriteFile(marker, []byte("1"), 0o644)
 					reverted.Store(true)
-					close(revertDone)
 				}
 				kube = fk
 			} else {
 				f = validated(t, FaultSpec{
 					Name: "s3-slow", At: duration(time.Millisecond), Action: "toxics",
-					Target: FaultTarget{Proxy: "s3"},
-					Toxics: []ToxicSpec{{Type: "latency", Attributes: map[string]any{"latency": 100}}},
+					Target:   FaultTarget{Proxy: "s3"},
+					Toxics:   []ToxicSpec{{Type: "latency", Attributes: map[string]any{"latency": 100}}},
 					Duration: duration(time.Hour),
 				})
 				toxi = &gatingToxi{
-					fakeToxi:   newFakeToxi(),
-					onCreate:   func() { close(started) },
-					onDelete:   func() { <-revertGate; _ = os.WriteFile(marker, []byte("1"), 0o644); reverted.Store(true); close(revertDone) },
+					fakeToxi: newFakeToxi(),
+					onCreate: func() { close(started) },
+					onDelete: func() {
+						close(revertBlocked)
+						<-revertGate
+						_ = os.WriteFile(marker, []byte("1"), 0o644)
+						reverted.Store(true)
+					},
 				}
 			}
 
 			fr := newFaultRunner([]FaultSpec{f}, log, reg, kube, toxi, realClock{})
 			faultCtx, faultStop := context.WithCancel(context.Background())
+			t.Cleanup(func() {
+				faultStop()
+				closeGate()
+				fr.wait()
+			})
 			fr.start(faultCtx, time.Now())
 			<-started
 
-			// Release the revert gate only after the checker has exited,
-			// which would deadlock if endHold waited for reverts before
-			// stopping the checker.
-			go func() {
-				<-chk.done
-				close(revertGate)
-			}()
-
 			r := &runner{faults: fr, faultCtx: faultCtx, faultStop: faultStop, checker: chk}
 			res := runResult{Verdict: "completed"}
-			r.endHold(&res)
+			endHoldDone := make(chan struct{})
+			go func() {
+				defer close(endHoldDone)
+				r.endHold(&res)
+			}()
 
-			<-revertDone
+			// Keep revertGate closed while waiting for the checker to exit:
+			// this fails if endHold waits for reverts before stopping the
+			// checker, and keeps the revert blocked so we can verify endHold
+			// does not return early.
+			select {
+			case <-chk.done:
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "checker did not stop while fault revert was blocked")
+			}
+			select {
+			case <-revertBlocked:
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "fault revert did not start after endHold cancelled faultCtx")
+			}
+			select {
+			case <-endHoldDone:
+				require.FailNow(t, "endHold returned before fault revert completed")
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			closeGate()
+			select {
+			case <-endHoldDone:
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "endHold did not return after fault revert completed")
+			}
+
 			assert.True(t, reverted.Load(), "endHold must wait for active fault reverts to complete")
 			assert.Equal(t, "completed", res.Verdict, "checker must not observe the revert window")
 			assert.Empty(t, res.InvalidReasons)
@@ -468,4 +503,24 @@ func TestRunAbortStopsCheckerBeforeScalingFleetToZero(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.True(t, sawScaleZero.Load(), "aborted run must still scale k6 to 0")
 	assert.True(t, checkerStoppedAtScaleZero.Load(), "endHold must stop checker before leaveFleet scales k6 to 0")
+}
+
+func TestRunRejectsCrossNamespaceFaultBeforeAcquiringLease(t *testing.T) {
+	st := fakeStand()
+	k6, requests := k6Recorder(t)
+	r := newWholeRunRunner(t, nil, fakeVM(t, "t-whole-1", nil), k6, st)
+	to := int32(0)
+	r.spec.Faults = []FaultSpec{validated(t, FaultSpec{
+		Name: "s3-outage", At: duration(time.Minute), Action: "scale",
+		Target:   FaultTarget{Namespace: "other", Kind: "statefulset", Name: "minio"},
+		To:       &to,
+		Duration: duration(10 * time.Minute),
+	})}
+
+	_, err := r.Run(context.Background())
+	require.ErrorContains(t, err, `target namespace "other" does not match stand namespace "load"`)
+	assert.Empty(t, *requests, "k6 must not be called when fault namespace validation fails")
+	holder, err := st.liveHolder(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, holder, "lease must not be acquired when fault namespace validation fails")
 }

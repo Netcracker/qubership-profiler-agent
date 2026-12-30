@@ -43,7 +43,7 @@ func standWithScale(t *testing.T, ns, name string, replicas int32) (*stand, *int
 		replicas = s.Spec.Replicas
 		return true, s, nil
 	})
-	return &stand{client: cs, namespace: "load"}, &replicas
+	return &stand{client: cs, namespace: ns}, &replicas
 }
 
 func createLease(t *testing.T, st *stand, identity string, renewed time.Time) {

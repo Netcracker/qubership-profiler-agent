@@ -67,6 +67,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "runner: %v\n", err)
 		os.Exit(2)
 	}
+	if err := validateFaultNamespaces(spec.Faults, st.namespace); err != nil {
+		fmt.Fprintf(os.Stderr, "runner: %v\n", err)
+		os.Exit(2)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

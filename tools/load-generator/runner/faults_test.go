@@ -211,7 +211,7 @@ func TestCrashloopIsReadyGated(t *testing.T) {
 	kube := &fakeKube{readyAfterPolls: 2}
 	f := validated(t, FaultSpec{
 		Name: "kill-collector", At: duration(time.Minute), Action: "pod-delete",
-		Target: FaultTarget{Namespace: "ns", Pod: "collector-1"},
+		Target: FaultTarget{Namespace: "load", Pod: "collector-1"},
 		Repeat: &FaultRepeat{Every: duration(90 * time.Second), Count: 3, ReadyTimeout: duration(5 * time.Minute)},
 	})
 	fr, clock, dir := testFaultRunner(t, []FaultSpec{f}, kube, nil)
@@ -243,7 +243,7 @@ func TestCrashloopReadyTimeoutFailsRecovery(t *testing.T) {
 	kube := &fakeKube{readyAfterPolls: -1} // never ready again
 	f := validated(t, FaultSpec{
 		Name: "kill-collector", At: duration(time.Minute), Action: "pod-delete",
-		Target: FaultTarget{Namespace: "ns", Pod: "collector-1"},
+		Target: FaultTarget{Namespace: "load", Pod: "collector-1"},
 		Repeat: &FaultRepeat{Every: duration(90 * time.Second), Count: 5, ReadyTimeout: duration(time.Minute)},
 	})
 	fr, clock, dir := testFaultRunner(t, []FaultSpec{f}, kube, nil)
@@ -258,11 +258,11 @@ func TestCrashloopReadyTimeoutFailsRecovery(t *testing.T) {
 }
 
 func TestScaleWritesRegistryBeforeActingAndRevertsAfter(t *testing.T) {
-	kube := &fakeKube{replicas: map[string]int32{"ns/minio": 1}}
+	kube := &fakeKube{replicas: map[string]int32{"load/minio": 1}}
 	to := int32(0)
 	f := validated(t, FaultSpec{
 		Name: "s3-outage", At: duration(time.Minute), Action: "scale",
-		Target:   FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"},
+		Target:   FaultTarget{Namespace: "load", Kind: "statefulset", Name: "minio"},
 		To:       &to,
 		Duration: duration(15 * time.Minute),
 		Expects:  []string{"refused-bytes"},
@@ -282,14 +282,14 @@ func TestScaleWritesRegistryBeforeActingAndRevertsAfter(t *testing.T) {
 	fr.wait()
 
 	require.NoError(t, fr.err())
-	assert.Equal(t, []string{"ns/minio=0", "ns/minio=1"}, kube.scaleLog, "scaled down, then reverted to the prior count")
+	assert.Equal(t, []string{"load/minio=0", "load/minio=1"}, kube.scaleLog, "scaled down, then reverted to the prior count")
 	require.Len(t, atFirstScale, 1, "the entry is persisted before the scale-down")
 	assert.Equal(t, int32(1), atFirstScale[0].PriorReplicas)
-	assert.Equal(t, FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"}, atFirstScale[0].Target)
+	assert.Equal(t, FaultTarget{Namespace: "load", Kind: "statefulset", Name: "minio"}, atFirstScale[0].Target)
 
 	// Recovery from that entry restores the prior count.
 	kube.scaleLog = nil
-	scaled, replicas := standWithScale(t, "ns", "minio", 0)
+	scaled, replicas := standWithScale(t, "load", "minio", 0)
 	require.NoError(t, revertEntry(context.Background(), scaled, atFirstScale[0], ""))
 	assert.Equal(t, int32(1), *replicas, "recovery restores the prior replica count")
 	assert.Equal(t, []string{"scheduled", "started", "revert-started", "reverted"}, eventSeq(readEvents(t, dir), ""))
@@ -323,7 +323,7 @@ func TestInjectionFailureTurnsRunInvalid(t *testing.T) {
 	kube := &fakeKube{deleteErr: fmt.Errorf("forbidden")}
 	f := validated(t, FaultSpec{
 		Name: "kill-collector", At: duration(time.Minute), Action: "pod-delete",
-		Target: FaultTarget{Namespace: "ns", Pod: "collector-1"},
+		Target: FaultTarget{Namespace: "load", Pod: "collector-1"},
 	})
 	fr, clock, _ := testFaultRunner(t, []FaultSpec{f}, kube, nil)
 	fr.start(context.Background(), clock.Now())
@@ -332,11 +332,11 @@ func TestInjectionFailureTurnsRunInvalid(t *testing.T) {
 }
 
 func TestExpectedWindowsTrackFaultLifecycle(t *testing.T) {
-	kube := &fakeKube{replicas: map[string]int32{"ns/minio": 1}}
+	kube := &fakeKube{replicas: map[string]int32{"load/minio": 1}}
 	to := int32(0)
 	f := validated(t, FaultSpec{
 		Name: "s3-outage", At: duration(time.Minute), Action: "scale",
-		Target:   FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"},
+		Target:   FaultTarget{Namespace: "load", Kind: "statefulset", Name: "minio"},
 		To:       &to,
 		Duration: duration(15 * time.Minute),
 		Expects:  []string{"refused-bytes"},
@@ -359,11 +359,11 @@ func TestExpectedWindowsTrackFaultLifecycle(t *testing.T) {
 }
 
 func TestExcludeFaultWindows(t *testing.T) {
-	kube := &fakeKube{replicas: map[string]int32{"ns/minio": 1}}
+	kube := &fakeKube{replicas: map[string]int32{"load/minio": 1}}
 	to := int32(0)
 	f := validated(t, FaultSpec{
 		Name: "s3-outage", At: duration(time.Minute), Action: "scale",
-		Target:   FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"},
+		Target:   FaultTarget{Namespace: "load", Kind: "statefulset", Name: "minio"},
 		To:       &to,
 		Duration: duration(15 * time.Minute),
 		Expects:  []string{"refused-bytes"},
@@ -484,7 +484,7 @@ func TestFaultLogLinesAreCompleteJSON(t *testing.T) {
 	kube := &fakeKube{}
 	f := validated(t, FaultSpec{
 		Name: "kill", At: duration(time.Minute), Action: "pod-delete",
-		Target: FaultTarget{Namespace: "ns", Pod: "p"},
+		Target: FaultTarget{Namespace: "load", Pod: "p"},
 	})
 	fr, clock, dir := testFaultRunner(t, []FaultSpec{f}, kube, nil)
 	fr.start(context.Background(), clock.Now())
@@ -667,7 +667,7 @@ func TestStaleRunSkipsFaultRevertAndRegistryWriteAfterTakeover(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, regB.add(registryEntry{
 					FaultID: "successor-fault", Action: "scale",
-					Target: FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"}, PriorReplicas: 1,
+					Target: FaultTarget{Namespace: st.namespace, Kind: "statefulset", Name: "minio"}, PriorReplicas: 1,
 				}))
 			}
 
@@ -678,10 +678,10 @@ func TestStaleRunSkipsFaultRevertAndRegistryWriteAfterTakeover(t *testing.T) {
 				to := int32(0)
 				f = validated(t, FaultSpec{
 					Name: "s3-outage", At: duration(time.Minute), Action: "scale",
-					Target: FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"},
+					Target: FaultTarget{Namespace: st.namespace, Kind: "statefulset", Name: "minio"},
 					To:     &to, Duration: duration(15 * time.Minute),
 				})
-				kube = &fakeKube{replicas: map[string]int32{"ns/minio": 1}}
+				kube = &fakeKube{replicas: map[string]int32{"load/minio": 1}}
 				kube.onSetScale = func() {
 					if len(kube.scaleLog) == 0 {
 						takeOver()
@@ -713,7 +713,7 @@ func TestStaleRunSkipsFaultRevertAndRegistryWriteAfterTakeover(t *testing.T) {
 			fr.wait()
 
 			if tc.action == "scale" {
-				assert.Equal(t, []string{"ns/minio=0"}, kube.scaleLog, "stale run must not revert scale after takeover")
+				assert.Equal(t, []string{"load/minio=0"}, kube.scaleLog, "stale run must not revert scale after takeover")
 			} else {
 				assert.Empty(t, toxi.deleted, "stale run must not delete toxics after takeover")
 			}
@@ -744,10 +744,10 @@ func TestStaleRunSkipsFaultRevertAndRegistryWriteAfterTakeover(t *testing.T) {
 		to := int32(0)
 		f := validated(t, FaultSpec{
 			Name: "s3-outage", At: duration(time.Minute), Action: "scale",
-			Target: FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"},
+			Target: FaultTarget{Namespace: st.namespace, Kind: "statefulset", Name: "minio"},
 			To:     &to, Duration: duration(15 * time.Minute),
 		})
-		kube := &fakeKube{replicas: map[string]int32{"ns/minio": 1}}
+		kube := &fakeKube{replicas: map[string]int32{"load/minio": 1}}
 		var calls int
 		kube.onSetScale = func() {
 			calls++
@@ -763,7 +763,7 @@ func TestStaleRunSkipsFaultRevertAndRegistryWriteAfterTakeover(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, regB.add(registryEntry{
 					FaultID: "successor-fault", Action: "scale",
-					Target: FaultTarget{Namespace: "ns", Kind: "statefulset", Name: "minio"}, PriorReplicas: 1,
+					Target: FaultTarget{Namespace: st.namespace, Kind: "statefulset", Name: "minio"}, PriorReplicas: 1,
 				}))
 			}
 		}
@@ -824,4 +824,74 @@ func TestStaleRunSkipsFaultRevertAndRegistryWriteAfterTakeover(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, regAfter.entries(), 1)
 	})
+}
+
+func TestFaultNamespaceValidationRejectsCrossNamespaceTargets(t *testing.T) {
+	to := int32(0)
+	scaleOther := validated(t, FaultSpec{
+		Name: "s3-outage", At: duration(time.Minute), Action: "scale",
+		Target:   FaultTarget{Namespace: "other", Kind: "statefulset", Name: "minio"},
+		To:       &to,
+		Duration: duration(15 * time.Minute),
+	})
+	deleteOther := validated(t, FaultSpec{
+		Name: "kill-collector", At: duration(time.Minute), Action: "pod-delete",
+		Target: FaultTarget{Namespace: "other", Pod: "collector-1"},
+	})
+	toxicsFault := validated(t, FaultSpec{
+		Name: "s3-slow", At: duration(time.Minute), Action: "toxics",
+		Target:   FaultTarget{Proxy: "s3"},
+		Toxics:   []ToxicSpec{{Type: "latency", Attributes: map[string]any{"latency": 100}}},
+		Duration: duration(10 * time.Minute),
+	})
+
+	require.ErrorContains(t, validateFaultNamespaces([]FaultSpec{scaleOther}, "load"), `target namespace "other" does not match stand namespace "load"`)
+	require.ErrorContains(t, validateFaultNamespaces([]FaultSpec{deleteOther}, "load"), `target namespace "other" does not match stand namespace "load"`)
+	require.NoError(t, validateFaultNamespaces([]FaultSpec{toxicsFault}, "load"))
+	require.NoError(t, validateFaultNamespaces([]FaultSpec{scaleOther, deleteOther}, ""))
+
+	t.Run("faultRunner refuses cross-namespace scale without calling kube or registry", func(t *testing.T) {
+		kube := &fakeKube{replicas: map[string]int32{"other/minio": 1}}
+		fr, clock, _ := testFaultRunner(t, []FaultSpec{scaleOther}, kube, nil)
+		fr.start(context.Background(), clock.Now())
+		fr.wait()
+
+		require.ErrorContains(t, fr.err(), `target namespace "other" does not match stand namespace "load"`)
+		assert.Empty(t, kube.scaleLog)
+		assert.Empty(t, registryKeys(t, fr.registry.st))
+	})
+
+	t.Run("faultRunner refuses cross-namespace pod-delete without calling kube", func(t *testing.T) {
+		kube := &fakeKube{}
+		fr, clock, _ := testFaultRunner(t, []FaultSpec{deleteOther}, kube, nil)
+		fr.start(context.Background(), clock.Now())
+		fr.wait()
+
+		require.ErrorContains(t, fr.err(), `target namespace "other" does not match stand namespace "load"`)
+		assert.Empty(t, kube.deleted)
+	})
+}
+
+func TestRevertStaleFaultsRejectsCrossNamespaceScaleAndKeepsEntry(t *testing.T) {
+	ctx := context.Background()
+	scaled, replicas := standWithScale(t, "other", "minio", 0)
+	st := &stand{client: scaled.client, namespace: "load"}
+
+	reg, err := openFaultRegistry(ctx, st, "dead-run")
+	require.NoError(t, err)
+	require.NoError(t, reg.add(registryEntry{
+		FaultID: "s3-outage", Action: "scale",
+		Target:        FaultTarget{Namespace: "other", Kind: "statefulset", Name: "minio"},
+		PriorReplicas: 1,
+	}))
+
+	reverted, err := revertFaultsUnderLease(ctx, st, "")
+	require.ErrorContains(t, err, `target namespace "other" does not match stand namespace "load"`)
+	assert.Equal(t, 0, reverted)
+	assert.Equal(t, int32(0), *replicas, "scale in another namespace must not be modified")
+	assert.Equal(t, []string{"dead-run"}, registryKeys(t, st), "rejected entry must remain in the ConfigMap")
+	regAfter, err := openFaultRegistry(ctx, st, "dead-run")
+	require.NoError(t, err)
+	require.Len(t, regAfter.entries(), 1)
+	assert.Equal(t, "s3-outage", regAfter.entries()[0].FaultID)
 }
