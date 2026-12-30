@@ -101,8 +101,9 @@ If `NC_DIAGNOSTIC_FOLDER` or the legacy `PROFILER_FOLDER` names a folder with an
 runtime data.
 
 If both `NC_DIAGNOSTIC_FOLDER` and `PROFILER_FOLDER` are unset, and `/app/ncdiag` does not exist or is not writable, the
-agent writes its runtime data into `NC_DIAGNOSTIC_HOME`. It does the same when the agent in `NC_DIAGNOSTIC_HOME` was
-released before that variable existed.
+agent writes its runtime data into `NC_DIAGNOSTIC_HOME`. When the installed `diag-lib.sh` in `NC_DIAGNOSTIC_HOME`
+predates `NC_DIAGNOSTIC_HOME`, the bootstrap falls back to `NC_DIAGNOSTIC_HOME` even when `NC_DIAGNOSTIC_FOLDER` or
+`PROFILER_FOLDER` is set to another folder.
 
 When the two folders differ, the agent reads its configuration from `NC_DIAGNOSTIC_FOLDER/config`, a copy that the
 bootstrap script makes from `NC_DIAGNOSTIC_HOME/config` on every start. A script that adds or edits agent configuration

@@ -202,6 +202,32 @@ class DiagBootstrapTest {
         assertOneFolder(folders, "/app/diag")
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = ["NC_DIAGNOSTIC_FOLDER", "PROFILER_FOLDER"])
+    fun `an explicit runtime folder falls back to the install folder when diag-lib predates NC_DIAGNOSTIC_HOME`(
+        variable: String,
+    ) {
+        val folders = resolveFolders(
+            // language=bash
+            """
+            mkdir -p /app/ncdiag /data/diag
+            cp /fixtures/diag-lib-before-home-split.sh /app/diag/diag-lib.sh
+            """.trimIndent(),
+            mapOf(variable to "/data/diag"),
+            probe = "ls -A /data/diag",
+        )
+        assertAll(
+            { assertOneFolder(folders, "/app/diag") },
+            {
+                assertContains(
+                    folders.log,
+                    "WARNING: /app/diag/diag-lib.sh does not support a separate runtime folder. Using /app/diag as NC_DIAGNOSTIC_FOLDER instead of /data/diag",
+                )
+            },
+            { assertEquals("", folders.probe, "files in /data/diag") },
+        )
+    }
+
     @Test
     fun `the agent folder named by NC_DIAGNOSTIC_FOLDER is the home when the bootstrap script is elsewhere`() {
         val folders = resolveFolders(
@@ -413,6 +439,77 @@ class DiagBootstrapTest {
         )
     }
 
+    @Test
+    fun `a failing custom config write leaves no truncated xml file behind`() {
+        val folders = resolveFolders(
+            "",
+            mapOf("NC_DIAGNOSTIC_CUSTOM_CONFIG" to oversizedCustomConfig),
+            probe = "ls -A /app/ncdiag/config/default",
+            tmpFs = "/app/ncdiag",
+            tmpFsOptions = "rw,size=64k",
+        )
+        assertAll(
+            { assertEquals("", folders.probe, "files in /app/ncdiag/config/default") },
+            {
+                assertContains(
+                    folders.log,
+                    "WARNING: failed to write /app/ncdiag/config/default/custom-config.xml. NC_DIAGNOSTIC_CUSTOM_CONFIG is not applied",
+                )
+            },
+            { assertJavaArg(folders, "-Dprofiler.config=/app/ncdiag/config/_config.xml") },
+        )
+    }
+
+    @Test
+    fun `a failing custom config write keeps an earlier custom config file intact`() {
+        val folders = resolveFolders(
+            "echo '<earlier/>' > /app/diag/config/default/custom-config.xml",
+            mapOf("NC_DIAGNOSTIC_CUSTOM_CONFIG" to oversizedCustomConfig),
+            probe = "ls -A /app/ncdiag/config/default; cat /app/ncdiag/config/default/custom-config.xml",
+            tmpFs = "/app/ncdiag",
+            tmpFsOptions = "rw,size=64k",
+        )
+        assertAll(
+            {
+                assertEquals(
+                    "custom-config.xml <earlier/>",
+                    folders.probe,
+                    "files and content in /app/ncdiag/config/default",
+                )
+            },
+            {
+                assertContains(
+                    folders.log,
+                    "WARNING: failed to write /app/ncdiag/config/default/custom-config.xml. NC_DIAGNOSTIC_CUSTOM_CONFIG is not applied",
+                )
+            },
+        )
+    }
+
+    @Test
+    fun `a custom config write warns when the target path is a directory`() {
+        val folders = resolveFolders(
+            "mkdir -p /app/ncdiag /app/diag/config/default/custom-config.xml",
+            mapOf("NC_DIAGNOSTIC_CUSTOM_CONFIG" to "<profiler-configuration/>"),
+            probe = "find /app/ncdiag/config/default -mindepth 1 | sort",
+        )
+        assertAll(
+            {
+                assertEquals(
+                    "/app/ncdiag/config/default/custom-config.xml",
+                    folders.probe,
+                    "entries in /app/ncdiag/config/default",
+                )
+            },
+            {
+                assertContains(
+                    folders.log,
+                    "WARNING: failed to write /app/ncdiag/config/default/custom-config.xml. NC_DIAGNOSTIC_CUSTOM_CONFIG is not applied",
+                )
+            },
+        )
+    }
+
     @ParameterizedTest
     @CsvSource(
         "NC_DIAGNOSTIC_FOLDER, /app/ncdiag",
@@ -539,11 +636,30 @@ class DiagBootstrapTest {
         )
     }
 
+    @Test
+    fun `a dev mode update that installs a legacy diag-lib falls back to the install folder`() {
+        val folders = resolveFolders(
+            "mkdir /app/ncdiag\n" +
+                stubUpdate(unzipExitCode = 0, extraUnzip = """cp /fixtures/diag-lib-before-home-split.sh "${'$'}2/diag-lib.sh""""),
+            mapOf("NC_DIAGNOSTIC_MODE" to "dev"),
+        )
+        assertAll(
+            { assertEquals("dev", folders.mode, "NC_DIAGNOSTIC_MODE") },
+            { assertOneFolder(folders, "/app/diag") },
+            {
+                assertContains(
+                    folders.log,
+                    "WARNING: /app/diag/diag-lib.sh does not support a separate runtime folder. Using /app/diag as NC_DIAGNOSTIC_FOLDER instead of /app/ncdiag",
+                )
+            },
+        )
+    }
+
     /**
      * Returns commands that stub a successful download, and an `unzip` that writes `lib/agent.jar` holding `updated`
      * into its target folder and exits with [unzipExitCode].
      */
-    private fun stubUpdate(unzipExitCode: Int): String =
+    private fun stubUpdate(unzipExitCode: Int, extraUnzip: String = ""): String =
         // language=bash
         """
         printf '#!/bin/sh\ntouch /tmp/installer.zip\necho 200\n' > /usr/local/bin/curl
@@ -551,6 +667,7 @@ class DiagBootstrapTest {
         #!/bin/bash
         while [[ "${'$'}1" != -d && "${'$'}1" != -od ]]; do shift; done
         mkdir -p "${'$'}2/lib" && echo updated > "${'$'}2/lib/agent.jar"
+        $extraUnzip
         exit $unzipExitCode
         SH
         chmod +x /usr/local/bin/curl /usr/local/bin/unzip
@@ -600,6 +717,7 @@ class DiagBootstrapTest {
         runAsUid: Int? = null,
         probe: String = "true",
         tmpFs: String? = null,
+        tmpFsOptions: String = "rw",
     ): Folders {
         val runAs = if (runAsUid == null) "" else "setpriv --reuid=$runAsUid --regid=$runAsUid --clear-groups "
         val cmd =
@@ -623,7 +741,7 @@ class DiagBootstrapTest {
               echo "===PROBE=${'$'}(echo ${'$'}($probe))"
             '
             """.trimIndent()
-        val logs = bootstrapContainer(cmd, mapOf("DIAGNOSTIC_CENTER_DUMPS_ENABLED" to "false") + extraEnv, tmpFs)
+        val logs = bootstrapContainer(cmd, mapOf("DIAGNOSTIC_CENTER_DUMPS_ENABLED" to "false") + extraEnv, tmpFs, tmpFsOptions)
         fun value(name: String) =
             logs.lineSequence().firstOrNull { it.startsWith("===$name=") }?.substringAfter("===$name=")
                 ?: throw AssertionError("The bootstrap printed no $name.\n\n$logs")
@@ -672,7 +790,12 @@ class DiagBootstrapTest {
     }
 
     /** Runs [cmd] with the bootstrap scripts in `/app/diag` and returns the container log. */
-    private fun bootstrapContainer(cmd: String, env: Map<String, String>, tmpFs: String? = null): String {
+    private fun bootstrapContainer(
+        cmd: String,
+        env: Map<String, String>,
+        tmpFs: String? = null,
+        tmpFsOptions: String = "rw",
+    ): String {
         val bootstrapScript = File("scripts/diag-bootstrap.sh").absoluteFile
         val libScript = File("scripts/diag-lib.sh").absoluteFile
         val oldLibScript = File("src/test/resources/diag-lib-before-home-split.sh").absoluteFile
@@ -699,7 +822,7 @@ class DiagBootstrapTest {
             )
             .withCommand("bash", "-c", cmd)
             .withEnv(env)
-            .withTmpFs(if (tmpFs == null) emptyMap() else mapOf(tmpFs to "rw"))
+            .withTmpFs(if (tmpFs == null) emptyMap() else mapOf(tmpFs to tmpFsOptions))
             .use { container ->
                 container.start()
                 container.logs
@@ -724,5 +847,11 @@ class DiagBootstrapTest {
             fail<Nothing>("Marker $endMarker not found after $startMarker in container output:\n$logs")
         }
         return logs.substring(contentStart, end)
+    }
+
+    companion object {
+        // Larger than the 64 KiB tmpfs so writing fails partway with ENOSPC, and below Linux's 128 KiB env-var limit
+        private val oversizedCustomConfig =
+            "<profiler-configuration>" + "<!-- padding -->".repeat(5000) + "</profiler-configuration>"
     }
 }

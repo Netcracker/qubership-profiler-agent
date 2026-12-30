@@ -105,14 +105,17 @@ if [[ -z "${NC_DIAGNOSTIC_FOLDER}" ]]; then
   elif ! [[ -d /app/ncdiag && -w /app/ncdiag ]]; then
     write_esc_log "NC_DIAGNOSTIC_FOLDER is not set by image, and /app/ncdiag is not a writable folder. defaulting it to NC_DIAGNOSTIC_HOME ${NC_DIAGNOSTIC_HOME}"
     NC_DIAGNOSTIC_FOLDER="${NC_DIAGNOSTIC_HOME}"
-  elif ! grep -q NC_DIAGNOSTIC_HOME "${NC_DIAGNOSTIC_HOME}/diag-lib.sh" 2>/dev/null; then
-    # diag-lib.sh released before NC_DIAGNOSTIC_HOME expects the agent in NC_DIAGNOSTIC_FOLDER
-    write_esc_log "NC_DIAGNOSTIC_FOLDER is not set by image, and ${NC_DIAGNOSTIC_HOME}/diag-lib.sh does not support a separate runtime folder. defaulting it to NC_DIAGNOSTIC_HOME ${NC_DIAGNOSTIC_HOME}"
-    NC_DIAGNOSTIC_FOLDER="${NC_DIAGNOSTIC_HOME}"
   else
     write_esc_log "NC_DIAGNOSTIC_FOLDER is not set by image. defaulting it to /app/ncdiag"
     NC_DIAGNOSTIC_FOLDER=/app/ncdiag
   fi
+fi
+if [[ "${NC_DIAGNOSTIC_FOLDER}" != "${NC_DIAGNOSTIC_HOME}" && ! "${NC_DIAGNOSTIC_FOLDER}" -ef "${NC_DIAGNOSTIC_HOME}" ]] \
+  && [[ -f "${NC_DIAGNOSTIC_HOME}/diag-lib.sh" ]] \
+  && ! grep -q NC_DIAGNOSTIC_HOME "${NC_DIAGNOSTIC_HOME}/diag-lib.sh" 2>/dev/null; then
+  # diag-lib.sh released before NC_DIAGNOSTIC_HOME expects the agent in NC_DIAGNOSTIC_FOLDER
+  write_esc_log "WARNING: ${NC_DIAGNOSTIC_HOME}/diag-lib.sh does not support a separate runtime folder. Using ${NC_DIAGNOSTIC_HOME} as NC_DIAGNOSTIC_FOLDER instead of ${NC_DIAGNOSTIC_FOLDER}"
+  NC_DIAGNOSTIC_FOLDER="${NC_DIAGNOSTIC_HOME}"
 fi
 export NC_DIAGNOSTIC_FOLDER
 mkdir -p "${NC_DIAGNOSTIC_FOLDER}"
@@ -165,8 +168,13 @@ elif [ "true" = "${ZOOKEEPER_ENABLED}" ]; then
 fi
 
 if [[ -n "${NC_DIAGNOSTIC_CUSTOM_CONFIG}" ]]; then
-  if ! { echo "${NC_DIAGNOSTIC_CUSTOM_CONFIG}" > "${NC_DIAGNOSTIC_FOLDER}/config/default/custom-config.xml"; } 2>/dev/null; then
-    write_esc_log "WARNING: failed to write ${NC_DIAGNOSTIC_FOLDER}/config/default/custom-config.xml. NC_DIAGNOSTIC_CUSTOM_CONFIG is not applied"
+  # The agent loads every *.xml in config/default/. Writing to a .tmp sibling and renaming it avoids leaving truncated
+  # XML on failure, and rejecting a directory target prevents mv from moving the temp file inside it.
+  custom_config="${NC_DIAGNOSTIC_FOLDER}/config/default/custom-config.xml"
+  custom_config_tmp="${custom_config}.tmp"
+  if ! { [[ ! -d "${custom_config}" ]] && printf '%s\n' "${NC_DIAGNOSTIC_CUSTOM_CONFIG}" > "${custom_config_tmp}" && mv -f "${custom_config_tmp}" "${custom_config}"; } 2>/dev/null; then
+    rm -f "${custom_config_tmp}" 2>/dev/null || true
+    write_esc_log "WARNING: failed to write ${custom_config}. NC_DIAGNOSTIC_CUSTOM_CONFIG is not applied"
   fi
 elif [ -n "${config}" ] && [ "${NC_DIAGNOSTIC_MODE}" != "off" ] ; then
   "${NC_DIAGNOSTIC_HOME}"/diagtools "${config}" "${NC_DIAGNOSTIC_FOLDER}/properties" \
