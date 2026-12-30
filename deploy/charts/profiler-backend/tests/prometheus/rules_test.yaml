@@ -100,7 +100,45 @@ tests:
               summary: "A collector maintenance loop keeps failing"
               description: "The seal loop failed more than half of its passes over the last 15 minutes; the hot→cold handoff may be stalling."
 
+  # An upload loop on its default 30s interval that fails every pass.
+  - interval: 1m
+    input_series:
+      - series: "profiler_upload_passes_total"
+        values: "0+2x40"
+      - series: "profiler_upload_loop_errors_total"
+        values: "0+2x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ProfilerLoopErrors
+        exp_alerts:
+          - exp_labels:
+              loop: upload
+              severity: warning
+            exp_annotations:
+              summary: "A collector maintenance loop keeps failing"
+              description: "The upload loop failed more than half of its passes over the last 15 minutes; the hot→cold handoff may be stalling."
+
+  # A janitor loop on its default 30s interval that fails every pass.
+  - interval: 1m
+    input_series:
+      - series: "profiler_janitor_passes_total"
+        values: "0+2x40"
+      - series: "profiler_janitor_loop_errors_total"
+        values: "0+2x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ProfilerLoopErrors
+        exp_alerts:
+          - exp_labels:
+              loop: janitor
+              severity: warning
+            exp_annotations:
+              summary: "A collector maintenance loop keeps failing"
+              description: "The janitor loop failed more than half of its passes over the last 15 minutes; the hot→cold handoff may be stalling."
+
   # A healthy seal loop with one failed pass out of about 60 must never page.
+  # The failure at 3m is in the 15m window until 18m, so at 15m the ratio has
+  # been above zero for longer than the 10m for-window.
   - interval: 1m
     input_series:
       - series: "profiler_seal_passes_total"
@@ -108,12 +146,13 @@ tests:
       - series: "profiler_seal_loop_errors_total"
         values: "0 0 0 1 1x36"
     alert_rule_test:
-      - eval_time: 30m
+      - eval_time: 15m
         alertname: ProfilerLoopErrors
         exp_alerts: []
 
   # A janitor on a 5m interval runs three passes in the 15m window; one failed
-  # pass is a third of them and must not page.
+  # pass is a third of them and must not page. The failure at 11m is in the
+  # window until 26m, and the for-window has passed at 23m.
   - interval: 1m
     input_series:
       - series: "profiler_janitor_passes_total"
@@ -121,9 +160,73 @@ tests:
       - series: "profiler_janitor_loop_errors_total"
         values: "0x10 1x30"
     alert_rule_test:
-      - eval_time: 20m
+      - eval_time: 23m
         alertname: ProfilerLoopErrors
         exp_alerts: []
+
+  # Every pass fails on a 5m interval, the longest the rule supports. Each pass
+  # runs for a minute, so its start is scraped before its error.
+  - interval: 1m
+    input_series:
+      - series: "profiler_janitor_passes_total"
+        values: "0x4 1x4 2x4 3x4 4x4 5x4 6x4 7x4 8x4 9x4"
+      - series: "profiler_janitor_loop_errors_total"
+        values: "0x5 1x4 2x4 3x4 4x4 5x4 6x4 7x4 8x4 9x4"
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: ProfilerLoopErrors
+        exp_alerts:
+          - exp_labels:
+              loop: janitor
+              severity: warning
+            exp_annotations:
+              summary: "A collector maintenance loop keeps failing"
+              description: "The janitor loop failed more than half of its passes over the last 15 minutes; the hot→cold handoff may be stalling."
+      - eval_time: 36m
+        alertname: ProfilerLoopErrors
+        exp_alerts:
+          - exp_labels:
+              loop: janitor
+              severity: warning
+            exp_annotations:
+              summary: "A collector maintenance loop keeps failing"
+              description: "The janitor loop failed more than half of its passes over the last 15 minutes; the hot→cold handoff may be stalling."
+      - eval_time: 37m
+        alertname: ProfilerLoopErrors
+        exp_alerts:
+          - exp_labels:
+              loop: janitor
+              severity: warning
+            exp_annotations:
+              summary: "A collector maintenance loop keeps failing"
+              description: "The janitor loop failed more than half of its passes over the last 15 minutes; the hot→cold handoff may be stalling."
+      - eval_time: 38m
+        alertname: ProfilerLoopErrors
+        exp_alerts:
+          - exp_labels:
+              loop: janitor
+              severity: warning
+            exp_annotations:
+              summary: "A collector maintenance loop keeps failing"
+              description: "The janitor loop failed more than half of its passes over the last 15 minutes; the hot→cold handoff may be stalling."
+      - eval_time: 39m
+        alertname: ProfilerLoopErrors
+        exp_alerts:
+          - exp_labels:
+              loop: janitor
+              severity: warning
+            exp_annotations:
+              summary: "A collector maintenance loop keeps failing"
+              description: "The janitor loop failed more than half of its passes over the last 15 minutes; the hot→cold handoff may be stalling."
+      - eval_time: 40m
+        alertname: ProfilerLoopErrors
+        exp_alerts:
+          - exp_labels:
+              loop: janitor
+              severity: warning
+            exp_annotations:
+              summary: "A collector maintenance loop keeps failing"
+              description: "The janitor loop failed more than half of its passes over the last 15 minutes; the hot→cold handoff may be stalling."
 
   # Upload failures: 20 of every 100 PUTs fail, over the 10% line.
   - interval: 1m
@@ -145,7 +248,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: "S3 uploads are failing"
-              description: "More than 10% of S3 PUT attempts failed over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
 
   # Two failures in every 100 PUTs are background noise and must not page.
   - interval: 1m
@@ -171,14 +274,15 @@ tests:
         alertname: ProfilerUploadFailures
         exp_alerts: []
 
-  # An S3 outage: one PUT a minute, each hanging in the client timeout and
-  # failing. A slow trickle where every attempt fails still pages.
-  - interval: 1m
+  # S3 accepts connections and never answers: with one upload worker, a PUT
+  # fails every 2m, the default PROFILER_UPLOAD_PUT_TIMEOUT, and the next one
+  # starts. The alert stays on until S3 recovers.
+  - interval: 30s
     input_series:
       - series: 'profiler_upload_put_attempts_total{object="parquet"}'
-        values: "0+1x40"
+        values: "0 1x3 2x3 3x3 4x3 5x3 6x3 7x3 8x3 9x3 10x3 11x3 12x3 13x3 14x3 15x3"
       - series: 'profiler_upload_put_failures_total{object="parquet",reason="transient"}'
-        values: "0+1x40"
+        values: "0 0x3 1x3 2x3 3x3 4x3 5x3 6x3 7x3 8x3 9x3 10x3 11x3 12x3 13x3 14x3"
     alert_rule_test:
       - eval_time: 15m
         alertname: ProfilerUploadFailures
@@ -187,7 +291,175 @@ tests:
               severity: warning
             exp_annotations:
               summary: "S3 uploads are failing"
-              description: "More than 10% of S3 PUT attempts failed over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 20m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 25m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 29m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+
+  # The same outage with four upload workers in step.
+  - interval: 30s
+    input_series:
+      - series: 'profiler_upload_put_attempts_total{object="parquet"}'
+        values: "0 4x3 8x3 12x3 16x3 20x3 24x3 28x3 32x3 36x3 40x3 44x3 48x3 52x3 56x3 60x3"
+      - series: 'profiler_upload_put_failures_total{object="parquet",reason="transient"}'
+        values: "0 0x3 4x3 8x3 12x3 16x3 20x3 24x3 28x3 32x3 36x3 40x3 44x3 48x3 52x3 56x3"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 20m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 25m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 29m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+
+  # S3 refuses each PUT at once on a 5m upload interval, the longest the rule
+  # supports: the five attempts of a pass land between two scrapes.
+  - interval: 1m
+    input_series:
+      - series: 'profiler_upload_put_attempts_total{object="parquet"}'
+        values: "0x4 5x4 10x4 15x4 20x4 25x4 30x4 35x4 40x4"
+      - series: 'profiler_upload_put_failures_total{object="parquet",reason="transient"}'
+        values: "0x4 5x4 10x4 15x4 20x4 25x4 30x4 35x4 40x4"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 31m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 32m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 33m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 34m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      - eval_time: 35m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+
+  # Parquet PUTs succeed and most manifest PUTs fail: 15 of 110 PUTs is over the
+  # 10% line for both kinds together.
+  - interval: 1m
+    input_series:
+      - series: 'profiler_upload_put_attempts_total{object="parquet"}'
+        values: "0+90x40"
+      - series: 'profiler_upload_put_attempts_total{object="manifest"}'
+        values: "0+20x40"
+      - series: 'profiler_upload_put_failures_total{object="parquet",reason="transient"}'
+        values: "0x40"
+      - series: 'profiler_upload_put_failures_total{object="manifest",reason="transient"}'
+        values: "0+15x40"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ProfilerUploadFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 uploads are failing"
+              description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+
+  # S3 rejects every PUT with a 4xx: only ProfilerUploadRejected pages, because
+  # the rejected objects do not retry with backoff.
+  - interval: 1m
+    input_series:
+      - series: 'profiler_upload_put_attempts_total{object="parquet"}'
+        values: "0+10x40"
+      - series: 'profiler_upload_put_failures_total{object="parquet",reason="transient"}'
+        values: "0x40"
+      - series: 'profiler_upload_put_failures_total{object="parquet",reason="permanent"}'
+        values: "0+10x40"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ProfilerUploadFailures
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ProfilerUploadRejected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "S3 rejects uploads"
+              description: "S3 rejected a PUT with a 4xx error; the pass does not retry it. The object moves to upload-failed/ and is re-tested every PROFILER_QUARANTINE_RETEST_INTERVAL (1h by default); if the move fails, it stays pending. Check the S3 error in the collector log, then the credentials, the bucket, and its policy."
 
   # A single permanent rejection pages ProfilerUploadRejected.
   - interval: 1m
@@ -204,8 +476,8 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: "S3 rejects uploads permanently"
-              description: "S3 rejected a PUT with an error retrying cannot fix; the object went to upload-failed/. Check the bucket permissions and policy."
+              summary: "S3 rejects uploads"
+              description: "S3 rejected a PUT with a 4xx error; the pass does not retry it. The object moves to upload-failed/ and is re-tested every PROFILER_QUARANTINE_RETEST_INTERVAL (1h by default); if the move fails, it stays pending. Check the S3 error in the collector log, then the credentials, the bucket, and its policy."
 
   # Transient failures alone are not a rejection.
   - interval: 1m

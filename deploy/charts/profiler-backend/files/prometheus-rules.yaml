@@ -6,8 +6,9 @@ groups:
     rules:
       # A rejected parquet file pins its bucket and every newer bucket in the
       # hot tier (the contiguity barrier, 01 §8). The slow re-test (№2) and the
-      # age/size cap shrink the quarantine on their own, so a count that stays
-      # non-zero for 15m is one S3 keeps rejecting, and it needs a human.
+      # age/size cap shrink the quarantine on their own, but the re-test runs once
+      # per PROFILER_QUARANTINE_RETEST_INTERVAL (1h by default), so one rejection
+      # is enough to keep the count non-zero for 15m.
       - alert: ProfilerStuckQuarantine
         expr: sum by (kind) (profiler_hotstore_quarantine_objects) > 0
         for: 15m
@@ -60,22 +61,26 @@ groups:
         annotations:
           summary: "Collector is refusing agent data — the agent drops it"
           description: "The backpressure gate answered ACK_ERROR to agent RCV_DATA; the agent drops the refused window and reconnects, so this data is lost. Check S3 upload health and PROFILER_PENDING_UPLOAD_MAX_BYTES."
-      # The share of failed S3 PUTs, parquet bodies and manifests together.
-      # The counters move as each PUT starts and fails, so a pass stuck in a
-      # long S3 outage still shows up. With no attempts the ratio is NaN and
-      # the alert stays quiet.
+      # The share of S3 PUTs that failed transiently, parquet bodies and
+      # manifests together; ProfilerUploadRejected covers permanent rejections,
+      # which the pass does not retry. The counters move as each PUT starts and
+      # fails, and PROFILER_UPLOAD_PUT_TIMEOUT (2m by default) ends a PUT that S3
+      # never answers, so the 10m window holds failures throughout an outage. Keep
+      # that timeout and PROFILER_UPLOAD_CHECK_INTERVAL at 5m or less: near 10m
+      # the window can hold no attempt, and the NaN ratio resets the for-window.
+      # An idle uploader makes no attempts either, so it stays quiet.
       - alert: ProfilerUploadFailures
         expr: >-
-          sum without (object, reason) (rate(profiler_upload_put_failures_total[10m]))
+          sum without (object, reason) (rate(profiler_upload_put_failures_total{reason="transient"}[10m]))
             / sum without (object) (rate(profiler_upload_put_attempts_total[10m])) > 0.1
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "S3 uploads are failing"
-          description: "More than 10% of S3 PUT attempts failed over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
-      # A permanent rejection (a 4xx) does not heal by retrying: the object
-      # moves to upload-failed/ and waits for the slow re-test or a human.
+          description: "More than 10% of S3 PUT attempts failed with a retryable error over the last 10 minutes; pending parquet stays on the PV and retries with backoff."
+      # A permanent rejection is a 4xx other than 408 and 429. The pass does not
+      # retry it: the object moves to upload-failed/ until the slow re-test (№2).
       - alert: ProfilerUploadRejected
         expr: >-
           sum without (object, reason) (increase(profiler_upload_put_failures_total{reason="permanent"}[10m])) > 0
@@ -83,11 +88,15 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "S3 rejects uploads permanently"
-          description: "S3 rejected a PUT with an error retrying cannot fix; the object went to upload-failed/. Check the bucket permissions and policy."
+          summary: "S3 rejects uploads"
+          description: "S3 rejected a PUT with a 4xx error; the pass does not retry it. The object moves to upload-failed/ and is re-tested every PROFILER_QUARANTINE_RETEST_INTERVAL (1h by default); if the move fails, it stays pending. Check the S3 error in the collector log, then the credentials, the bucket, and its policy."
       # The share of failed passes per loop. A single failed pass is transient
       # (the loop retries on the next tick); a loop that fails more than half
-      # of its passes is wedged, whatever its check interval.
+      # of its passes is wedged. The rule supports check intervals up to 5m
+      # (PROFILER_SEAL_CHECK_INTERVAL, PROFILER_UPLOAD_CHECK_INTERVAL,
+      # PROFILER_JANITOR_CHECK_INTERVAL). A pass counts when it starts and its
+      # error when it ends, so from about 8m on the ratio of a loop that always
+      # fails drops to one error in two passes, which resets the for-window.
       - alert: ProfilerLoopErrors
         expr: >-
           (

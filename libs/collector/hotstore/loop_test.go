@@ -15,9 +15,9 @@ type noopObjectStore struct{}
 func (noopObjectStore) PutFile(context.Context, string, string) error  { return nil }
 func (noopObjectStore) PutBytes(context.Context, string, []byte) error { return nil }
 
-// runLoop starts loop with a 1 ms interval, waits until done reports true,
-// and stops the loop.
-func runLoop(t *testing.T, loop func(context.Context, time.Duration) error, done func() bool) {
+// runLoopUntil runs loop with a 1 ms interval until the counter called name
+// reaches want, then stops the loop and waits for it to return.
+func runLoopUntil(t *testing.T, loop func(context.Context, time.Duration) error, name string, counter func() int64, want int64) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	exited := make(chan struct{})
@@ -25,9 +25,17 @@ func runLoop(t *testing.T, loop func(context.Context, time.Duration) error, done
 		defer close(exited)
 		_ = loop(ctx, time.Millisecond)
 	}()
-	require.Eventually(t, done, 10*time.Second, time.Millisecond)
-	cancel()
-	<-exited
+	defer func() {
+		cancel()
+		<-exited
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for counter() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s = %d after 10s, want at least %d", name, counter(), want)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // TestLoopsCountPasses pins that each maintenance loop counts every pass it
@@ -39,38 +47,79 @@ func TestLoopsCountPasses(t *testing.T) {
 	defer func() { _ = store.Close() }()
 
 	t.Run("seal", func(t *testing.T) {
-		runLoop(t, store.RunSealLoop, func() bool { return store.SealPasses() >= 2 })
+		runLoopUntil(t, store.RunSealLoop, "SealPasses", store.SealPasses, 2)
 		assert.Zero(t, store.SealLoopErrors(), "SealLoopErrors")
 	})
 	t.Run("janitor", func(t *testing.T) {
-		runLoop(t, store.RunJanitorLoop, func() bool { return store.JanitorPasses() >= 2 })
+		runLoopUntil(t, store.RunJanitorLoop, "JanitorPasses", store.JanitorPasses, 2)
 		assert.Zero(t, store.JanitorLoopErrors(), "JanitorLoopErrors")
 	})
 	t.Run("upload", func(t *testing.T) {
 		u := NewUploader(store, noopObjectStore{})
-		runLoop(t, u.Run, func() bool { return u.Passes() >= 2 })
+		runLoopUntil(t, u.Run, "Passes", u.Passes, 2)
 		assert.Zero(t, u.LoopErrors(), "LoopErrors")
 	})
 }
 
-// TestLoopsCountFailedPasses is the negative control of TestLoopsCountPasses:
-// on a closed store every pass fails, and the errors advance with the passes.
-func TestLoopsCountFailedPasses(t *testing.T) {
+// TestLoopsCountEachFailedPassOnce runs the loops on a closed store, where
+// every pass fails. Stopping the loop may interrupt one pass before it counts
+// as an error, so the passes exceed the errors by at most one.
+func TestLoopsCountEachFailedPassOnce(t *testing.T) {
 	store, err := Open(Config{DataDir: t.TempDir()})
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 
+	assertPassesMatchErrors := func(t *testing.T, passes, errors int64) {
+		t.Helper()
+		assert.GreaterOrEqual(t, passes, errors, "passes against loop errors")
+		assert.LessOrEqual(t, passes-errors, int64(1), "%d passes minus %d loop errors", passes, errors)
+	}
 	t.Run("seal", func(t *testing.T) {
-		runLoop(t, store.RunSealLoop, func() bool { return store.SealLoopErrors() >= 2 })
-		assert.GreaterOrEqual(t, store.SealPasses(), store.SealLoopErrors(), "SealPasses against SealLoopErrors")
+		runLoopUntil(t, store.RunSealLoop, "SealLoopErrors", store.SealLoopErrors, 2)
+		assertPassesMatchErrors(t, store.SealPasses(), store.SealLoopErrors())
 	})
 	t.Run("janitor", func(t *testing.T) {
-		runLoop(t, store.RunJanitorLoop, func() bool { return store.JanitorLoopErrors() >= 2 })
-		assert.GreaterOrEqual(t, store.JanitorPasses(), store.JanitorLoopErrors(), "JanitorPasses against JanitorLoopErrors")
+		runLoopUntil(t, store.RunJanitorLoop, "JanitorLoopErrors", store.JanitorLoopErrors, 2)
+		assertPassesMatchErrors(t, store.JanitorPasses(), store.JanitorLoopErrors())
 	})
 	t.Run("upload", func(t *testing.T) {
 		u := NewUploader(store, noopObjectStore{})
-		runLoop(t, u.Run, func() bool { return u.LoopErrors() >= 2 })
-		assert.GreaterOrEqual(t, u.Passes(), u.LoopErrors(), "Passes against LoopErrors")
+		runLoopUntil(t, u.Run, "LoopErrors", u.LoopErrors, 2)
+		assertPassesMatchErrors(t, u.Passes(), u.LoopErrors())
 	})
+}
+
+// TestLoopsCountPassAtStart holds store.mu, which the seal and the janitor pass
+// take before they end, so the counter can move only when a pass starts.
+// TestPutCountersAreLiveDuringPass covers the upload loop.
+func TestLoopsCountPassAtStart(t *testing.T) {
+	store, err := Open(Config{DataDir: t.TempDir()})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+
+	for _, tc := range []struct {
+		name   string
+		loop   func(context.Context, time.Duration) error
+		passes func() int64
+	}{
+		{"seal", store.RunSealLoop, store.SealPasses},
+		{"janitor", store.RunJanitorLoop, store.JanitorPasses},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			exited := make(chan struct{})
+			store.mu.Lock()
+			go func() {
+				defer close(exited)
+				_ = tc.loop(ctx, time.Millisecond)
+			}()
+			defer func() {
+				cancel()
+				store.mu.Unlock()
+				<-exited
+			}()
+			require.Eventually(t, func() bool { return tc.passes() == 1 }, 10*time.Second, time.Millisecond,
+				"no pass counted while the first pass is still running")
+		})
+	}
 }

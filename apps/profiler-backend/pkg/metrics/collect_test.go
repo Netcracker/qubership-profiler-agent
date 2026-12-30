@@ -1,10 +1,13 @@
 package metrics
 
 import (
-	"sort"
+	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol/data"
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/hotstore"
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/ingest"
 	"github.com/Netcracker/qubership-profiler-backend/libs/maintain"
@@ -99,38 +102,160 @@ func TestRegisterCollectPutSeriesMaterialized(t *testing.T) {
 
 	reg := NewRegistry()
 	RegisterCollect(reg, store, hotstore.NewUploader(store, nil))
-	families, err := reg.Gather()
-	require.NoError(t, err)
-	// seriesByLabels maps each series of the named family to its value, keyed
-	// by its labels rendered as sorted name=value pairs joined by commas.
-	seriesByLabels := func(name string) map[string]float64 {
-		out := map[string]float64{}
-		for _, mf := range families {
-			if mf.GetName() != name {
-				continue
-			}
-			for _, m := range mf.GetMetric() {
-				pairs := make([]string, 0, len(m.GetLabel()))
-				for _, lp := range m.GetLabel() {
-					pairs = append(pairs, lp.GetName()+"="+lp.GetValue())
-				}
-				sort.Strings(pairs)
-				out[strings.Join(pairs, ",")] = m.GetCounter().GetValue()
-			}
-		}
-		return out
-	}
 
 	assert.Equal(t, map[string]float64{
-		"object=manifest": 0,
-		"object=parquet":  0,
-	}, seriesByLabels("profiler_upload_put_attempts_total"))
-	assert.Equal(t, map[string]float64{
-		"object=manifest,reason=permanent": 0,
-		"object=manifest,reason=transient": 0,
-		"object=parquet,reason=permanent":  0,
-		"object=parquet,reason=transient":  0,
-	}, seriesByLabels("profiler_upload_put_failures_total"))
+		"profiler_upload_put_attempts_total{object=manifest}":                  0,
+		"profiler_upload_put_attempts_total{object=parquet}":                   0,
+		"profiler_upload_put_failures_total{object=manifest,reason=permanent}": 0,
+		"profiler_upload_put_failures_total{object=manifest,reason=transient}": 0,
+		"profiler_upload_put_failures_total{object=parquet,reason=permanent}":  0,
+		"profiler_upload_put_failures_total{object=parquet,reason=transient}":  0,
+	}, putSeries(gatherValues(t, reg)))
+}
+
+// putSeries keeps the PUT attempt and failure series of values.
+func putSeries(values map[string]float64) map[string]float64 {
+	out := map[string]float64{}
+	for name, value := range values {
+		if strings.HasPrefix(name, "profiler_upload_put_") {
+			out[name] = value
+		}
+	}
+	return out
+}
+
+// scriptedStore fails the PUTs of each object kind with the errors queued for
+// it, one per call, and accepts every PUT after them.
+type scriptedStore struct {
+	parquet, manifest []error
+}
+
+func (s *scriptedStore) PutFile(context.Context, string, string) error  { return next(&s.parquet) }
+func (s *scriptedStore) PutBytes(context.Context, string, []byte) error { return next(&s.manifest) }
+
+func next(queue *[]error) error {
+	if len(*queue) == 0 {
+		return nil
+	}
+	err := (*queue)[0]
+	*queue = (*queue)[1:]
+	return err
+}
+
+// sealOneCall writes one call and seals it, so the next upload pass has one
+// parquet body and one manifest to PUT.
+func sealOneCall(t *testing.T, store *hotstore.Store) {
+	t.Helper()
+	pr, err := store.OpenPodRestart(hotstore.PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod", RestartTimeMs: 1_000})
+	require.NoError(t, err)
+	require.NoError(t, pr.AppendCall(1_700_000_000_000, data.Call{ThreadName: "main", Duration: 10, TraceFileIndex: 1}))
+	sealed, err := store.SealDue(context.Background(), time.Now().UnixMilli())
+	require.NoError(t, err)
+	require.Positive(t, sealed, "SealDue files")
+}
+
+// TestRegisterCollectPutSeriesCarryCounters pins which series each PUT outcome
+// moves. The counts differ, so a series that reads another kind or reason
+// shows up.
+func TestRegisterCollectPutSeriesCarryCounters(t *testing.T) {
+	transient, permanent := errors.New("503"), &hotstore.PermanentUploadError{Err: errors.New("403")}
+	for _, tc := range []struct {
+		name  string
+		store *scriptedStore
+		want  map[string]float64
+	}{
+		{
+			name:  "parquet retried four times, manifest rejected after two retries",
+			store: &scriptedStore{parquet: []error{transient, transient, transient, transient}, manifest: []error{transient, transient, permanent}},
+			want: map[string]float64{
+				"profiler_upload_put_attempts_total{object=parquet}":                   5,
+				"profiler_upload_put_attempts_total{object=manifest}":                  3,
+				"profiler_upload_put_failures_total{object=parquet,reason=transient}":  4,
+				"profiler_upload_put_failures_total{object=parquet,reason=permanent}":  0,
+				"profiler_upload_put_failures_total{object=manifest,reason=transient}": 2,
+				"profiler_upload_put_failures_total{object=manifest,reason=permanent}": 1,
+			},
+		},
+		{
+			name:  "parquet rejected at once",
+			store: &scriptedStore{parquet: []error{permanent}},
+			want: map[string]float64{
+				"profiler_upload_put_attempts_total{object=parquet}":                   1,
+				"profiler_upload_put_attempts_total{object=manifest}":                  0,
+				"profiler_upload_put_failures_total{object=parquet,reason=transient}":  0,
+				"profiler_upload_put_failures_total{object=parquet,reason=permanent}":  1,
+				"profiler_upload_put_failures_total{object=manifest,reason=transient}": 0,
+				"profiler_upload_put_failures_total{object=manifest,reason=permanent}": 0,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir(), UploadRetryBaseDelay: time.Millisecond})
+			require.NoError(t, err)
+			defer func() { _ = store.Close() }()
+			sealOneCall(t, store)
+			uploader := hotstore.NewUploader(store, tc.store)
+			_, err = uploader.Pass(context.Background())
+			require.NoError(t, err)
+
+			reg := NewRegistry()
+			RegisterCollect(reg, store, uploader)
+			values := gatherValues(t, reg)
+			assert.Equal(t, tc.want, putSeries(values))
+			assert.Equal(t, float64(store.SealCountersSnapshot().WalBytesRead), values["profiler_seal_wal_bytes_read_total"])
+			assert.Positive(t, values["profiler_seal_wal_bytes_read_total"])
+		})
+	}
+}
+
+// TestRegisterCollectPassSeriesCarryCounters runs one loop at a time and pins
+// that only the series of that loop moves.
+func TestRegisterCollectPassSeriesCarryCounters(t *testing.T) {
+	const seal, upload, janitor = "profiler_seal_passes_total", "profiler_upload_passes_total", "profiler_janitor_passes_total"
+	for _, tc := range []struct {
+		series string
+		run    func(*hotstore.Store, *hotstore.Uploader) func(context.Context, time.Duration) error
+	}{
+		{seal, func(s *hotstore.Store, _ *hotstore.Uploader) func(context.Context, time.Duration) error {
+			return s.RunSealLoop
+		}},
+		{upload, func(_ *hotstore.Store, u *hotstore.Uploader) func(context.Context, time.Duration) error { return u.Run }},
+		{janitor, func(s *hotstore.Store, _ *hotstore.Uploader) func(context.Context, time.Duration) error {
+			return s.RunJanitorLoop
+		}},
+	} {
+		t.Run(tc.series, func(t *testing.T) {
+			store, err := hotstore.Open(hotstore.Config{DataDir: t.TempDir()})
+			require.NoError(t, err)
+			defer func() { _ = store.Close() }()
+			uploader := hotstore.NewUploader(store, &scriptedStore{})
+			reg := NewRegistry()
+			RegisterCollect(reg, store, uploader)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			exited := make(chan struct{})
+			go func() {
+				defer close(exited)
+				_ = tc.run(store, uploader)(ctx, time.Millisecond)
+			}()
+			defer func() {
+				cancel()
+				<-exited
+			}()
+			require.Eventually(t, func() bool {
+				return store.SealPasses()+uploader.Passes()+store.JanitorPasses() >= 1
+			}, 10*time.Second, time.Millisecond, "the loop counted no pass")
+
+			values := gatherValues(t, reg)
+			for _, series := range []string{seal, upload, janitor} {
+				if series == tc.series {
+					assert.Positive(t, values[series], series)
+				} else {
+					assert.Zero(t, values[series], series)
+				}
+			}
+		})
+	}
 }
 
 // TestRegisterIngestSeries pins the ingest metric names, including the
