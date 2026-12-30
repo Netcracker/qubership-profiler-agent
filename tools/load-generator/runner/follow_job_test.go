@@ -56,12 +56,12 @@ case "$*" in
   *"logs "*)
     if [ ! -f "$STATE/log1" ]; then
       touch "$STATE/log1"
-      echo "line-before-drop"
+      echo "2026-01-01T00:00:05.123456789Z line-before-drop"
       exit 1
     fi
     case "$*" in
-      *"--since-time="*) echo "line-after-reattach" ;;
-      *) echo "MISSING-SINCE-TIME" ;;
+      *"--since-time=2026-01-01T00:00:05.123456789Z"*) echo "2026-01-01T00:00:06.000000000Z line-after-reattach" ;;
+      *) echo "WRONG-SINCE-TIME: $*" ;;
     esac
     ;;
   *"get job/"*)
@@ -82,7 +82,8 @@ esac
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "line-before-drop")
 		assert.Contains(t, out, "line-after-reattach")
-		assert.NotContains(t, out, "MISSING-SINCE-TIME")
+		assert.NotContains(t, out, "2026-01-01T00:00:05.123456789Z", "timestamp prefix should be stripped from echoed output")
+		assert.NotContains(t, out, "WRONG-SINCE-TIME")
 	})
 
 	t.Run("does not advance since-time when a reconnect fails before streaming", func(t *testing.T) {

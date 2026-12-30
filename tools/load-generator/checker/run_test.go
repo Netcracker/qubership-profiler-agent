@@ -181,6 +181,38 @@ func TestRunExcludesShutdownCancelledPollsFromGapAccounting(t *testing.T) {
 			assert.Equal(t, srv.URL, rec.subject, "only the metrics target should latch, not the cancelled s3 source")
 		}
 	})
+
+	t.Run("completed first target evaluates even when second target is cancelled on same tick", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		t.Cleanup(srv1.Close)
+
+		var calls2 atomic.Int32
+		srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls2.Add(1) >= 4 {
+				cancel()
+				<-r.Context().Done()
+				return
+			}
+			_, _ = w.Write([]byte("up 1\n"))
+		}))
+		t.Cleanup(srv2.Close)
+
+		st := &state{metrics: newHistory(0, time.Minute), gaps: newGapTracker(0)}
+		invs := allInvariants(invariantConfig{maxScrapeGap: 3})
+		l := newLatch()
+
+		run(ctx, runConfig{
+			targets:  []string{srv1.URL, srv2.URL},
+			interval: 5 * time.Millisecond,
+		}, st, invs, l)
+		require.Equal(t, 1, l.unexpectedLen(), "first target's 4th completed miss must latch even when second target is cancelled")
+		for _, rec := range l.recs {
+			assert.Equal(t, srv1.URL, rec.subject, "only the first target should latch, not the cancelled second target")
+		}
+	})
 }
 
 type cancelOnCallLister struct {

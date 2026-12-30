@@ -19,6 +19,13 @@ var envSecretKeys = map[string]bool{
 	"ARTIFACTS_S3_SECRET_KEY": true,
 }
 
+var envSecretKeyList = []string{
+	"S3_ACCESS_KEY",
+	"S3_SECRET_KEY",
+	"ARTIFACTS_S3_ACCESS_KEY",
+	"ARTIFACTS_S3_SECRET_KEY",
+}
+
 // sanitizeValuesSnapshot removes plaintext S3 credentials from a single-document
 // Helm values YAML snapshot before it enters the load-run ConfigMap or run
 // artifacts. Non-secret fields such as existingSecret, mountPath, endpoint,
@@ -50,17 +57,17 @@ func sanitizeValuesSnapshot(raw []byte) ([]byte, error) {
 		return raw, nil
 	}
 
-	if auth := yamlMapLookup(root, "s3", "auth"); auth != nil {
+	for _, auth := range yamlMapLookupAll(root, "s3", "auth") {
 		yamlMapDelete(auth, "accessKey", "secretKey")
 	}
-	if creds := yamlMapLookup(root, "seaweedfs", "s3", "credentials"); creds != nil {
-		for i := 0; i+1 < len(creds.Content); i += 2 {
-			if role := resolveAlias(creds.Content[i+1]); role != nil && role.Kind == yaml.MappingNode {
-				yamlMapDelete(role, "accessKey", "secretKey")
+	for _, creds := range yamlMapLookupAll(root, "seaweedfs", "s3", "credentials") {
+		walkMergedMapEntries(creds, map[*yaml.Node]bool{}, func(val *yaml.Node) {
+			if val != nil && val.Kind == yaml.MappingNode {
+				yamlMapDelete(val, "accessKey", "secretKey")
 			}
-		}
+		})
 	}
-	if minio := yamlMapLookup(root, "minio"); minio != nil {
+	for _, minio := range yamlMapLookupAll(root, "minio") {
 		yamlMapDelete(minio, "rootUser", "rootPassword")
 	}
 	stripEnvSecrets(root, map[*yaml.Node]bool{})
@@ -84,25 +91,87 @@ func resolveAlias(n *yaml.Node) *yaml.Node {
 	return n
 }
 
-func yamlMapLookup(n *yaml.Node, keys ...string) *yaml.Node {
-	cur := resolveAlias(n)
-	for _, k := range keys {
-		if cur == nil || cur.Kind != yaml.MappingNode {
-			return nil
+// mergedMaps returns any mapping nodes merged into m via YAML `<<` keys.
+func mergedMaps(m *yaml.Node) []*yaml.Node {
+	var out []*yaml.Node
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value != "<<" {
+			continue
 		}
-		var next *yaml.Node
-		for i := 0; i+1 < len(cur.Content); i += 2 {
-			if cur.Content[i].Value == k {
-				next = resolveAlias(cur.Content[i+1])
-				break
+		v := resolveAlias(m.Content[i+1])
+		if v == nil {
+			continue
+		}
+		switch v.Kind {
+		case yaml.MappingNode:
+			out = append(out, v)
+		case yaml.SequenceNode:
+			for _, item := range v.Content {
+				if sub := resolveAlias(item); sub != nil && sub.Kind == yaml.MappingNode {
+					out = append(out, sub)
+				}
 			}
 		}
-		cur = next
 	}
-	if cur == nil || cur.Kind != yaml.MappingNode {
+	return out
+}
+
+func walkMergedMapEntries(m *yaml.Node, visited map[*yaml.Node]bool, fn func(*yaml.Node)) {
+	m = resolveAlias(m)
+	if m == nil || m.Kind != yaml.MappingNode || visited[m] {
+		return
+	}
+	visited[m] = true
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == "<<" {
+			continue
+		}
+		fn(resolveAlias(m.Content[i+1]))
+	}
+	for _, sub := range mergedMaps(m) {
+		walkMergedMapEntries(sub, visited, fn)
+	}
+}
+
+// yamlMapLookupAll returns every mapping node reachable along keys, following
+// aliases and YAML `<<` merge keys.
+func yamlMapLookupAll(n *yaml.Node, keys ...string) []*yaml.Node {
+	root := resolveAlias(n)
+	if root == nil || root.Kind != yaml.MappingNode {
 		return nil
 	}
+	cur := []*yaml.Node{root}
+	for _, k := range keys {
+		var next []*yaml.Node
+		seen := map[*yaml.Node]bool{}
+		for _, m := range cur {
+			collectMapKey(m, k, map[*yaml.Node]bool{}, seen, &next)
+		}
+		cur = next
+		if len(cur) == 0 {
+			return nil
+		}
+	}
 	return cur
+}
+
+func collectMapKey(m *yaml.Node, key string, visited, seen map[*yaml.Node]bool, out *[]*yaml.Node) {
+	m = resolveAlias(m)
+	if m == nil || m.Kind != yaml.MappingNode || visited[m] {
+		return
+	}
+	visited[m] = true
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			if sub := resolveAlias(m.Content[i+1]); sub != nil && sub.Kind == yaml.MappingNode && !seen[sub] {
+				seen[sub] = true
+				*out = append(*out, sub)
+			}
+		}
+	}
+	for _, sub := range mergedMaps(m) {
+		collectMapKey(sub, key, visited, seen, out)
+	}
 }
 
 func yamlMapDelete(m *yaml.Node, keys ...string) {
@@ -110,6 +179,15 @@ func yamlMapDelete(m *yaml.Node, keys ...string) {
 	for _, k := range keys {
 		drop[k] = true
 	}
+	yamlMapDeleteVisited(m, drop, map[*yaml.Node]bool{})
+}
+
+func yamlMapDeleteVisited(m *yaml.Node, drop map[string]bool, visited map[*yaml.Node]bool) {
+	m = resolveAlias(m)
+	if m == nil || m.Kind != yaml.MappingNode || visited[m] {
+		return
+	}
+	visited[m] = true
 	kept := m.Content[:0]
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if drop[m.Content[i].Value] {
@@ -118,6 +196,9 @@ func yamlMapDelete(m *yaml.Node, keys ...string) {
 		kept = append(kept, m.Content[i], m.Content[i+1])
 	}
 	m.Content = kept
+	for _, sub := range mergedMaps(m) {
+		yamlMapDeleteVisited(sub, drop, visited)
+	}
 }
 
 func stripEnvSecrets(n *yaml.Node, visited map[*yaml.Node]bool) {
@@ -133,19 +214,13 @@ func stripEnvSecrets(n *yaml.Node, visited map[*yaml.Node]bool) {
 			if (k == "env" || k == "extraEnv") && v != nil {
 				switch v.Kind {
 				case yaml.MappingNode:
-					kept := v.Content[:0]
-					for j := 0; j+1 < len(v.Content); j += 2 {
-						if envSecretKeys[v.Content[j].Value] {
-							continue
-						}
-						kept = append(kept, v.Content[j], v.Content[j+1])
-					}
-					v.Content = kept
+					yamlMapDelete(v, envSecretKeyList...)
 				case yaml.SequenceNode:
 					kept := v.Content[:0]
 					for _, item := range v.Content {
 						m := resolveAlias(item)
 						if m != nil && m.Kind == yaml.MappingNode && isInlineSecretEnvItem(m) {
+							yamlMapDelete(m, "value")
 							continue
 						}
 						kept = append(kept, item)
@@ -165,19 +240,35 @@ func stripEnvSecrets(n *yaml.Node, visited map[*yaml.Node]bool) {
 	}
 }
 
-func isInlineSecretEnvItem(m *yaml.Node) bool {
-	var name string
-	hasValue := false
+func yamlScalarLookup(m *yaml.Node, key string, visited map[*yaml.Node]bool) (string, bool) {
+	m = resolveAlias(m)
+	if m == nil || m.Kind != yaml.MappingNode || visited[m] {
+		return "", false
+	}
+	visited[m] = true
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		k, v := m.Content[i].Value, resolveAlias(m.Content[i+1])
-		if k == "name" && v != nil {
-			name = v.Value
-		}
-		if k == "value" && v != nil && v.Value != "" {
-			hasValue = true
+		if m.Content[i].Value == key {
+			if v := resolveAlias(m.Content[i+1]); v != nil && v.Kind == yaml.ScalarNode {
+				return v.Value, true
+			}
+			return "", false
 		}
 	}
-	return envSecretKeys[name] && hasValue
+	for _, sub := range mergedMaps(m) {
+		if val, ok := yamlScalarLookup(sub, key, visited); ok {
+			return val, true
+		}
+	}
+	return "", false
+}
+
+func isInlineSecretEnvItem(m *yaml.Node) bool {
+	name, ok := yamlScalarLookup(m, "name", map[*yaml.Node]bool{})
+	if !ok || !envSecretKeys[name] {
+		return false
+	}
+	val, ok := yamlScalarLookup(m, "value", map[*yaml.Node]bool{})
+	return ok && val != ""
 }
 
 // runSanitizeValues is `runner sanitize-values`: it reads a Helm values YAML

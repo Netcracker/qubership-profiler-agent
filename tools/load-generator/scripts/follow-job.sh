@@ -37,20 +37,32 @@ while :; do
 done
 
 # logs -f ends when the container exits OR when the stream drops (for example
-# on a VPN reconnect during a 24 h soak). Record the timestamp of the last line
-# actually received so a stalled or failed reconnect never advances the cursor
-# past unseen output.
+# on a VPN reconnect during a 24 h soak). Request Kubernetes log timestamps and
+# resume from the last received line's server timestamp so delayed delivery,
+# buffered replay, clock skew, or a failed reconnect never skips unseen output.
 tsfile=$(mktemp)
 trap 'rm -f "${tsfile}"' EXIT
 since=""
 while :; do
     if [ -n "${since}" ]; then
-        k logs -f "--since-time=${since}" "job/${job}"
+        k logs -f --timestamps "--since-time=${since}" "job/${job}"
     else
-        k logs -f "job/${job}"
+        k logs -f --timestamps "job/${job}"
     fi | while IFS= read -r line || [ -n "${line}" ]; do
-        printf '%s\n' "${line}"
-        date -u +%Y-%m-%dT%H:%M:%SZ > "${tsfile}"
+        ts=${line%% *}
+        case "${ts}" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*)
+            printf '%s\n' "${ts}" > "${tsfile}"
+            if [ "${ts}" = "${line}" ]; then
+                printf '\n'
+            else
+                printf '%s\n' "${line#* }"
+            fi
+            ;;
+        *)
+            printf '%s\n' "${line}"
+            ;;
+        esac
     done || true
     if [ -s "${tsfile}" ]; then
         since=$(cat "${tsfile}")

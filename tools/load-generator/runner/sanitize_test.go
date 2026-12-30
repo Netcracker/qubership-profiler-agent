@@ -113,6 +113,44 @@ collector:
 	assert.Contains(t, got, "S3_SECRET_KEY_FILE")
 }
 
+func TestSanitizeValuesSnapshotStripsMergeKeys(t *testing.T) {
+	input := `
+sharedAuth: &auth
+  accessKey: MERGE-ACCESS
+  secretKey: MERGE-SECRET
+extraAuth: &auth2
+  secretKey: MERGE-SECRET-2
+baseEnv: &e
+  S3_SECRET_KEY: MERGE-ENV-LEAK
+  KEEP_VAR: ok
+baseItem: &bi
+  name: ARTIFACTS_S3_SECRET_KEY
+  value: MERGE-LIST-LEAK
+s3:
+  auth:
+    <<: [*auth, *auth2]
+    existingSecret: my-sec
+collector:
+  env:
+    <<: *e
+    FOO: bar
+  extraEnv:
+    - <<: *bi
+    - name: S3_SECRET_KEY_FILE
+      value: /etc/profiler/s3/secret-key
+`
+	gotBytes, err := sanitizeValuesSnapshot([]byte(input))
+	require.NoError(t, err)
+	got := string(gotBytes)
+	for _, secret := range []string{"MERGE-ACCESS", "MERGE-SECRET", "MERGE-SECRET-2", "MERGE-ENV-LEAK", "MERGE-LIST-LEAK"} {
+		assert.NotContains(t, got, secret)
+	}
+	assert.Contains(t, got, "existingSecret: my-sec")
+	assert.Contains(t, got, "KEEP_VAR: ok")
+	assert.Contains(t, got, "FOO: bar")
+	assert.Contains(t, got, "S3_SECRET_KEY_FILE")
+}
+
 func TestNewArtifactsSanitizesHelmValuesSnapshot(t *testing.T) {
 	snapPath := filepath.Join(t.TempDir(), "raw-values.yaml")
 	require.NoError(t, os.WriteFile(snapPath, []byte(`

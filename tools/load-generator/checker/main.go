@@ -253,27 +253,25 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 		}
 		now := time.Now()
 		pastWarmup := now.Sub(started) >= cfg.warmup
-		completed := false
 
-		s, errs := scrapeAll(ctx, cfg.targets)
-		if ctx.Err() != nil {
-			return
-		}
-		completed = true
+		s, completedTargets, errs := scrapeAll(ctx, cfg.targets)
 		for _, err := range errs {
 			fmt.Printf("%s scrape: %v\n", now.Format(time.RFC3339), err)
 		}
-		for _, target := range cfg.targets {
-			target = strings.TrimSpace(target)
+		for _, target := range completedTargets {
 			_, ok := s.targets[target]
 			st.gaps.observe(target, ok)
 		}
-		st.metrics.append(s)
+		observed := len(completedTargets) > 0
+		if observed {
+			st.metrics.append(s)
+		}
 
 		if ctx.Err() == nil && cfg.lister != nil && now.Sub(lastS3) >= cfg.s3Interval {
 			lastS3 = now
 			objects, err := cfg.lister.List(ctx)
 			if ctx.Err() == nil {
+				observed = true
 				st.gaps.observe("s3", err == nil)
 				if err != nil {
 					fmt.Printf("%s s3 list: %v\n", now.Format(time.RFC3339), err)
@@ -288,6 +286,7 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 		if ctx.Err() == nil && st.api != nil {
 			err := st.api.poll(ctx, now, pastWarmup)
 			if ctx.Err() == nil {
+				observed = true
 				st.gaps.observe("query-api", err == nil)
 				if err != nil {
 					fmt.Printf("%s query probe: %v\n", now.Format(time.RFC3339), err)
@@ -298,6 +297,7 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 		if ctx.Err() == nil && cfg.pods != nil {
 			pods, err := cfg.pods.list(ctx)
 			if ctx.Err() == nil {
+				observed = true
 				st.gaps.observe("kubernetes", err == nil)
 				if err != nil {
 					fmt.Printf("%s pod list: %v\n", now.Format(time.RFC3339), err)
@@ -312,7 +312,7 @@ func run(ctx context.Context, cfg runConfig, st *state, invariants []invariant, 
 		// and findings still match by their own observation times. Evaluate
 		// any sources that completed before shutdown so a late SIGINT never
 		// hides a genuine failure from earlier in the tick.
-		if completed {
+		if observed {
 			if st.faults != nil {
 				if err := st.faults.reload(); err != nil {
 					fmt.Printf("%s faults log: %v\n", time.Now().Format(time.RFC3339), err)

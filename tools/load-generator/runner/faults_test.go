@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -780,5 +781,47 @@ func TestStaleRunSkipsFaultRevertAndRegistryWriteAfterTakeover(t *testing.T) {
 			ids = append(ids, e.FaultID)
 		}
 		assert.Contains(t, ids, "successor-fault", "post-revert ownership check must preserve successor registry entry")
+	})
+
+	t.Run("revertStaleFaultsLocked aborts before mutating stand after takeover", func(t *testing.T) {
+		ctx := context.Background()
+		st := fakeStand()
+		// Seed a StatefulSet scaled to 0 and a stale registry entry.
+		zero := int32(0)
+		_, err := st.client.AppsV1().StatefulSets(st.namespace).Create(ctx, &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "minio"},
+			Spec:       appsv1.StatefulSetSpec{Replicas: &zero},
+		}, metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		reg, err := openFaultRegistry(ctx, st, "old-run")
+		require.NoError(t, err)
+		require.NoError(t, reg.add(registryEntry{
+			FaultID: "s3-outage", Action: "scale",
+			Target: FaultTarget{Namespace: st.namespace, Kind: "statefulset", Name: "minio"}, PriorReplicas: 1,
+		}))
+
+		lockA, err := acquireStandLock(ctx, st, "run-a")
+		require.NoError(t, err)
+		defer lockA.release()
+
+		// Another runner takes over the Lease before revertStaleFaultsLocked runs.
+		cur, err := st.client.CoordinationV1().Leases(st.namespace).Get(ctx, leaseName, metav1.GetOptions{})
+		require.NoError(t, err)
+		cur.Spec = leaseSpec("run-b/attempt2", time.Now(), time.Now())
+		_, err = st.client.CoordinationV1().Leases(st.namespace).Update(ctx, cur, metav1.UpdateOptions{})
+		require.NoError(t, err)
+
+		reverted, err := revertStaleFaultsLocked(ctx, st, lockA, "")
+		require.ErrorContains(t, err, "lost stand ownership")
+		assert.Equal(t, 0, reverted)
+
+		// Target must remain untouched and registry entry preserved for run-b.
+		ss, err := st.client.AppsV1().StatefulSets(st.namespace).Get(ctx, "minio", metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, int32(0), *ss.Spec.Replicas)
+		regAfter, err := openFaultRegistry(ctx, st, "old-run")
+		require.NoError(t, err)
+		assert.Len(t, regAfter.entries(), 1)
 	})
 }
