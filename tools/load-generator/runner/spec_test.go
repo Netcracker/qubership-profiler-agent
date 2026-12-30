@@ -140,18 +140,34 @@ rampp: {}
 	}
 }
 
-// minioLabelRefs matches a label name where a PromQL query or a Grafana
-// legend names one: inside a grouping clause, as a selector matcher, or as
-// a legend template.
-var minioLabelRefs = []*regexp.Regexp{
-	regexp.MustCompile(`\bby\s*\(([^)]*)\)`),
-	regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)\s*(?:=~|!~|!=|=)\s*\\?"`),
-	regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`),
-}
+var (
+	minioGroupingRef = regexp.MustCompile(`\b(?:by|without)\s*\(([^)]*)\)`)
+	minioMatcherRef  = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*\\?"([^"\\]*)`)
+	minioLegendRef   = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 
-// Every label that names an S3 operation on a cdt_minio_* series is spelled
-// [s3.OperationLabel]; any other spelling groups every operation into one
-// series or matches nothing. A legend line is checked with the query line
+	// allowedMinioLabels lists every label a cdt_minio_* query in the load-test
+	// specs and dashboards may reference: the metric's own operation label, the
+	// histogram bucket bound, and the Kubernetes scrape labels used here.
+	allowedMinioLabels = map[string]bool{
+		s3.OperationLabel: true,
+		"le":              true,
+		"namespace":       true,
+		"pod":             true,
+	}
+
+	validMinioOperations = map[string]bool{
+		s3.OperationGet:        true,
+		s3.OperationList:       true,
+		s3.OperationPut:        true,
+		s3.OperationRemove:     true,
+		s3.OperationRemoveMany: true,
+	}
+)
+
+// Every label referenced on a cdt_minio_* query in the load-test specs and
+// dashboards must be a label those series carry (with operations spelled
+// [s3.OperationLabel]), and every operation matcher value must be one of the
+// exported operation constants. A legend line is checked with the query line
 // above it, since the legend names the label the query grouped by.
 func TestMinioQueriesUseMetricLabel(t *testing.T) {
 	var files []string
@@ -176,27 +192,73 @@ func TestMinioQueriesUseMetricLabel(t *testing.T) {
 				text += "\n" + lines[i+1]
 			}
 			checked++
-			for _, label := range operationLabels(text) {
-				assert.Equal(t, s3.OperationLabel, label, "%s:%d: %s", file, i+1, strings.TrimSpace(line))
+			for _, problem := range validateMinioQueryLabels(text) {
+				assert.Failf(t, "invalid cdt_minio_* label reference", "%s:%d: %s (%s)",
+					file, i+1, problem, strings.TrimSpace(line))
 			}
 		}
 	}
 	assert.NotZero(t, checked, "no cdt_minio_ query found in %v", files)
 }
 
-// operationLabels returns every label name in text that starts with
-// "operation".
-func operationLabels(text string) []string {
-	var out []string
-	for _, re := range minioLabelRefs {
-		for _, m := range re.FindAllStringSubmatch(text, -1) {
-			for _, name := range strings.Split(m[1], ",") {
-				name = strings.TrimSpace(name)
-				if strings.HasPrefix(name, "operation") {
-					out = append(out, name)
-				}
+func TestValidateMinioQueryLabels(t *testing.T) {
+	t.Run("accepts valid labels and operation values", func(t *testing.T) {
+		valid := []string{
+			`s3-put-latency-p95: histogram_quantile(0.95, sum(rate(cdt_minio_operation_latency_seconds_bucket{namespace="profiler-load", operation="put"}[5m])) by (le))`,
+			`"expr": "histogram_quantile(0.95, sum by (le, operation) (rate(cdt_minio_operation_latency_seconds_bucket{namespace=\"$namespace\", pod=~\".*query.*\"}[$__rate_interval])))"` + "\n" + `"legendFormat": "{{operation}}"`,
+		}
+		for _, q := range valid {
+			assert.Empty(t, validateMinioQueryLabels(q), q)
+		}
+	})
+
+	t.Run("rejects unknown labels and unknown operation values", func(t *testing.T) {
+		invalid := []struct {
+			name  string
+			query string
+		}{
+			{"short op label", `s3-put-latency-p95: histogram_quantile(0.95, sum(rate(cdt_minio_operation_latency_seconds_bucket{op="put"}[5m])) by (le))`},
+			{"legacy operation_type label", `s3-lists: sum(rate(cdt_minio_operation_latency_seconds_count{operation_type="list"}[5m]))`},
+			{"unknown grouping label", `"expr": "sum by (method) (rate(cdt_minio_operation_latency_seconds_count{namespace=\"$namespace\"}[$__rate_interval]))"`},
+			{"unknown legend label", `"expr": "sum by (operation) (rate(cdt_minio_operation_latency_seconds_count[5m]))"` + "\n" + `"legendFormat": "{{op}}"`},
+			{"misspelled operation value", `s3-lists: sum(rate(cdt_minio_operation_latency_seconds_count{namespace="profiler-load", operation="lst"}[5m]))`},
+		}
+		for _, c := range invalid {
+			t.Run(c.name, func(t *testing.T) {
+				assert.NotEmpty(t, validateMinioQueryLabels(c.query))
+			})
+		}
+	})
+}
+
+// validateMinioQueryLabels reports any label name in text outside
+// allowedMinioLabels and any operation matcher value outside
+// validMinioOperations.
+func validateMinioQueryLabels(text string) []string {
+	var problems []string
+	for _, m := range minioGroupingRef.FindAllStringSubmatch(text, -1) {
+		for _, name := range strings.Split(m[1], ",") {
+			name = strings.TrimSpace(name)
+			if name != "" && !allowedMinioLabels[name] {
+				problems = append(problems, "unknown grouping label "+name)
 			}
 		}
 	}
-	return out
+	for _, m := range minioMatcherRef.FindAllStringSubmatch(text, -1) {
+		name, op, val := m[1], m[2], m[3]
+		if !allowedMinioLabels[name] {
+			problems = append(problems, "unknown matcher label "+name)
+			continue
+		}
+		if name == s3.OperationLabel && (op == "=" || op == "!=") && !validMinioOperations[val] {
+			problems = append(problems, "unknown operation value "+val)
+		}
+	}
+	for _, m := range minioLegendRef.FindAllStringSubmatch(text, -1) {
+		name := strings.TrimSpace(m[1])
+		if name != "" && !allowedMinioLabels[name] {
+			problems = append(problems, "unknown legend label "+name)
+		}
+	}
+	return problems
 }
