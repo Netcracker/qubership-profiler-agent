@@ -116,6 +116,7 @@ func runCollect(cmd *cobra.Command, _ []string) error {
 			QuarantineMaxAge:         time.Duration(cfg.QuarantineMaxAge),
 			QuarantineMaxBytes:       int64(cfg.QuarantineMaxBytes),
 			UploadConcurrency:        cfg.UploadConcurrency,
+			UploadPutTimeout:         cfg.UploadPutTimeout,
 		},
 		Server: server.ConnectionOpts{
 			ProtocolPort:         cfg.AgentPort,

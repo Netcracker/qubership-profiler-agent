@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,7 +119,7 @@ func TestQuarantineStats(t *testing.T) {
 // an attempt of its object kind, every failed call as a failure with its
 // reason, and RetriedPuts counts only the failed attempts a retry followed.
 func TestPutWithRetryCountsFailures(t *testing.T) {
-	store, err := Open(Config{DataDir: t.TempDir(), UploadRetryBaseDelay: time.Millisecond})
+	store, err := Open(Config{DataDir: t.TempDir(), UploadRetryAttempts: 3, UploadRetryBaseDelay: time.Millisecond})
 	require.NoError(t, err)
 	defer func() { _ = store.Close() }()
 
@@ -126,7 +127,7 @@ func TestPutWithRetryCountsFailures(t *testing.T) {
 		u := NewUploader(store, nil)
 		var stats UploadStats
 		calls := 0
-		err := u.putWithRetry(context.Background(), PutObjectParquet, "k", func() error {
+		err := u.putWithRetry(context.Background(), ObjectKindParquet, "k", func(context.Context) error {
 			calls++
 			if calls <= 2 {
 				return errors.New("503")
@@ -134,24 +135,36 @@ func TestPutWithRetryCountsFailures(t *testing.T) {
 			return nil
 		}, &stats)
 		require.NoError(t, err)
-		assert.EqualValues(t, 3, u.PutAttempts(PutObjectParquet), "PutAttempts(parquet)")
-		assert.EqualValues(t, 2, u.PutFailures(PutObjectParquet, PutFailureTransient), "PutFailures(parquet, transient)")
-		assert.Zero(t, u.PutFailures(PutObjectParquet, PutFailurePermanent), "PutFailures(parquet, permanent)")
-		assert.Zero(t, u.PutAttempts(PutObjectManifest), "PutAttempts(manifest)")
+		assert.EqualValues(t, 3, u.PutAttempts(ObjectKindParquet), "PutAttempts(parquet)")
+		assert.EqualValues(t, 2, u.PutFailures(ObjectKindParquet, PutFailureTransient), "PutFailures(parquet, transient)")
+		assert.Zero(t, u.PutFailures(ObjectKindParquet, PutFailurePermanent), "PutFailures(parquet, permanent)")
+		assert.Zero(t, u.PutAttempts(ObjectKindManifest), "PutAttempts(manifest)")
 		assert.EqualValues(t, 2, stats.RetriedPuts, "RetriedPuts")
+	})
+
+	t.Run("every attempt fails transiently", func(t *testing.T) {
+		u := NewUploader(store, nil)
+		var stats UploadStats
+		err := u.putWithRetry(context.Background(), ObjectKindParquet, "k", func(context.Context) error {
+			return errors.New("503")
+		}, &stats)
+		require.Error(t, err)
+		assert.EqualValues(t, 3, u.PutAttempts(ObjectKindParquet), "PutAttempts(parquet)")
+		assert.EqualValues(t, 3, u.PutFailures(ObjectKindParquet, PutFailureTransient), "PutFailures(parquet, transient)")
+		assert.EqualValues(t, 2, stats.RetriedPuts, "RetriedPuts: no retry follows the last failure")
 	})
 
 	t.Run("permanent rejection", func(t *testing.T) {
 		u := NewUploader(store, nil)
 		var stats UploadStats
-		err := u.putWithRetry(context.Background(), PutObjectManifest, "k", func() error {
+		err := u.putWithRetry(context.Background(), ObjectKindManifest, "k", func(context.Context) error {
 			return &PermanentUploadError{Err: errors.New("403")}
 		}, &stats)
 		require.Error(t, err)
-		assert.EqualValues(t, 1, u.PutAttempts(PutObjectManifest), "PutAttempts(manifest)")
-		assert.EqualValues(t, 1, u.PutFailures(PutObjectManifest, PutFailurePermanent), "PutFailures(manifest, permanent)")
-		assert.Zero(t, u.PutFailures(PutObjectManifest, PutFailureTransient), "PutFailures(manifest, transient)")
-		assert.Zero(t, u.PutAttempts(PutObjectParquet), "PutAttempts(parquet)")
+		assert.EqualValues(t, 1, u.PutAttempts(ObjectKindManifest), "PutAttempts(manifest)")
+		assert.EqualValues(t, 1, u.PutFailures(ObjectKindManifest, PutFailurePermanent), "PutFailures(manifest, permanent)")
+		assert.Zero(t, u.PutFailures(ObjectKindManifest, PutFailureTransient), "PutFailures(manifest, transient)")
+		assert.Zero(t, u.PutAttempts(ObjectKindParquet), "PutAttempts(parquet)")
 		assert.Zero(t, stats.RetriedPuts, "no retry follows a permanent rejection")
 	})
 }
@@ -177,9 +190,58 @@ func (s *blockingObjectStore) PutFile(context.Context, string, string) error {
 
 func (s *blockingObjectStore) PutBytes(context.Context, string, []byte) error { return nil }
 
-// TestPutCountersAreLiveDuringPass pins that the PUT counters move while a
-// pass is still running: an alert must see an S3 outage inside one long pass,
-// and CountersSnapshot moves only when the pass ends.
+// hangingObjectStore never completes a PUT: each call returns only once its
+// context is done, as a client does when S3 stops answering.
+type hangingObjectStore struct{}
+
+func (hangingObjectStore) PutFile(ctx context.Context, _, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (hangingObjectStore) PutBytes(ctx context.Context, _ string, _ []byte) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestUploadPutTimeoutFailsHangingPut pins that UploadPutTimeout ends each PUT
+// S3 never answers: every attempt counts as a transient failure, the pass goes
+// on, and the file stays pending.
+func TestUploadPutTimeoutFailsHangingPut(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	store, err := Open(Config{
+		DataDir:              t.TempDir(),
+		UploadRetryAttempts:  2,
+		UploadRetryBaseDelay: time.Millisecond,
+		UploadPutTimeout:     20 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	defer func() { _ = store.Close() }()
+	key := PodRestartKey{Namespace: "ns", Service: "svc", PodName: "pod-hang", RestartTimeMs: janitorCallTs}
+	require.NoError(t, store.db.UpsertPodRestart(key, janitorCallTs))
+	seedPendingParquet(t, store, key, 0, 7)
+
+	u := NewUploader(store, hangingObjectStore{})
+	_, err = u.Pass(ctx)
+	require.NoError(t, err, "a PUT timeout fails the file, not the pass")
+	assert.EqualValues(t, 2, u.PutAttempts(ObjectKindParquet), "PutAttempts(parquet)")
+	assert.EqualValues(t, 2, u.PutFailures(ObjectKindParquet, PutFailureTransient), "PutFailures(parquet, transient)")
+	pending, err := store.db.PendingUploads()
+	require.NoError(t, err)
+	assert.Len(t, pending, 1, "PendingUploads")
+
+	var stats UploadStats
+	err = u.putWithRetry(ctx, ObjectKindManifest, "k", func(ctx context.Context) error {
+		return hangingObjectStore{}.PutBytes(ctx, "k", nil)
+	}, &stats)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.ErrorContains(t, err, "PROFILER_UPLOAD_PUT_TIMEOUT=20ms", "the error names the setting that ended the PUT")
+}
+
+// TestPutCountersAreLiveDuringPass pins that the pass and PUT counters move
+// while a pass is still running: an alert must see an S3 outage inside one long
+// pass.
 func TestPutCountersAreLiveDuringPass(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(Config{DataDir: t.TempDir(), UploadRetryBaseDelay: time.Millisecond})
@@ -191,27 +253,36 @@ func TestPutCountersAreLiveDuringPass(t *testing.T) {
 
 	s3 := &blockingObjectStore{blocked: make(chan struct{}), release: make(chan struct{})}
 	u := NewUploader(store, s3)
-	passErr := make(chan error, 1)
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	exited := make(chan struct{})
 	go func() {
-		_, err := u.Pass(ctx)
-		passErr <- err
+		defer close(exited)
+		_ = u.Run(loopCtx, time.Millisecond)
+	}()
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(s3.release) }) }
+	defer func() {
+		release()
+		stopLoop()
+		<-exited
 	}()
 
 	select {
 	case <-s3.blocked:
 	case <-time.After(10 * time.Second):
-		close(s3.release)
 		t.Fatal("the second parquet PUT never started")
 	}
-	assert.EqualValues(t, 2, u.PutAttempts(PutObjectParquet), "PutAttempts(parquet) while the second PUT blocks")
-	assert.EqualValues(t, 1, u.PutFailures(PutObjectParquet, PutFailureTransient),
+	assert.EqualValues(t, 1, u.Passes(), "Passes while the first pass is still running")
+	assert.EqualValues(t, 2, u.PutAttempts(ObjectKindParquet), "PutAttempts(parquet) while the second PUT blocks")
+	assert.EqualValues(t, 1, u.PutFailures(ObjectKindParquet, PutFailureTransient),
 		"PutFailures(parquet, transient) while the second PUT blocks")
-	assert.Equal(t, UploadStats{}, u.CountersSnapshot(), "CountersSnapshot before the pass ends")
 
-	close(s3.release)
-	require.NoError(t, <-passErr)
-	assert.EqualValues(t, 2, u.PutAttempts(PutObjectParquet), "PutAttempts(parquet) after the pass")
-	assert.EqualValues(t, 1, u.PutFailures(PutObjectParquet, PutFailureTransient), "PutFailures(parquet, transient) after the pass")
-	assert.EqualValues(t, 1, u.PutAttempts(PutObjectManifest), "PutAttempts(manifest) after the pass")
+	release()
+	require.Eventually(t, func() bool { return u.CountersSnapshot().UploadedFiles >= 1 }, 10*time.Second, time.Millisecond,
+		"the pass never published its uploaded file")
+	assert.Zero(t, u.LoopErrors(), "LoopErrors")
+	assert.EqualValues(t, 2, u.PutAttempts(ObjectKindParquet), "PutAttempts(parquet) after the pass")
+	assert.EqualValues(t, 1, u.PutFailures(ObjectKindParquet, PutFailureTransient), "PutFailures(parquet, transient) after the pass")
+	assert.EqualValues(t, 1, u.PutAttempts(ObjectKindManifest), "PutAttempts(manifest) after the pass")
 	assert.EqualValues(t, 1, u.CountersSnapshot().UploadedFiles, "CountersSnapshot().UploadedFiles after the pass")
 }

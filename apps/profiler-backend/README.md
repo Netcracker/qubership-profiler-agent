@@ -66,6 +66,7 @@ Everything comes from the environment. The authoritative catalogs are
 | `PROFILER_SEGMENT_ROTATION_SIZE` | `4MB` | Segment size requested from the agent. |
 | `PROFILER_SEAL_CHECK_INTERVAL` | `15s` | Seal-loop poll cadence (implementation knob). |
 | `PROFILER_UPLOAD_CHECK_INTERVAL` | `30s` | Upload-loop poll cadence (implementation knob). |
+| `PROFILER_UPLOAD_PUT_TIMEOUT` | `2m` | Time after which one S3 PUT is canceled and counts as failed (01 §6.2). Must be positive. Raise it when a large file on a slow link never uploads. |
 | `STATEFULSET_ORDINAL` | `$HOSTNAME` | Replica name in sealed-file names and S3 keys. |
 
 Not wired yet (their features belong to later Stage 1 tasks):

@@ -85,7 +85,7 @@ func RegisterCollect(reg prometheus.Registerer, store *hotstore.Store, uploader 
 			func(s hotstore.UploadStats) int64 { return s.RequeuedFiles })
 		// The PUT counters read live atomics rather than CountersSnapshot, which
 		// moves only when a pass ends: the upload-failure alerts read them.
-		for _, object := range hotstore.PutObjects {
+		for _, object := range hotstore.ObjectKinds {
 			object := object
 			counter("upload", "put_attempts_total",
 				"S3 PUT calls by object kind, counted as each call starts; the denominator of put_failures_total.",
@@ -94,7 +94,7 @@ func RegisterCollect(reg prometheus.Registerer, store *hotstore.Store, uploader 
 			for _, reason := range hotstore.PutFailureReasons {
 				reason := reason
 				counter("upload", "put_failures_total",
-					"Failed S3 PUT calls by object kind and reason: permanent is a rejection no retry can fix (the object goes to upload-failed/), transient is everything else.",
+					"Failed S3 PUT calls by object kind and reason: permanent is a rejection the pass does not retry (the object goes to upload-failed/ and the slow re-test tries it again), transient is everything else, including a PUT over PROFILER_UPLOAD_PUT_TIMEOUT.",
 					func() int64 { return uploader.PutFailures(object, reason) },
 					prometheus.Labels{"object": object.String(), "reason": reason.String()})
 			}

@@ -20,7 +20,8 @@ type (
 	// PUTs at deterministic keys (01-write-contract.md §6.2, §6.6). Every
 	// implementation must wrap a rejection that retrying cannot fix in
 	// PermanentUploadError so the quarantine path (§8) can tell it apart from
-	// a transient 5xx/network failure.
+	// a transient 5xx/network failure, and must return once ctx is done: the
+	// uploader bounds each call with Config.UploadPutTimeout.
 	ObjectStore interface {
 		PutFile(ctx context.Context, key, localPath string) error
 		PutBytes(ctx context.Context, key string, body []byte) error
@@ -58,8 +59,8 @@ type (
 		// putAttempts counts every PUT call by object kind, and putFailures
 		// every failed one by object kind and reason; the failure ratio is the
 		// upload-failure alerting signal.
-		putAttempts [numPutObjects]atomic.Int64
-		putFailures [numPutObjects][numPutFailureReasons]atomic.Int64
+		putAttempts [numObjectKinds]atomic.Int64
+		putFailures [numObjectKinds][numPutFailureReasons]atomic.Int64
 	}
 
 	// UploadStats counts one Pass's bookkeeping; CountersSnapshot sums it over
@@ -98,28 +99,28 @@ type (
 	}
 )
 
-// PutObject names the kind of object a PUT writes; String is its
+// ObjectKind is what a PUT writes: a parquet body or a manifest. String is its
 // Prometheus label value.
-type PutObject int
+type ObjectKind int
 
 const (
-	PutObjectParquet  PutObject = iota // a sealed parquet body
-	PutObjectManifest                  // a pods/v1 identity manifest
-	numPutObjects
+	ObjectKindParquet  ObjectKind = iota // a sealed parquet body
+	ObjectKindManifest                   // a pods/v1 identity manifest
+	numObjectKinds
 )
 
-// PutObjects lists every PutObject, for the metrics layer to materialize each
+// ObjectKinds lists every ObjectKind, for the metrics layer to materialize each
 // label value up front.
-var PutObjects = []PutObject{PutObjectParquet, PutObjectManifest}
+var ObjectKinds = []ObjectKind{ObjectKindParquet, ObjectKindManifest}
 
-func (o PutObject) String() string {
+func (o ObjectKind) String() string {
 	switch o {
-	case PutObjectParquet:
+	case ObjectKindParquet:
 		return "parquet"
-	case PutObjectManifest:
+	case ObjectKindManifest:
 		return "manifest"
 	}
-	return fmt.Sprintf("PutObject(%d)", int(o))
+	return fmt.Sprintf("ObjectKind(%d)", int(o))
 }
 
 // PutFailureReason classifies a failed PUT: permanent when the ObjectStore
@@ -179,12 +180,12 @@ func (u *Uploader) LoopErrors() int64 { return u.loopErrors.Load() }
 func (u *Uploader) Passes() int64 { return u.passes.Load() }
 
 // PutAttempts reports the process-lifetime count of PUT calls for object,
-// including the one in flight.
-func (u *Uploader) PutAttempts(object PutObject) int64 { return u.putAttempts[object].Load() }
+// including those in flight.
+func (u *Uploader) PutAttempts(object ObjectKind) int64 { return u.putAttempts[object].Load() }
 
 // PutFailures reports the process-lifetime count of failed PUT calls for
 // object with the given reason.
-func (u *Uploader) PutFailures(object PutObject, reason PutFailureReason) int64 {
+func (u *Uploader) PutFailures(object ObjectKind, reason PutFailureReason) int64 {
 	return u.putFailures[object][reason].Load()
 }
 
@@ -321,7 +322,7 @@ func (u *Uploader) uploadOne(ctx context.Context, f ParquetLocalFile, stats *Upl
 			log.Warning(ctx, "upload: sealed parquet %s is missing on disk, skipping", f.Path)
 			return nil
 		}
-		err := u.putWithRetry(ctx, PutObjectParquet, f.S3Key, func() error { return u.s3.PutFile(ctx, f.S3Key, f.Path) }, stats)
+		err := u.putWithRetry(ctx, ObjectKindParquet, f.S3Key, func(ctx context.Context) error { return u.s3.PutFile(ctx, f.S3Key, f.Path) }, stats)
 		if IsPermanentUploadError(err) {
 			if qErr := u.quarantine(ctx, f, err, stats); qErr != nil {
 				log.Error(ctx, qErr, "upload: quarantine of %s failed; the file stays pending", f.Path)
@@ -387,12 +388,12 @@ func (u *Uploader) uploadOne(ctx context.Context, f ParquetLocalFile, stats *Upl
 // returns the last error and the file stays pending for the next pass. Every
 // call to put counts in PutAttempts before it starts, and every failed one in
 // PutFailures as soon as it returns.
-func (u *Uploader) putWithRetry(ctx context.Context, object PutObject, key string, put func() error, stats *UploadStats) error {
+func (u *Uploader) putWithRetry(ctx context.Context, object ObjectKind, key string, put func(context.Context) error, stats *UploadStats) error {
 	cfg := u.store.cfg
 	delay := cfg.UploadRetryBaseDelay
 	for attempt := 1; ; attempt++ {
 		u.putAttempts[object].Add(1)
-		err := put()
+		err := u.putOnce(ctx, put)
 		if err == nil {
 			return nil
 		}
@@ -414,6 +415,20 @@ func (u *Uploader) putWithRetry(ctx context.Context, object PutObject, key strin
 		}
 		delay *= 2
 	}
+}
+
+// putOnce runs put under UploadPutTimeout. An expired timeout is a transient
+// failure whose message names the setting; the end of ctx is not reported as a
+// timeout.
+func (u *Uploader) putOnce(ctx context.Context, put func(context.Context) error) error {
+	timeout := u.store.cfg.UploadPutTimeout
+	putCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := put(putCtx)
+	if err != nil && ctx.Err() == nil && putCtx.Err() != nil && !IsPermanentUploadError(err) {
+		return errors.Wrapf(err, "PUT exceeded PROFILER_UPLOAD_PUT_TIMEOUT=%v", timeout)
+	}
+	return err
 }
 
 // quarantine implements the §8 upload-failed/ path: the file moves out of the
@@ -511,7 +526,7 @@ func (u *Uploader) upsertManifest(ctx context.Context, f ParquetLocalFile, done 
 	if err != nil {
 		return manifestRejected, errors.Wrap(err, "encode pods manifest")
 	}
-	if err := u.putWithRetry(ctx, PutObjectManifest, s3Key, func() error { return u.s3.PutBytes(ctx, s3Key, body) }, stats); err != nil {
+	if err := u.putWithRetry(ctx, ObjectKindManifest, s3Key, func(ctx context.Context) error { return u.s3.PutBytes(ctx, s3Key, body) }, stats); err != nil {
 		if !IsPermanentUploadError(err) {
 			return manifestRejected, err
 		}
