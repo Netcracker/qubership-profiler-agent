@@ -412,6 +412,47 @@ describe('TreePage', () => {
     }
   });
 
+  it('shows an error when the HTML export fails and succeeds on retry', async () => {
+    server.use(
+      http.get('*/index.html', () => new HttpResponse(null, { status: 503, statusText: 'Service Unavailable' }), {
+        once: true,
+      }),
+      http.get('*/index.html', () =>
+        HttpResponse.html(
+          '<!doctype html><html><head><script type="module" src="/assets/app.js"></script>' +
+            '<link rel="stylesheet" href="/assets/app.css"></head><body></body></html>',
+        ),
+      ),
+      http.get('*/assets/app.js', () => HttpResponse.text('console.log(1)')),
+      http.get('*/assets/app.css', () => HttpResponse.text('body{}')),
+    );
+    Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:export'), configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
+    const downloads: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download);
+    });
+    try {
+      const call = firstCall((c) => c.truncated_reason === null, Date.now());
+      renderTreePage(treePath(call));
+      await screen.findByText(/CoyoteAdapter\.service/, undefined, { timeout: 5000 });
+      const button = screen.getByRole('button', { name: /Download HTML/ });
+
+      fireEvent.click(button);
+      expect(
+        await screen.findByText(/Could not build the download\. cannot read .*index\.html: 503/),
+      ).toBeInTheDocument();
+      await waitFor(() => expect(button).not.toHaveClass('ant-btn-loading'));
+      expect(downloads).toHaveLength(0);
+
+      fireEvent.click(button);
+      await waitFor(() => expect(downloads).toHaveLength(1));
+      expect(downloads[0]).toMatch(/^profiler-tree-[\w.-]+\.html$/);
+    } finally {
+      click.mockRestore();
+    }
+  });
+
   it('disables a link that needs the start time when the URL carries no ts_ms', async () => {
     // A hot call opens from a bare PK, so the page has no start time to put in a link.
     const call = firstCall((c) => c.truncated_reason === null, Date.now());
