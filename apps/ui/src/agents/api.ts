@@ -35,7 +35,7 @@ export function isAgentConfigEnabled(config: ConfigResponse): boolean {
 /**
  * Whether the server refused a write because the config in effect for the scope
  * changed after it was loaded: someone saved or deleted the scope's own config
- * or the one it inherits. The caller reloads or keeps editing.
+ * or the one it inherits. The caller reloads or dismisses the conflict.
  */
 export function isRevisionConflict(e: unknown): e is ApiError {
   return e instanceof ApiError && e.status === 409 && e.problem?.code === REVISION_CONFLICT_CODE;

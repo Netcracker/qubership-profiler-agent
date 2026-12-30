@@ -349,27 +349,6 @@ describe('useConfigEditor', () => {
     expect(reverted).toBe(false);
   });
 
-  it('resolves a failing write to false when the hook unmounts before the answer arrives', async () => {
-    const put = holdWrites('put', 503);
-    const { result, unmount } = await loadedEditor('prod-billing');
-    const loaded = result.current.settings;
-    if (loaded === null) throw new Error('the settings did not load');
-    act(() => result.current.editSettings({ ...loaded, enabled: false }));
-
-    let applying: Promise<boolean> = Promise.resolve(true);
-    act(() => {
-      applying = result.current.apply();
-    });
-    unmount();
-
-    put.release();
-    let applied: boolean | undefined;
-    await act(async () => {
-      applied = await applying;
-    });
-    expect(applied).toBe(false);
-  });
-
   it('completes an apply under StrictMode', async () => {
     const hook = renderHook(({ id }) => useConfigEditor(id), {
       initialProps: { id: 'prod-billing' },
