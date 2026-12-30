@@ -69,6 +69,13 @@ function has_installed_agent() {
   [[ -f "$1/diag-lib.sh" && -f "$1/lib/agent.jar" ]]
 }
 
+# A blank variable counts as unset, as in diagtools and the agent
+for folder_variable in NC_DIAGNOSTIC_HOME NC_DIAGNOSTIC_FOLDER PROFILER_FOLDER; do
+  if [[ -z "${!folder_variable//[[:space:]]/}" ]]; then
+    unset "${folder_variable}"
+  fi
+done
+
 # NC_DIAGNOSTIC_HOME is where the agent is installed: diag-lib.sh, diagtools, lib/agent.jar and config/.
 # The image may keep it read-only.
 # NC_DIAGNOSTIC_FOLDER is where the agent writes at runtime: properties/, localdump/, pod.name and the lock file.
@@ -113,19 +120,24 @@ mkdir -p "${NC_DIAGNOSTIC_FOLDER}"
 # The runtime folder may be a volume that outlives a container restart. properties/ caches settings from consul, the
 # config server, or ZooKeeper, and a setting removed there has to stop applying. pod.name is the name that the previous
 # JVM reported to the collector. localdump/ stays: the agent prunes old dumps itself.
-if ! rm -rf "${NC_DIAGNOSTIC_FOLDER}/properties" "${NC_DIAGNOSTIC_FOLDER}/pod.name" 2>/dev/null; then
+# After a dev mode update, both folders hold the settings fetched earlier in the same start, so they are kept in case
+# the second fetch fails.
+if [[ "${ALREADY_UPDATED}" != "UPDATED" ]] && ! rm -rf "${NC_DIAGNOSTIC_FOLDER}/properties" "${NC_DIAGNOSTIC_FOLDER}/pod.name" 2>/dev/null; then
   write_esc_log "WARNING: failed to remove properties/ and pod.name of the previous run from ${NC_DIAGNOSTIC_FOLDER}"
 fi
 
+config_copied=true
 if [[ ! "${NC_DIAGNOSTIC_FOLDER}" -ef "${NC_DIAGNOSTIC_HOME}" ]]; then
   # The agent loads config/_config.xml and the files it includes, such as the .xml files under config/default/, and the
   # custom configuration below is written into config/default/. NC_DIAGNOSTIC_HOME may be read-only, so the agent gets a
   # copy of config/ in NC_DIAGNOSTIC_FOLDER, rebuilt on every start so it never keeps an earlier custom configuration.
   if [[ -d "${NC_DIAGNOSTIC_HOME}/config" ]]; then
     # rm fails on a file or a volume mounted under config/, which then stays next to the copied files
-    rm -rf "${NC_DIAGNOSTIC_FOLDER}/config" 2>/dev/null || true
-    config_copied=true
-    { mkdir -p "${NC_DIAGNOSTIC_FOLDER}/config" && cp -R "${NC_DIAGNOSTIC_HOME}/config/." "${NC_DIAGNOSTIC_FOLDER}/config/"; } || config_copied=false
+    if [[ "${ALREADY_UPDATED}" != "UPDATED" ]]; then
+      rm -rf "${NC_DIAGNOSTIC_FOLDER}/config" 2>/dev/null || true
+    fi
+    # -L copies the target of a link, because a relative link out of config/ does not resolve from the copy
+    { mkdir -p "${NC_DIAGNOSTIC_FOLDER}/config" && cp -RL "${NC_DIAGNOSTIC_HOME}/config/." "${NC_DIAGNOSTIC_FOLDER}/config/"; } || config_copied=false
     # cp keeps the modes of the image. A read-only folder would reject the custom configuration and the next rebuild
     chmod -R u+w "${NC_DIAGNOSTIC_FOLDER}/config" 2>/dev/null || true
     if [[ "${config_copied}" == "false" ]]; then
@@ -237,19 +249,23 @@ function enable_diag() {
 }
 
 # Unpacks the archive $1 next to the installed agent and moves the files over it only once all of them are unpacked, so
-# a damaged archive or a full disk leaves the installed agent as it was.
+# a failure to unpack leaves the installed agent as it was. A failed move can leave some of the files updated.
 function install_agent_update() {
   local archive="$1"
   local staging
   staging="$(mktemp -d "${NC_DIAGNOSTIC_HOME}/.update.XXXXXX")" || return 1
   local result=0
   # shellcheck disable=SC2016
-  if ! unzip -oq "${archive}" -d "${staging}" || ! (
+  if ! unzip -oq "${archive}" -d "${staging}" ; then
+    write_esc_log "Failed to unpack the ESC agent update"
+    result=1
+  elif ! (
     cd "${staging}" && find . ! -type d -exec sh -c '
       for file; do
         mkdir -p "$0/$(dirname "$file")" && mv -f "$file" "$0/$file" || exit 1
       done' "${NC_DIAGNOSTIC_HOME}" {} +
   ); then
+    write_esc_log "WARNING: failed to move the ESC agent update into ${NC_DIAGNOSTIC_HOME}. Some of its files may be updated"
     result=1
   fi
   rm -rf "${staging}"
@@ -282,7 +298,7 @@ if [ "dev" = "${NC_DIAGNOSTIC_MODE}" ] ; then
       . "${updated_bootstrap}" UPDATED
     else
       rm -f /tmp/installer.zip
-      write_esc_log "Failed to unpack the ESC agent update into ${NC_DIAGNOSTIC_HOME}. Agent will run with PROD profile."
+      write_esc_log "Failed to install the ESC agent update into ${NC_DIAGNOSTIC_HOME}. Agent will run with PROD profile."
       export NC_DIAGNOSTIC_MODE="prod"
     fi
   fi

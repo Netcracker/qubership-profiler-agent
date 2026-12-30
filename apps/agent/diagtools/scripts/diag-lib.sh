@@ -45,7 +45,8 @@ function apply_esc_configuration_to_X_JAVA_ARGS() {
     java_agent="${java_agent}-javaagent:${agent_home}/lib/agent.jar"
     # diag-bootstrap.sh copies config/ to NC_DIAGNOSTIC_FOLDER when NC_DIAGNOSTIC_HOME is another folder.
     # The agent derives profiler.home from profiler.config when only the latter is set, so both are passed.
-    if [[ ! "${NC_DIAGNOSTIC_FOLDER}" -ef "${agent_home}" ]] && [[ -f "${NC_DIAGNOSTIC_FOLDER}/config/_config.xml" ]]; then
+    # When the copy failed, config_copied is false, and the agent reads the installed configuration.
+    if [[ "${config_copied:-true}" != "false" && ! "${NC_DIAGNOSTIC_FOLDER}" -ef "${agent_home}" ]] && [[ -f "${NC_DIAGNOSTIC_FOLDER}/config/_config.xml" ]]; then
       java_agent="${java_agent} -Dprofiler.home=${agent_home}"
       java_agent="${java_agent} -Dprofiler.config=${NC_DIAGNOSTIC_FOLDER}/config/_config.xml"
     fi

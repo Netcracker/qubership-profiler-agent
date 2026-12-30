@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/Netcracker/qubership-profiler-agent/diagtools/constants"
 	"github.com/Netcracker/qubership-profiler-agent/diagtools/log"
@@ -90,7 +91,7 @@ func (config *Config) MoveEscConfigFile(ctx context.Context, filename string, ne
 
 	if lines >= 2 {
 		newPath := filepath.Join(constants.DiagFolder(), newFilename)
-		err = os.Rename(escConfigFile, newPath)
+		err = moveFile(escConfigFile, newPath)
 		if err != nil {
 			log.Errorf(ctx, err, "failed to move file from %s to %s", escConfigFile, newPath)
 		}
@@ -99,6 +100,22 @@ func (config *Config) MoveEscConfigFile(ctx context.Context, filename string, ne
 	}
 
 	return
+}
+
+// moveFile moves a file, also to another filesystem, such as a volume mounted at config/.
+func moveFile(from string, to string) error {
+	err := os.Rename(from, to)
+	if !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(to, data, 0644); err != nil {
+		return err
+	}
+	return os.Remove(from)
 }
 
 func (config *Config) getServiceInfo(ctx context.Context) (err error) {

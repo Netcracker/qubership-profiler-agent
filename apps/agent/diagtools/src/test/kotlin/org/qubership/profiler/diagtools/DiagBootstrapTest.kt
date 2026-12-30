@@ -357,6 +357,49 @@ class DiagBootstrapTest {
     }
 
     @Test
+    fun `the agent reads the installed config when a file in the runtime folder blocks the copy`() {
+        // The root-owned file stands for a read-only file mounted at the same path
+        val folders = resolveFolders(
+            // language=bash
+            """
+            mkdir -p /app/ncdiag/config
+            echo '<profiler-configuration/>' > /app/ncdiag/config/_config.xml
+            chown 1001 /app/ncdiag
+            """.trimIndent(),
+            runAsUid = 1001,
+        )
+        assertFalse(folders.javaArgs.contains("-Dprofiler.config")) {
+            "X_JAVA_ARGS should not name the file in /app/ncdiag/config: ${folders.javaArgs}"
+        }
+    }
+
+    @Test
+    fun `a relative link in the installed config is copied as the file it points to`() {
+        val folders = resolveFolders(
+            // language=bash
+            """
+            mkdir /app/ncdiag /app/diag/rules
+            echo site > /app/diag/rules/site.xml
+            ln -s ../../rules/site.xml /app/diag/config/default/site.xml
+            """.trimIndent(),
+            probe = "cat /app/ncdiag/config/default/site.xml",
+        )
+        assertEquals("site", folders.probe, "/app/ncdiag/config/default/site.xml")
+    }
+
+    @Test
+    fun `blank folder variables count as unset`() {
+        val folders = resolveFolders(
+            "mkdir /app/ncdiag",
+            mapOf("NC_DIAGNOSTIC_HOME" to " ", "NC_DIAGNOSTIC_FOLDER" to " ", "PROFILER_FOLDER" to "/data"),
+        )
+        assertAll(
+            { assertEquals("/app/diag", folders.home, "NC_DIAGNOSTIC_HOME") },
+            { assertEquals("/data", folders.folder, "NC_DIAGNOSTIC_FOLDER") },
+        )
+    }
+
+    @Test
     fun `a volume mounted at the config folder receives the copy and the custom config`() {
         val folders = resolveFolders(
             "",
@@ -396,6 +439,35 @@ class DiagBootstrapTest {
                     "target of $folder/diagtools, content of agent.jar, files in /app/diag",
                 )
             },
+        )
+    }
+
+    @Test
+    fun `settings fetched before a dev mode update stay when the fetch after it fails`() {
+        val folders = resolveFolders(
+            // language=bash
+            """
+            mkdir /app/ncdiag
+            cat > /app/diag/diagtools << 'SH'
+            #!/bin/sh
+            [ "${'$'}1" = consulCfg ] && [ ! -e /tmp/fetched ] || exit 0
+            touch /tmp/fetched
+            mkdir -p "${'$'}2"
+            echo false > "${'$'}2/NC_DIAGNOSTIC_ESC_ENABLED"
+            touch /app/ncdiag/config/default/00-custom-config.xml
+            SH
+            """.trimIndent() + "\n" + stubUpdate(unzipExitCode = 0),
+            mapOf("NC_DIAGNOSTIC_MODE" to "dev", "CONSUL_ENABLED" to "true"),
+            probe = "ls /app/ncdiag/config/default",
+        )
+        assertAll(
+            { assertEquals("dev", folders.mode, "NC_DIAGNOSTIC_MODE") },
+            {
+                assertFalse(folders.javaArgs.contains("-javaagent")) {
+                    "The stored NC_DIAGNOSTIC_ESC_ENABLED=false should disable the agent: ${folders.javaArgs}"
+                }
+            },
+            { assertEquals("00-custom-config.xml", folders.probe, "files in /app/ncdiag/config/default") },
         )
     }
 
@@ -448,7 +520,8 @@ class DiagBootstrapTest {
                     "target of /app/ncdiag/diagtools, content of agent.jar, files in /app/diag",
                 )
             },
-            { assertContains(folders.log, "Failed to unpack the ESC agent update into /app/diag. Agent will run with PROD profile.") },
+            { assertContains(folders.log, "Failed to unpack the ESC agent update") },
+            { assertContains(folders.log, "Failed to install the ESC agent update into /app/diag. Agent will run with PROD profile.") },
         )
     }
 
