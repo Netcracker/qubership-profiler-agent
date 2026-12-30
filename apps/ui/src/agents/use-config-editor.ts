@@ -20,7 +20,7 @@ interface Submitted {
   rawXml: string | null;
 }
 
-/** Which write met a newer revision on the server. */
+/** Which write hit a revision conflict on the server. */
 export type ConfigConflict = 'apply' | 'delete';
 
 export interface ConfigEditor {
@@ -57,7 +57,7 @@ export interface ConfigEditor {
   error: string | null;
   clearError: () => void;
   /**
-   * Which write met a newer revision, or null when there is no conflict: the
+   * Which write hit a revision conflict, or null when there is no conflict: the
    * config in effect for the scope changed after it was loaded. The edits stay,
    * and {@link reload} or {@link dismissConflict} clears it.
    */
