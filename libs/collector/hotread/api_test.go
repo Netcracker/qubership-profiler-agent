@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -383,10 +385,11 @@ func TestInternalEmptyWindow(t *testing.T) {
 }
 
 // TestInternalDictionary covers §2.6 over a live pod-restart: the full word
-// list in both arrays, version = word count, and ETag revalidation.
+// list in both arrays, no version field, and ETag revalidation over a growing
+// dictionary.
 func TestInternalDictionary(t *testing.T) {
 	store := openTestStore(t)
-	addPod(t, store, "pod-1", 7, "m.a", "m.b", "call.red")
+	pr := addPod(t, store, "pod-1", 7, "m.a", "m.b", "call.red")
 	srv := httptest.NewServer(hotread.New(store).Handler())
 	t.Cleanup(srv.Close)
 
@@ -397,13 +400,14 @@ func TestInternalDictionary(t *testing.T) {
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(body, &fields))
+	assert.NotContains(t, fields, "version", "clients revalidate by ETag")
 	var snap struct {
-		Version int      `json:"version"`
 		Methods []string `json:"methods"`
 		Params  []string `json:"params"`
 	}
 	require.NoError(t, json.Unmarshal(body, &snap))
-	assert.Equal(t, 3, snap.Version)
 	assert.Equal(t, []string{"m.a", "m.b", "call.red"}, snap.Methods)
 	assert.Equal(t, snap.Methods, snap.Params, "one id space: both arrays carry the full list (01 §3.6)")
 	etag := resp.Header.Get("ETag")
@@ -417,11 +421,106 @@ func TestInternalDictionary(t *testing.T) {
 	_ = resp2.Body.Close()
 	assert.Equal(t, http.StatusNotModified, resp2.StatusCode)
 
+	// Growth still shows through the ETag alone, with no counter in the body.
+	_, err = pr.AppendDictionaryWord("m.c")
+	require.NoError(t, err)
+	req3, err := http.NewRequest(http.MethodGet, path, nil)
+	require.NoError(t, err)
+	req3.Header.Set("If-None-Match", etag)
+	resp3, err := http.DefaultClient.Do(req3)
+	require.NoError(t, err)
+	body3, err := io.ReadAll(resp3.Body)
+	require.NoError(t, err)
+	_ = resp3.Body.Close()
+	require.Equal(t, http.StatusOK, resp3.StatusCode, "body: %s", body3)
+	assert.NotEqual(t, etag, resp3.Header.Get("ETag"), "the ETag moves when a word is appended")
+	var grown struct {
+		Methods []string `json:"methods"`
+	}
+	require.NoError(t, json.Unmarshal(body3, &grown))
+	assert.Equal(t, []string{"m.a", "m.b", "call.red", "m.c"}, grown.Methods)
+
 	missing := srv.URL + fmt.Sprintf("/internal/v1/pods/%s:%s:pod-x:7/dictionary", testNs, testSvc)
 	respMissing, err := http.Get(missing)
 	require.NoError(t, err)
 	_ = respMissing.Body.Close()
 	assert.Equal(t, http.StatusNotFound, respMissing.StatusCode)
+}
+
+// TestInternalDictionaryAfterRecovery pins 01 §3.6 across a mid-flight crash:
+// replaying an intact dictionary.wal preserves the ETag (304 on revalidation),
+// whereas a torn last record shortens the array and changes the ETag (200 with
+// the surviving words).
+func TestInternalDictionaryAfterRecovery(t *testing.T) {
+	revalidateAfterCrash := func(t *testing.T, truncateBytes int64) (int, string, []byte) {
+		t.Helper()
+		dataDir := t.TempDir()
+		store, err := hotstore.Open(hotstore.Config{DataDir: dataDir})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = store.Close() })
+		addPod(t, store, "pod-1", 7, "m.a", "m.b", "call.red")
+
+		dictPath := fmt.Sprintf("/internal/v1/pods/%s:%s:pod-1:7/dictionary", testNs, testSvc)
+		liveSrv := httptest.NewServer(hotread.New(store).Handler())
+		t.Cleanup(liveSrv.Close)
+		preResp, err := http.Get(liveSrv.URL + dictPath)
+		require.NoError(t, err)
+		_ = preResp.Body.Close()
+		liveSrv.Close()
+		require.Equal(t, http.StatusOK, preResp.StatusCode)
+		preETag := preResp.Header.Get("ETag")
+		require.Equal(t, fmt.Sprintf(`"%s:%s:pod-1:7:3"`, testNs, testSvc), preETag)
+
+		// Closing the store without closing the pod-restart leaves dictionary.wal
+		// unfootered, matching a mid-flight collector crash.
+		require.NoError(t, store.Close())
+		if truncateBytes > 0 {
+			walPath := filepath.Join(dataDir, "pods", testNs, testSvc, "pod-1", "7", "dictionary.wal")
+			info, err := os.Stat(walPath)
+			require.NoError(t, err)
+			require.NoError(t, os.Truncate(walPath, info.Size()-truncateBytes))
+		}
+
+		recovered, err := hotstore.Open(hotstore.Config{DataDir: dataDir})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = recovered.Close() })
+		require.NoError(t, recovered.Recover(t.Context()))
+
+		recSrv := httptest.NewServer(hotread.New(recovered).Handler())
+		t.Cleanup(recSrv.Close)
+		req, err := http.NewRequest(http.MethodGet, recSrv.URL+dictPath, nil)
+		require.NoError(t, err)
+		req.Header.Set("If-None-Match", preETag)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return resp.StatusCode, resp.Header.Get("ETag"), body
+	}
+
+	t.Run("complete WAL keeps the ETag and answers 304", func(t *testing.T) {
+		status, etag, body := revalidateAfterCrash(t, 0)
+		assert.Equal(t, http.StatusNotModified, status)
+		assert.Equal(t, fmt.Sprintf(`"%s:%s:pod-1:7:3"`, testNs, testSvc), etag)
+		assert.Empty(t, body)
+	})
+
+	t.Run("torn last record shortens the array and answers 200", func(t *testing.T) {
+		status, etag, body := revalidateAfterCrash(t, 1)
+		require.Equal(t, http.StatusOK, status, "body: %s", body)
+		assert.Equal(t, fmt.Sprintf(`"%s:%s:pod-1:7:2"`, testNs, testSvc), etag)
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(body, &fields))
+		assert.NotContains(t, fields, "version", "clients revalidate by ETag")
+		var snap struct {
+			Methods []string `json:"methods"`
+			Params  []string `json:"params"`
+		}
+		require.NoError(t, json.Unmarshal(body, &snap))
+		assert.Equal(t, []string{"m.a", "m.b"}, snap.Methods)
+		assert.Equal(t, snap.Methods, snap.Params)
+	})
 }
 
 // TestInternalValues drives the big-parameter values endpoint the query
