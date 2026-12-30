@@ -34,6 +34,7 @@ func Execute() {
 		log.Error(ctx, err, "Error during initializing logger")
 		os.Exit(1)
 	}
+	log.SetDefaultLevel(log.GetLevel(ctx))
 
 	if err := rootCmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "Error executing root command")

@@ -44,6 +44,7 @@ func runCollect(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	log.SetDefaultLevel(log.GetLevel(ctx))
 
 	// Bind the internal port before any heavy lifting so probes read
 	// LOADING/RECOVERY instead of connection-refused (03-lifecycle.md §2);

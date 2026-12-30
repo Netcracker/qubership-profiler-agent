@@ -44,6 +44,7 @@ func runMaintain(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	log.SetDefaultLevel(log.GetLevel(ctx))
 
 	// The job is stateless (03 §8): S3 access is its only dependency and a
 	// failure is FATAL, mirroring the query startup. A temporarily

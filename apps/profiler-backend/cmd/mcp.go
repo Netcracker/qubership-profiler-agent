@@ -42,6 +42,7 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	log.SetDefaultLevel(log.GetLevel(ctx))
 	client, err := insight.New(cfg.QueryURL)
 	if err != nil {
 		return err

@@ -27,6 +27,7 @@ func main() {
 		fmt.Printf("Error during initializing logger: %s", err)
 		os.Exit(1)
 	}
+	log.SetDefaultLevel(log.GetLevel(ctx))
 
 	// Initialize migration cleaner
 	migrationCleaner, err := cleaner.NewMigrationCleaner(ctx)

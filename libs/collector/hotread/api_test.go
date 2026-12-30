@@ -12,6 +12,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/Netcracker/qubership-profiler-agent/libs/wire/log"
 	"github.com/Netcracker/qubership-profiler-agent/libs/wire/protocol/data"
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/hotread"
 	"github.com/Netcracker/qubership-profiler-backend/libs/collector/hotstore"
@@ -662,4 +663,32 @@ func TestInternalErrorsUseTheProblemEnvelope(t *testing.T) {
 		assert.Equal(t, httpproblem.CodePodRestartNotFound, body.Code,
 			"a rolled pod-restart must not look like a missing endpoint")
 	})
+}
+
+func TestInternalValuesWarningFollowsProcessDefaultLevel(t *testing.T) {
+	store := openTestStore(t)
+	addPod(t, store, "pod", 1_000)
+	handler := hotread.New(store).Handler()
+	reqPath := fmt.Sprintf("/internal/v1/pods/%s:%s:pod:1000/values?ref=sql:7:0", testNs, testSvc)
+
+	prev := log.SetDefaultLevel(log.ERROR)
+	t.Cleanup(func() { log.SetDefaultLevel(prev) })
+
+	// Requests arriving without a log level on their context follow the
+	// process default level, so ERROR suppresses unreadable-segment warnings
+	// and INFO prints them.
+	rec := httptest.NewRecorder()
+	out := log.CaptureAsString(func() {
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, reqPath, nil))
+	}, true)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, out, "warning suppressed at ERROR default")
+
+	log.SetDefaultLevel(log.INFO)
+	rec = httptest.NewRecorder()
+	out = log.CaptureAsString(func() {
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, reqPath, nil))
+	}, true)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, out, "big values: sql segment 7 of ns/svc/pod/1000 is unreadable", "warning printed at INFO default")
 }
