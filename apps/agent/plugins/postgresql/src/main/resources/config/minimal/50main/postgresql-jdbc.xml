@@ -57,7 +57,8 @@
     <ruleset>
         <rule>
             <class>com.zaxxer.hikari.pool.HikariPool</class>
-            <method>getConnection</method>
+            <!-- getConnection() delegates to this overload, so matching both would record each call twice -->
+            <method>getConnection(long)</method>
         </rule>
     </ruleset>
 </profiler-configuration>
