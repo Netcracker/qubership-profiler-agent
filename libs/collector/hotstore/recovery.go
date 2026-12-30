@@ -41,6 +41,8 @@ func (s *Store) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	stats := s.cfg.Recovery
+	stats.setFound(len(keys))
 	workers := runtime.GOMAXPROCS(0)
 	if workers > 8 {
 		workers = 8 // gunzip-bound; more workers only contend on SQLite
@@ -70,12 +72,15 @@ func (s *Store) Recover(ctx context.Context) error {
 							fatalErr = qErr
 						}
 						fatalMu.Unlock()
+						continue
 					}
+					stats.PodRestartsProcessed.Add(1)
 					continue
 				}
 				s.mu.Lock()
 				s.pods[key.String()] = pr
 				s.mu.Unlock()
+				stats.PodRestartsProcessed.Add(1)
 			}
 		}()
 	}
@@ -120,9 +125,11 @@ func (s *Store) quarantinePodRestart(ctx context.Context, key PodRestartKey, cau
 	}
 	removeEmptyParents(filepath.Join(s.cfg.DataDir, "pods"), filepath.Dir(dir))
 	purged, err := s.db.PurgeCallsPastWalEnd(key.String(), 0)
+	s.cfg.Recovery.DroppedIndexRowsQuarantine.Add(purged) // rows dropped before an error count too
 	if err != nil {
 		return err
 	}
+	s.cfg.Recovery.QuarantinedPodRestarts.Add(1)
 	log.Warning(ctx, "recovery: quarantined %s under %s (%d index rows dropped); its calls are lost to the hot tier",
 		key, dest, purged)
 	return nil
@@ -176,6 +183,7 @@ func (s *Store) reconcileParquetLocal(ctx context.Context) error {
 		if err := s.db.RecoverLostPendingParquet(row.Path, row.PodRestart, bucket, row.WalOffsetLo); err != nil {
 			return err
 		}
+		s.cfg.Recovery.LostPendingParquet.Add(1)
 	}
 	// A crash before the seal commit leaves a footer-less parquet under parquet/
 	// with no catalog row; a rename→DB double fault in quarantine() (issue #824)
@@ -213,7 +221,11 @@ func (s *Store) sweepUncataloguedParquet(ctx context.Context, root string, catal
 			return nil
 		}
 		log.Warning(ctx, logMsg, path)
-		return os.Remove(path)
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		s.cfg.Recovery.OrphanParquetRemoved.Add(1)
+		return nil
 	})
 	if err != nil && !os.IsNotExist(err) {
 		// A missing root means nothing sealed yet; any other traversal failure
@@ -487,6 +499,7 @@ func (pr *PodRestart) reconcileCalls() error {
 		}
 	}
 	purged, err := pr.store.db.PurgeCallsPastWalEnd(pr.Key.String(), validEnd)
+	pr.store.cfg.Recovery.DroppedIndexRowsTornTail.Add(purged) // rows dropped before an error count too
 	if err != nil {
 		return err
 	}

@@ -357,7 +357,7 @@ Upload sequence, per file a seal pass finishes:
 3. PUT the body to S3 with `Content-MD5`. On 200 OK, stamp `body_durable_at`: the body is now durable, and the row records that before the coupled manifest below so a manifest failure re-tests only the manifest, never re-PUTs the body (#825). Skip this PUT when `body_durable_at` is already set (a re-queued manifest-quarantined row).
 4. Write or refresh that UTC day's pods manifest (§3.6). On a permanent rejection, quarantine the row (uploaded_at stays NULL) per the completion-couples-to-the-manifest rule above; on a transient failure, leave the row pending for the next pass.
 5. Once the manifest is durable, set `uploaded_at` and decrement segment refcounts (§4.4) in one transaction. **The local file is not deleted here** — it serves the hot tier for `hot_retention` past upload (§6.3).
-6. On any S3 error, retry with exponential backoff. The local file remains until upload succeeds.
+6. On any S3 error other than a permanent rejection (§8), retry with exponential backoff. A PUT that exceeds `PROFILER_UPLOAD_PUT_TIMEOUT` is canceled and counts as such an error; canceling a multipart PUT can take up to a minute more. The local file remains until upload succeeds.
 
 If the collector crashes mid-seal, the scratch file has no footer: recovery discards it and re-seals the bucket. If it crashes after a clean seal but before upload, the sealed file is valid and is re-uploaded from `parquet_local`. Both are idempotent at the S3 layer because the object key is deterministic (Section 7).
 
@@ -491,6 +491,7 @@ A hard kill makes the lock visible during recovery: the dying process's flock ca
 | `PROFILER_SEAL_CONCURRENCY` | `4` | Maximum seal passes running in parallel (§6.1). |
 | `PROFILER_SEAL_CHECK_INTERVAL` | `15s` | Poll cadence of the `collect` seal loop. |
 | `PROFILER_UPLOAD_CHECK_INTERVAL` | `30s` | Poll cadence of the `collect` parquet upload worker. |
+| `PROFILER_UPLOAD_PUT_TIMEOUT` | `2m` | Time after which one S3 PUT is canceled and counts as failed, the client's internal retries included (§6.2). Must be positive. A file that S3 cannot take within it never uploads, so raise it for large files on a slow link; the `ProfilerUploadFailures` alert supports values up to `5m`. |
 | `PROFILER_JANITOR_CHECK_INTERVAL` | `30s` | Poll cadence of the `collect` hot-retention, disk-budget, and WAL-purge janitor. |
 | `PROFILER_WAL_PURGE_GRACE` | `1h` | Hold-back past a pod-restart's `closed_at` before its WAL files are purged (§3.5; `03-lifecycle.md` §3.9). |
 | `PROFILER_WAL_PURGE_FAST_MAX_BYTES` | `16MiB` | Near-empty floor of the fast-path WAL purge (§3.5; `03-lifecycle.md` §3.9 step 18a): a closed pod-restart whose directory is at or under it purges after the grace without waiting for the partition drop. `0` disables the fast path. |

@@ -20,8 +20,13 @@ import (
 	"github.com/Netcracker/qubership-profiler-backend/libs/s3"
 	"github.com/oklog/run"
 	pkgerrors "github.com/pkg/errors"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cobra"
 )
+
+// recoveryProgressInterval is how often the RECOVERY readiness details and
+// the INFO log report what recovery is doing.
+const recoveryProgressInterval = 10 * time.Second
 
 var collectCmd = &cobra.Command{
 	Use:          "collect",
@@ -87,8 +92,7 @@ func runCollect(cmd *cobra.Command, _ []string) error {
 		replica = os.Getenv("HOSTNAME") // the pod name under k8s (04 §3.2)
 	}
 
-	gate.Set(health.StateRecovery, "recovering the hot store")
-	svc, err := collector.New(ctx, collector.Options{
+	svc, err := recoverCollector(ctx, reg, gate, recoveryProgressInterval, collector.Options{
 		Store: hotstore.Config{
 			DataDir:               cfg.DataDir,
 			TimeBucket:            cfg.TimeBucket,
@@ -112,6 +116,7 @@ func runCollect(cmd *cobra.Command, _ []string) error {
 			QuarantineMaxAge:         time.Duration(cfg.QuarantineMaxAge),
 			QuarantineMaxBytes:       int64(cfg.QuarantineMaxBytes),
 			UploadConcurrency:        cfg.UploadConcurrency,
+			UploadPutTimeout:         cfg.UploadPutTimeout,
 		},
 		Server: server.ConnectionOpts{
 			ProtocolPort:         cfg.AgentPort,
@@ -158,4 +163,25 @@ func runCollect(cmd *cobra.Command, _ []string) error {
 	})
 	gr.Add(signalActor(runCtx, gate, cfg.ShutdownDrainGrace))
 	return gr.Run()
+}
+
+// recoverCollector builds the collector service, which recovers the hot store,
+// with the gate in RECOVERY. While recovery runs, reg serves the
+// profiler_recovery_* series and the gate details carry the progress, refreshed
+// every progressInterval. The caller moves the gate on.
+func recoverCollector(ctx context.Context, reg prometheus.Registerer, gate *health.Gate, progressInterval time.Duration, opts collector.Options) (*collector.Service, error) {
+	recovery := &hotstore.RecoveryStats{}
+	opts.Store.Recovery = recovery
+	metrics.RegisterRecovery(reg, recovery, opts.Store.DataDir)
+	gate.Set(health.StateRecovery, recovery.Progress())
+	stopProgress := gate.TrackProgress(ctx, health.StateRecovery, progressInterval, recovery.Progress)
+	svc, err := collector.New(ctx, opts)
+	stopProgress()
+	if err != nil {
+		return nil, err
+	}
+	log.Info(ctx, "recovery: %d pod-restarts found, %d quarantined, %d orphan parquet files removed, %d pending parquet files lost (their calls re-seal), %d index rows dropped past a torn calls.wal, %d index rows dropped with quarantined pod-restarts",
+		recovery.PodRestartsFound.Load(), recovery.QuarantinedPodRestarts.Load(), recovery.OrphanParquetRemoved.Load(),
+		recovery.LostPendingParquet.Load(), recovery.DroppedIndexRowsTornTail.Load(), recovery.DroppedIndexRowsQuarantine.Load())
+	return svc, nil
 }

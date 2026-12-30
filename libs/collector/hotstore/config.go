@@ -58,6 +58,14 @@ type Config struct {
 	// unbounded across passes as the contract requires.
 	UploadRetryAttempts  int
 	UploadRetryBaseDelay time.Duration
+	// UploadPutTimeout bounds one PUT call, the S3 client's own retries
+	// included (PROFILER_UPLOAD_PUT_TIMEOUT, default 2m). A PUT that exceeds it
+	// fails as transient, so an S3 endpoint that stops answering or reading
+	// still advances the PUT failure counter. ProfilerUploadFailures reads that
+	// counter over 10m and supports values up to 5m. A failed multipart PUT can
+	// return up to a minute later, while the client aborts the upload. A file
+	// that S3 cannot take within the timeout never uploads.
+	UploadPutTimeout time.Duration
 	// HotRetention keeps uploaded parquet and its call-index partition on the
 	// PV past the upload (PROFILER_HOT_RETENTION, §6.3, 02 §4.2). Must satisfy
 	// hot_retention >= seal_interval + overlap_margin for the zero-gap window.
@@ -118,6 +126,10 @@ type Config struct {
 	// PartitionCacheSize caps the open per-bucket SQLite handles (№24); the
 	// least-recently-used handle closes when a new bucket needs a slot.
 	PartitionCacheSize int
+	// Recovery receives the counts of what Recover does; nil means Open
+	// allocates its own. The caller passes one to register its metrics before
+	// the store exists.
+	Recovery *RecoveryStats
 }
 
 // Normalize fills unset fields with the contract defaults.
@@ -151,6 +163,9 @@ func (c Config) Normalize() Config {
 	}
 	if c.UploadRetryBaseDelay <= 0 {
 		c.UploadRetryBaseDelay = 200 * time.Millisecond
+	}
+	if c.UploadPutTimeout <= 0 {
+		c.UploadPutTimeout = 2 * time.Minute
 	}
 	if c.HotRetention <= 0 {
 		c.HotRetention = 15 * time.Minute

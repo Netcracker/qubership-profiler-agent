@@ -801,7 +801,8 @@ func (m *metaDb) HasUnsealedCalls(podRestart string) (bool, error) {
 // loss the SQLite index can run ahead of a truncated calls.wal, and such a row
 // would poison every seal of its bucket — loadSealRows can never find its
 // record. The rows' data is gone with the torn WAL tail; dropping them is the
-// 03 §4 "degrade, not fail" choice. Returns how many rows were dropped.
+// 03 §4 "degrade, not fail" choice. Returns how many rows were dropped, also with an
+// error: the partitions purged before the failing one stay purged.
 func (m *metaDb) PurgeCallsPastWalEnd(podRestart string, walEnd int64) (int64, error) {
 	buckets, err := m.Buckets()
 	if err != nil {

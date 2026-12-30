@@ -62,6 +62,8 @@ func TestCollectDefaults(t *testing.T) {
 	assert.Positive(t, c.SealCheckInterval)
 	assert.Positive(t, c.UploadCheckInterval)
 	assert.Positive(t, c.JanitorCheckInterval)
+	assert.Equal(t, 2*time.Minute, c.UploadPutTimeout,
+		"ProfilerUploadFailures needs several PUT timeouts inside its 10m window")
 	assert.Equal(t, 15*time.Minute, c.HotRetention)
 	assert.Equal(t, ByteSize(10<<30), c.ChunksStagingMaxBytes)
 	assert.Equal(t, time.Hour, c.WalPurgeGrace)
@@ -73,6 +75,21 @@ func TestCollectDefaults(t *testing.T) {
 	assert.Equal(t, "minio:9000", p.Endpoint)
 	assert.False(t, p.UseSSL)
 	assert.Equal(t, "profiler-data", p.BucketName)
+}
+
+func TestCollectRejectsNonPositivePutTimeout(t *testing.T) {
+	t.Setenv("S3_ENDPOINT", "http://minio:9000")
+	t.Setenv("S3_BUCKET", "profiler-data")
+	t.Setenv("S3_ACCESS_KEY", "ak")
+	t.Setenv("S3_SECRET_KEY", "sk")
+
+	for _, value := range []string{"0s", "-1s"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("PROFILER_UPLOAD_PUT_TIMEOUT", value)
+			_, err := ParseCollect()
+			assert.ErrorContains(t, err, "PROFILER_UPLOAD_PUT_TIMEOUT")
+		})
+	}
 }
 
 func TestQueryDefaults(t *testing.T) {

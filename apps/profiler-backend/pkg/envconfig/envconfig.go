@@ -91,6 +91,8 @@ type (
 		// UploadConcurrency bounds the parallel S3 PUT workers of one upload
 		// pass.
 		UploadConcurrency int `envconfig:"PROFILER_UPLOAD_CONCURRENCY" default:"4"`
+		// UploadPutTimeout bounds one S3 PUT, the client's own retries included.
+		UploadPutTimeout time.Duration `envconfig:"PROFILER_UPLOAD_PUT_TIMEOUT" default:"2m"`
 
 		ShutdownDrainGrace time.Duration `envconfig:"PROFILER_SHUTDOWN_DRAIN_GRACE" default:"30s"`
 
@@ -297,6 +299,11 @@ func ParseCollect() (Collect, error) {
 	var c Collect
 	if err := envconfig.Process("", &c); err != nil {
 		return c, errors.Wrap(err, "parse collect env")
+	}
+	// hotstore.Config.Normalize replaces a timeout of zero or less with the
+	// default, so a value meant to disable the timeout is rejected here.
+	if c.UploadPutTimeout <= 0 {
+		return c, errors.Errorf("PROFILER_UPLOAD_PUT_TIMEOUT must be positive, got %s", c.UploadPutTimeout)
 	}
 	return c, validateTimeBucket(c.TimeBucket)
 }

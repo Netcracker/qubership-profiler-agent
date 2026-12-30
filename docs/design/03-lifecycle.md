@@ -40,6 +40,8 @@ The readiness endpoint is `GET /internal/v1/health/ready` (separate from `/inter
 
 This is the heaviest section because chunk-level reassembly (`01-write-contract.md` §4) and the dictionary cold-path lifecycle (`01-write-contract.md` §3.6) both depend on it.
 
+The `profiler_recovery_*` series count pod-restarts found and processed, pod-restarts quarantined under `recovery-failed/`, orphan parquet files removed, pending parquet files lost (their calls re-seal), and call-index rows dropped by reason. Other repairs have no series: recovery logs a warning when it catalogs an unreadable segment as empty, and truncates a torn WAL tail without a log line. The series register before recovery starts, and `profiler_recovery_failed_pod_restarts` reads `recovery-failed/` at scrape time, so it stays non-zero across restarts until a human clears the directory.
+
 ### 3.1 Mount PV and acquire exclusive lock
 
 1. Verify `/data` is mounted and writable. If not → `FATAL`.
@@ -99,7 +101,7 @@ For each closed pod-restart:
 10. Delete everything under `parquet-sealing/`: a seal pass in flight at crash time left scratch files with no footer, so they are unreadable and are re-produced by re-sealing (§3.7). If a `parquet_local` row points at a file missing on disk, reconcile it by upload state. An **uploaded** row (`uploaded_at` set) is durable in S3 — the hot-retention janitor dropped the local copy and crashed before deleting the row — so clear the row alone. A **pending** row (`uploaded_at IS NULL`) was lost in the seal-commit-to-upload window: clearing it alone would strand its calls below the seal watermark forever, invisible to upload and cold queries even though their segment data survives. Recovery first rewinds the bucket's seal watermark to `wal_offset_lo` (the start of the pass that produced the file), re-exposing those calls for a re-seal, and then clears the row — both in one transaction, so a crash cannot drop the row while the watermark stays ahead. The rewind is bounded to that pass and later; any surviving parquet it re-seals produces a cold duplicate that PK-dedup collapses (`02-read-contract.md` §6). A row written before `wal_offset_lo` existed carries `lo = 0`, so a lost legacy pending file rewinds the whole bucket — still bounded and dedup-safe, never the silent-loss bug.
 11. For each sealed parquet with `uploaded_at IS NULL`, enqueue it for upload retry (step 3.8). These are valid files — seal finished (footer present) but upload did not.
 
-> **Known gap.** The reverse repair — rebuilding `parquet_local` from the footers of orphaned sealed files after a lost `metadata.sqlite` (§3.2 step 4) — is not implemented. A sealed file with no catalog row is left on disk; its calls re-seal from the WAL (duplicates collapse by PK-dedup) and the orphaned file leaks until deleted by hand.
+> **Known gap.** The reverse repair — rebuilding `parquet_local` from the footers of orphaned sealed files after a lost `metadata.sqlite` (§3.2 step 4) — is not implemented. Recovery deletes a sealed file that has no catalog row, and its calls re-seal from the WAL (duplicates collapse by PK-dedup).
 
 ### 3.7 Finalize closed pod-restarts: drop unclosed calls
 
@@ -150,6 +152,14 @@ Expected duration of 3.1–3.7 on a healthy PV: seconds to tens of seconds. Domi
 The state name is for kubelet logs and human debugging; kubelet only cares about the HTTP code.
 
 While the API handler is unmounted, every non-probe route — the API and the SPA shell alike — answers `503` with the `02-read-contract.md` §8 problem envelope and `code: not_ready`. The two probe routes keep the state body above: it is read by a human, not by an API client.
+
+During `RECOVERY` the details name the phase:
+
+- `recovering the hot store: opening the store and listing pod-restarts`
+- `recovering the hot store: <processed> of <found> pod-restarts`
+- `recovering the hot store: <processed> of <found> pod-restarts, reconciling parquet files`
+
+The details are refreshed every 10 seconds, and each refresh is logged at INFO. `/metrics` rides the internal port outside the readiness gate, so the `profiler_recovery_*` series are scrapable while recovery runs.
 
 `/internal/v1/health/live` (liveness):
 
