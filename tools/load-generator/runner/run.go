@@ -156,12 +156,22 @@ func (r *runner) preflight(ctx context.Context) error {
 	}
 }
 
+// errCheckerExited indicates that the supervised checker exited while waiting
+// to confirm a ramp level.
+var errCheckerExited = errors.New("checker exited early")
+
 // confirmLevel waits until k6 reports the target VUs and, for T3, until the
-// collector holds the expected connection count.
-func (r *runner) confirmLevel(ctx context.Context, level int) error {
+// collector holds the expected connection count. If checkerDone closes before
+// confirmation finishes, it returns errCheckerExited.
+func (r *runner) confirmLevel(ctx context.Context, level int, checkerDone <-chan struct{}) error {
 	deadline := time.Now().Add(r.spec.Ramp.Confirm.Timeout.std())
 	wantConns := float64(level * r.spec.Ramp.Confirm.ConnectionsPerVU)
 	for {
+		select {
+		case <-checkerDone:
+			return errCheckerExited
+		default:
+		}
 		vus, seen, err := r.vm.Instant(ctx, r.vusQuery())
 		if err != nil {
 			return err
@@ -173,6 +183,11 @@ func (r *runner) confirmLevel(ctx context.Context, level int) error {
 				return err
 			}
 			ok = seenConns && conns >= wantConns
+		}
+		select {
+		case <-checkerDone:
+			return errCheckerExited
+		default:
 		}
 		if ok {
 			return nil
@@ -188,6 +203,8 @@ func (r *runner) confirmLevel(ctx context.Context, level int) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-checkerDone:
+			return errCheckerExited
 		case <-time.After(r.spec.Ramp.Hold.Sample.std()):
 		}
 	}
@@ -199,13 +216,26 @@ func (r *runner) holdStep(ctx context.Context, level int) (stepRecord, error) {
 	spec := r.spec
 	rec := stepRecord{Level: level, StartedAt: time.Now(), Verdict: "ok", Measurement: map[string]float64{}}
 
+	var checkerDone <-chan struct{}
+	if r.checker != nil {
+		checkerDone = r.checker.done
+	}
+
 	if err := r.k6.ScaleVUs(ctx, level); err != nil {
 		return rec, err
 	}
-	if err := r.confirmLevel(ctx, level); err != nil {
+	if err := r.confirmLevel(ctx, level, checkerDone); err != nil {
 		rec.EndedAt = time.Now()
 		rec.Verdict = "invalid"
-		rec.Reasons = append(rec.Reasons, "confirm-timeout: "+err.Error())
+		if errors.Is(err, errCheckerExited) {
+			if out := r.checker.pollEarly(); out != nil {
+				if reason := out.invalidReason(); reason != "" {
+					rec.Reasons = append(rec.Reasons, reason)
+				}
+			}
+		} else {
+			rec.Reasons = append(rec.Reasons, "confirm-timeout: "+err.Error())
+		}
 		return rec, nil
 	}
 	now := time.Now()
@@ -222,10 +252,6 @@ func (r *runner) holdStep(ctx context.Context, level int) (stepRecord, error) {
 		r.faults.start(r.faultCtx, holdStart)
 	}
 
-	var checkerDone <-chan struct{}
-	if r.checker != nil {
-		checkerDone = r.checker.done
-	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -385,7 +411,7 @@ func (r *runner) capturePoint(ctx context.Context, ceiling int, point float64) (
 	if err := r.k6.ScaleVUs(ctx, level); err != nil {
 		return rec, err
 	}
-	if err := r.confirmLevel(ctx, level); err != nil {
+	if err := r.confirmLevel(ctx, level, nil); err != nil {
 		rec.Verdict = "invalid"
 		rec.Reasons = append(rec.Reasons, "confirm-timeout: "+err.Error())
 		rec.EndedAt = time.Now()
@@ -552,6 +578,12 @@ func (r *runner) Run(ctx context.Context) (runResult, error) {
 
 	lastOK := 0
 	for i, level := range r.spec.Ramp.Levels {
+		// Check before scaling up: the checker may have exited during the
+		// previous step's artifact upload, which can take up to syncTimeout.
+		if r.checker != nil && r.checker.pollEarly() != nil {
+			r.endHold(&res)
+			break
+		}
 		fmt.Printf("runner: step -> %d VUs\n", level)
 		rec, err := r.holdStep(ctx, level)
 		if err != nil {

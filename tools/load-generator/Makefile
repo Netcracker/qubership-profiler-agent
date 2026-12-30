@@ -177,8 +177,10 @@ svt-run:
 # through a port-forward to MinIO and the backend's S3 Secret.
 #   make fetch-run TESTID=t2-bytes-20261215t120000z
 # After the copy, helm uninstall load-run-<test ID> removes the run's release.
-S3_SECRET  ?= profiler-backend-s3
-FETCH_PORT ?= 19000
+# Set ARTIFACTS_BUCKET to match artifacts.bucket if overridden in charts/load-run.
+S3_SECRET        ?= profiler-backend-s3
+FETCH_PORT       ?= 19000
+ARTIFACTS_BUCKET ?= load-runs
 
 fetch-run:
 	@test -n "$(TESTID)" || { echo "TESTID=<test ID> is required" >&2; exit 2; }
@@ -192,7 +194,7 @@ fetch-run:
 		sleep 0.5; \
 	done; \
 	secret() { kubectl --namespace $(STAND_NS) get secret $(S3_SECRET) -o "jsonpath={.data.$$1}" | base64 -d; }; \
-	ARTIFACTS_S3_ENDPOINT=http://127.0.0.1:$(FETCH_PORT) ARTIFACTS_S3_BUCKET=load-runs \
+	ARTIFACTS_S3_ENDPOINT=http://127.0.0.1:$(FETCH_PORT) ARTIFACTS_S3_BUCKET=$(ARTIFACTS_BUCKET) \
 	ARTIFACTS_S3_ACCESS_KEY="$$(secret access-key)" ARTIFACTS_S3_SECRET_KEY="$$(secret secret-key)" \
 		go run ./runner fetch -testid $(TESTID) -outputs runs
 

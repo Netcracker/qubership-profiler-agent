@@ -332,6 +332,125 @@ func TestRunEndsHoldEarlyOnEarlyCheckerExitWithoutDuplicateReasons(t *testing.T)
 	}
 }
 
+func TestRunDoesNotScaleNextLevelAfterEarlyCheckerExit(t *testing.T) {
+	trigger := filepath.Join(t.TempDir(), "exit-checker")
+	bin := filepath.Join(t.TempDir(), "checker")
+	script := fmt.Sprintf("#!/bin/sh\ntrap 'exit 0' INT\nwhile [ ! -f %q ]; do sleep 0.01; done\nexit 2\n", trigger)
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+	t.Setenv("RUNNER_CHECKER_BIN", bin)
+
+	var r *runner
+	var exitOnce sync.Once
+	store := hookStore{
+		mapStore: newMapStore(),
+		onPut: func(string) {
+			// Force the checker to exit while step 1's artifact upload runs,
+			// before the ramp loop advances to level 20.
+			exitOnce.Do(func() {
+				require.NoError(t, os.WriteFile(trigger, []byte("1"), 0o644))
+				select {
+				case <-r.checker.done:
+				case <-time.After(3 * time.Second):
+					t.Errorf("checker did not exit after trigger")
+				}
+			})
+		},
+	}
+
+	k6, requests := k6Recorder(t)
+	r = newWholeRunRunner(t, store, fakeVM(t, "t-whole-1", nil), k6, fakeStand())
+	r.spec.Ramp.Levels = []int{10, 20}
+	r.spec.Checker = []string{"-x"}
+
+	res, err := r.Run(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "invalid", res.Verdict)
+	assert.Equal(t, 1, res.Steps, "must not record a step for the skipped next level")
+	require.NotNil(t, res.Checker)
+	assert.True(t, res.Checker.ExitedEarly)
+	require.Len(t, res.InvalidReasons, 1)
+	assert.Contains(t, res.InvalidReasons[0], "exited 2 before the hold ended")
+
+	var sawLevel10, sawLevel20 bool
+	for _, req := range *requests {
+		if strings.Contains(req, `"vus":10`) {
+			sawLevel10 = true
+		}
+		if strings.Contains(req, `"vus":20`) {
+			sawLevel20 = true
+		}
+	}
+	assert.True(t, sawLevel10, "first ramp level must have run")
+	assert.False(t, sawLevel20, "must not scale k6 up to the next VU level after early checker exit")
+}
+
+func TestRunAbortsConfirmLevelOnEarlyCheckerExit(t *testing.T) {
+	trigger := filepath.Join(t.TempDir(), "exit-checker")
+	bin := filepath.Join(t.TempDir(), "checker")
+	script := fmt.Sprintf("#!/bin/sh\ntrap 'exit 0' INT\nwhile [ ! -f %q ]; do sleep 0.01; done\nexit 2\n", trigger)
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
+	t.Setenv("RUNNER_CHECKER_BIN", bin)
+
+	var vusQueries atomic.Int32
+	vmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/v1/query":
+			q := req.URL.Query().Get("query")
+			var result []map[string]any
+			switch {
+			case strings.Contains(q, "k6_workload_info"):
+				result = []map[string]any{
+					{"metric": map[string]string{"knob": "PODS_PER_VU", "value": "1"}, "value": []any{float64(time.Now().Unix()), "1"}},
+				}
+			case strings.Contains(q, "k6_vus"):
+				// Return 1 VU so preflight sees the series, while confirmLevel(10)
+				// stays waiting. Trigger the checker exit on the first confirmLevel
+				// poll (query #2, after preflight's query #1).
+				if vusQueries.Add(1) == 2 {
+					_ = os.WriteFile(trigger, []byte("1"), 0o644)
+				}
+				result = []map[string]any{
+					{"metric": map[string]string{}, "value": []any{float64(time.Now().Unix()), "1"}},
+				}
+			default:
+				result = []map[string]any{
+					{"metric": map[string]string{}, "value": []any{float64(time.Now().Unix()), "100"}},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data":   map[string]any{"resultType": "vector", "result": result},
+			})
+		case "/api/v1/query_range":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"data":   map[string]any{"resultType": "matrix", "result": []any{}},
+			})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(vmSrv.Close)
+
+	k6, _ := k6Recorder(t)
+	r := newWholeRunRunner(t, newMapStore(), newVMClient(vmSrv.URL), k6, fakeStand())
+	r.spec.Ramp.Confirm.Timeout = duration(10 * time.Second)
+	r.spec.Ramp.Hold.Sample = duration(10 * time.Second)
+	r.spec.Checker = []string{"-x"}
+
+	start := time.Now()
+	res, err := r.Run(context.Background())
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	assert.Less(t, elapsed, 3*time.Second, "confirmLevel must abort immediately on early checker exit")
+	assert.Equal(t, "invalid", res.Verdict)
+	require.NotNil(t, res.Checker)
+	assert.True(t, res.Checker.ExitedEarly)
+	require.Len(t, res.InvalidReasons, 1)
+	assert.Contains(t, res.InvalidReasons[0], "exited 2 before the hold ended")
+	assert.NotContains(t, res.InvalidReasons[0], "confirm-timeout")
+}
+
 func TestRunDoesNotDuplicateFaultErrorInInvalidReasons(t *testing.T) {
 	k6, _ := k6Recorder(t)
 	r := newWholeRunRunner(t, newMapStore(), fakeVM(t, "t-whole-1", nil), k6, fakeStand())
