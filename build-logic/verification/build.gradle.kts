@@ -4,7 +4,7 @@ plugins {
 
 dependencies {
     constraints {
-        api("org.eclipse.jgit:org.eclipse.jgit:7.8.1.202611041320-r")
+        api("org.eclipse.jgit:org.eclipse.jgit:8.0.0.202612020050-r")
     }
     implementation(project(":basics"))
     implementation(project(":build-parameters"))
